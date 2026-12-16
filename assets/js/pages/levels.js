@@ -205,9 +205,13 @@
     var html = '<thead><tr><th>Level</th><th>Percent</th><th class="num">Estimated Count</th></tr></thead><tbody>';
     for (var i = 0; i < res.rows.length; i++) {
       var r = res.rows[i];
-      var cls = r.count === 0 ? ' class="zero"' : '';
-      var sep = i === 2 ? ' sep-top' : '';
-      html += '<tr' + cls + sep + '><td>' + esc(r.label) + '</td>' +
+      // Build the class list: 'zero' when count is 0, 'sep-top' on the Level 1
+      // row (index 2) to divide non-classed rows from leveled classes.
+      var classes = [];
+      if (r.count === 0) classes.push('zero');
+      if (i === 2) classes.push('sep-top');
+      var cls = classes.length ? ' class="' + classes.join(' ') + '"' : '';
+      html += '<tr' + cls + '><td>' + esc(r.label) + '</td>' +
         '<td class="num mono">' + (r.pct * 100).toFixed(4) + '%</td>' +
         '<td class="num mono strong">' + fmt(r.count) + '</td></tr>';
     }

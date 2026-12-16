@@ -36,9 +36,10 @@
   var currentRoute = '/';
   var quality = 'auto';
   // Private dashboard bias: when the parent page opts in via
-  // window.MAWAE_NEST_BIAS = {fx, fy} (view-fraction of the open bottom-right
-  // slot), relocateNestIfNeeded in the iframe bridge prefers that spot as the
-  // first relocation candidate instead of the default corner list.
+  // window.MAWAE_NEST_BIAS = {fx, fy} (screen fractions, fy measured from the
+  // TOP — e.g. {fx: 0.78, fy: 0.70} for the open bottom-right slot),
+  // relocateNestIfNeeded in the iframe bridge applies it whenever the spot is
+  // free, even when the default center spawn is not buried by a card.
   var nestBias = null;
 
   function post(msg) {

@@ -55,9 +55,10 @@
   });
 
   /* ---- private dashboard nest bias: starter colony spawns in the open
-     bottom-right slot (fx 0.78 / fy 0.70) instead of the buried viewport
-     center. The iframe bridge reads it on mawae:nest-bias and prefers it as
-     the first relocation candidate when wall rects arrive. ---- */
+     bottom-right slot (fx 0.78 / fy 0.70, screen fractions with fy from the
+     TOP) instead of the buried viewport center. The iframe bridge applies the
+     bias whenever the spot is free, so the colony starts cleanly outside all 5
+     static service cards. ---- */
   window.MAWAE_NEST_BIAS = { fx: 0.78, fy: 0.70 };
 
   /* ---------- focus / quality state ---------- */
