@@ -1,10 +1,12 @@
 /* ==========================================================================
-   MawaeNet — sim-bridge.js
-   Parent-side controller for the persistent sim iframe:
-   - focus/ambient mode switching (pointer-events, veil, chrome)
-   - ambient frame cap (~30fps) vs full rate in focus
+   MawaeNet — sim-bridge.js (parent side)
+   Controls the persistent sim iframe:
+   - focus/ambient mode switching (pointer-events, veil, chrome, wall clear)
+   - ambient ~30fps cap is enforced inside the iframe bridge (additive rAF gate)
    - reduced-motion freeze (single static frame + paused stepping)
-   - wall projection postMessage channel (rects → iframe bridge script)
+   - wall projection: observes [data-sim-wall="static"] rects (ResizeObserver +
+     route mount + scroll + resize) and postMessages viewport-px rect arrays to
+     the iframe. Only on the landing route, viewport ≥768px, scrollY < 24.
    Exposes window.MawaeSimBridge.
    ========================================================================== */
 (function () {
@@ -15,9 +17,20 @@
   var focusMode = false;
   var reducedMotion = window.matchMedia &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (window.matchMedia) {
+    var rmQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    var onRM = function (e) {
+      reducedMotion = e.matches;
+      post({ type: 'mawae:hello', reducedMotion: reducedMotion });
+    };
+    if (rmQuery.addEventListener) rmQuery.addEventListener('change', onRM);
+    else if (rmQuery.addListener) rmQuery.addListener(onRM);
+  }
 
   var AMBIENT_FPS = 30;
-  var lastSend = 0;
+  var WALL_MARGIN = 6; // px (spec 6–8px ≈ 1 sim cell); tight so adjacent card rings keep a corridor
+  var currentRoute = '/';
+  var quality = 'auto';
 
   function post(msg) {
     if (!frame || !frame.contentWindow) return;
@@ -28,15 +41,12 @@
   function setFocus(on) {
     focusMode = !!on;
     document.body.classList.toggle('focus-mode', focusMode);
-    // Let the iframe know: input gating + fps cap + chrome.
     post({ type: 'mawae:mode', focus: focusMode });
-    // Announce to the page (app.js updates toggle label/dot).
     document.dispatchEvent(new CustomEvent('mawae:focus-change', {
       detail: { focus: focusMode }
     }));
     if (focusMode) {
-      // Walls are hidden/cleared in focus mode per spec.
-      post({ type: 'mawae:walls-clear' });
+      post({ type: 'mawae:walls-clear' }); // UI walls cleared while exploring
     } else {
       pushWalls(); // re-project landing cards when returning to ambient
     }
@@ -45,8 +55,15 @@
   function toggleFocus() { setFocus(!focusMode); }
 
   /* ---- wall projection ---- */
-  // Collect DOM rects of [data-sim-wall="static"], expand by margin, post them.
-  var WALL_MARGIN = 8; // px (spec: 6–8px ≈ 1 sim cell)
+  // Guarded per ADVICE pitfall #3: only the landing route, viewport ≥768px,
+  // scrollY < 24, and never in focus mode. Scrolling content is not a wall.
+  function canProject() {
+    return currentRoute === '/' &&
+      window.innerWidth >= 768 &&
+      window.scrollY < 24 &&
+      !focusMode &&
+      !reducedMotion;
+  }
 
   function collectWallRects() {
     var els = document.querySelectorAll('[data-sim-wall="static"]');
@@ -65,35 +82,51 @@
   }
 
   function pushWalls() {
-    if (focusMode) return; // focus mode keeps sim clean
-    var rects = collectWallRects();
-    post({ type: 'mawae:walls', rects: rects });
+    if (canProject()) {
+      post({ type: 'mawae:walls', rects: collectWallRects() });
+    } else {
+      post({ type: 'mawae:walls-clear' }); // no ghost walls off-route
+    }
   }
 
-  /* ---- ambient fps cap ---- */
-  // The sim's own rAF loop runs inside the iframe. We throttle by telling the
-  // sim to step at ≤30fps: it exposes togglePause + a frame-skip hook via the
-  // additive bridge (sim/sim.html). Here we simply relay mode changes; the
-  // iframe bridge handles actual frame pacing.
-  setInterval(function () {
-    if (!ready || focusMode || reducedMotion) return;
-    // Heartbeat keeps the sim awake; the iframe bridge does the actual skip.
-    post({ type: 'mawae:tick', t: Date.now() });
-  }, 1000 / AMBIENT_FPS);
+  // ResizeObserver on every static card so layout changes re-project.
+  // Re-attached on every route change (cards are replaced per route).
+  var wallObserver = null;
+  function attachWallObserver() {
+    if (!wallObserver) return;
+    var els = document.querySelectorAll('[data-sim-wall="static"]');
+    for (var i = 0; i < els.length; i++) wallObserver.observe(els[i]);
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    wallObserver = new ResizeObserver(function () {
+      clearTimeout(pushWalls._t);
+      pushWalls._t = setTimeout(pushWalls, 60);
+    });
+    attachWallObserver();
+  }
 
   /* ---- iframe readiness + message pump ---- */
   function onReady() {
     ready = true;
     post({ type: 'mawae:hello', reducedMotion: reducedMotion });
     post({ type: 'mawae:mode', focus: focusMode });
+    // The sim just (re)loaded — re-project landing-card walls after settle.
+    setTimeout(pushWalls, 300);
   }
 
   window.addEventListener('message', function (e) {
     if (!frame || e.source !== frame.contentWindow) return;
     var d = e.data;
-    if (!d || d.type !== 'mawae:ready') return;
-    onReady();
+    if (!d || typeof d.type !== 'string') return;
+    if (d.type === 'mawae:ready') { onReady(); return; }
+    if (d.type === 'mawae:exit-focus') { setFocus(false); return; } // Esc inside iframe
+    // NOTE: quality is parent→iframe only (mawae:quality); no sim→parent flow needed.
   });
+
+  function setQuality(q) {
+    quality = q;
+    post({ type: 'mawae:quality', q: q, mobile: window.innerWidth < 768 });
+  }
 
   /* ---- resize / scroll → re-project walls ---- */
   var resizeTimer = null;
@@ -104,6 +137,7 @@
   window.addEventListener('scroll', function () {
     // Only project when near top (ADVICE pitfall #3: scrollY < 24).
     if (window.scrollY < 24) pushWalls();
+    else post({ type: 'mawae:walls-clear' });
   }, { passive: true });
 
   window.MawaeSimBridge = {
@@ -111,6 +145,12 @@
     toggleFocus: toggleFocus,
     isFocus: function () { return focusMode; },
     pushWalls: pushWalls,
+    setRoute: function (p) {
+      currentRoute = p;
+      attachWallObserver(); // cards are replaced per route
+      pushWalls();
+    },
+    setQuality: setQuality,
     reducedMotion: reducedMotion
   };
 })();

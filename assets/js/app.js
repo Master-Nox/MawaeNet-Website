@@ -51,6 +51,16 @@
       '<a class="brand" data-link href="/">' + markSvg() + '<span>MawaeNet</span></a>' +
       '<nav class="nav-links" aria-label="Routes">' + links + '</nav>' +
       '<div class="nav-utils">' +
+        '<div class="quality-wrap">' +
+          '<button class="quality-btn" id="quality-btn" type="button" aria-haspopup="true" aria-expanded="false">' +
+            'Quality: <span id="quality-value">Auto</span>' +
+          '</button>' +
+          '<div class="quality-pop" id="quality-pop" hidden>' +
+            '<button class="q-opt" data-q="auto">Auto</button>' +
+            '<button class="q-opt" data-q="low">Low</button>' +
+            '<button class="q-opt" data-q="high">High</button>' +
+          '</div>' +
+        '</div>' +
         '<button class="focus-toggle" id="focus-toggle" type="button" aria-pressed="false">' +
           '<span class="dot" aria-hidden="true"></span>' + ICONS.focus +
           '<span id="focus-label">Focus Sim</span>' +
@@ -59,6 +69,38 @@
 
     var btn = document.getElementById('focus-toggle');
     btn.addEventListener('click', function () { window.MawaeSimBridge.toggleFocus(); });
+
+    // Quality popover (DESIGN-SPEC §4.2): persists in localStorage; forwarded
+    // to the sim bridge via MawaeSimBridge.setQuality.
+    var qBtn = document.getElementById('quality-btn');
+    var qPop = document.getElementById('quality-pop');
+    var qValue = document.getElementById('quality-value');
+    var savedQ = 'auto';
+    try { savedQ = localStorage.getItem('mawae-quality') || 'auto'; } catch (e) { /* private mode */ }
+    qValue.textContent = savedQ === 'low' ? 'Low' : savedQ === 'high' ? 'High' : 'Auto';
+    qBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var open = qPop.hidden;
+      qPop.hidden = !open;
+      qBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    qPop.addEventListener('click', function (e) {
+      var opt = e.target.closest('.q-opt');
+      if (!opt) return;
+      savedQ = opt.getAttribute('data-q');
+      qValue.textContent = opt.textContent;
+      try { localStorage.setItem('mawae-quality', savedQ); } catch (err) { /* noop */ }
+      qPop.hidden = true;
+      qBtn.setAttribute('aria-expanded', 'false');
+      window.MawaeSimBridge.setQuality(savedQ);
+    });
+    document.addEventListener('click', function (e) {
+      if (!qPop.hidden && !qPop.contains(e.target)) {
+        qPop.hidden = true;
+        qBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    window.MawaeSimBridge.setQuality(savedQ); // forward persisted choice to sim
   }
 
   /* ---------- footer ---------- */
@@ -172,7 +214,10 @@
     contentEl.innerHTML = route.notFound ? notFoundHtml() : route.render();
     renderTopbar(path);
     renderTabs(path);
-    // Re-project wall cards after the DOM settles (landing grid is new).
+    // Route-aware wall projection: the bridge clears walls off-route and
+    // re-projects on the landing route. Re-measure once after the card-entry
+    // animation settles (rects shift briefly during entry).
+    window.MawaeSimBridge.setRoute(path);
     requestAnimationFrame(function () {
       requestAnimationFrame(function () { window.MawaeSimBridge.pushWalls(); });
     });
@@ -196,6 +241,9 @@
 
   /* ---------- boot ---------- */
   renderFooter();
+  document.getElementById('exit-focus').addEventListener('click', function () {
+    window.MawaeSimBridge.setFocus(false);
+  });
   window.MawaeRouter.start({
     routes: ROUTES,
     notFound: true,

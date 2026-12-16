@@ -17108,201 +17108,136 @@
 if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
 })();
 </script>
+
 <script>
 /* ==========================================================================
-   MawaeNet — additive bridge (injected before </body> of sim/sim.html).
-   Talks to the parent page via postMessage; uses ONLY the public
-   window.smokeWorld surface. Never edits sim internals.
-   Responsibilities:
-     - ambient ~30fps frame cap (rAF wrapper frame-skip)
-     - input gating in ambient (capture-phase wheel/pointer/key swallow)
-     - prefers-reduced-motion → one static frame, stepping paused
-     - wall projection: parent screen rects → hollow 1-ring wall cells
-     - starter-nest relocation if buried under a projected card
-     - sim chrome (#toolbar/#inspector/#perf-tracker/.overlay) visibility
+   MawaeNet — additive page bridge (appended to sim/sim.html before </body>)
+   Never modifies the sim above. Talks to the parent page via postMessage and
+   reuses existing internals only:
+   - paintWallStroke/eraseWallStroke (screen-px strokes into wallGrid)
+   - screenToSim (camera inverse) for rect containment checks
+   - deleteColony/placeColony to relocate the starter nest out of a projected
+     card rect (ADVICE pitfall #2 — relocation happens when wall rects arrive,
+     because the colony is created during the sim's synchronous init)
+   - additive rAF gate for the ambient ~30fps cap (DESIGN-SPEC §5.4)
+   - togglePause for prefers-reduced-motion freeze
    ========================================================================== */
 (function () {
   'use strict';
-
   var W = window.smokeWorld;
   var isFallback = !!(W && W.fallback);
+  var hasWalls = !isFallback && !!(W && W.paintWallStroke);
   var focus = false;
-  var reduced = false;
-  var ready = false;
-
-  var AMBIENT_MS = 1000 / 30;      // ~30fps ambient cap
-  var lastAmbientFrame = 0;
-  var wallsPainted = [];           // rects (parent screen px) currently painted
+  var frozen = false;
+  var lastWalls = [];        // parent screen-space rects [{x,y,w,h}]
   var nestMoved = false;
 
-  /* ------------------------------------------------------------------
-     1. Ambient fps cap — wrap rAF so the sim's own loop only fires
-        every ~33ms while in ambient (focus/reduced pass through).
-     ------------------------------------------------------------------ */
-  var origRAF = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = function (cb) {
-    if (focus || reduced || isFallback) return origRAF(cb);
-    var now = performance.now();
-    if (now - lastAmbientFrame >= AMBIENT_MS) {
-      lastAmbientFrame = now;
-      return origRAF(cb);
+  /* ---------- starter-nest relocation (ADVICE pitfall #2) ---------- */
+  function homeScreenPx() {
+    var col = W.colonies && W.colonies[0];
+    if (!col || !W.simToScreen) return null;
+    return W.simToScreen(col.home.x, col.home.y);
+  }
+  function rectHitsSimPt(rect, sx, sy) {
+    if (!W.screenToSim) return false;
+    var tl = W.screenToSim(rect.x, rect.y);
+    var br = W.screenToSim(rect.x + rect.w, rect.y + rect.h);
+    var x0 = Math.min(tl[0], br[0]), x1 = Math.max(tl[0], br[0]);
+    var y0 = Math.min(tl[1], br[1]), y1 = Math.max(tl[1], br[1]);
+    return sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1;
+  }
+  function relocateNestIfNeeded(rects) {
+    if (nestMoved || !hasWalls) return;
+    var home = homeScreenPx();
+    if (!home) return;
+    var simPt = W.screenToSim(home[0], home[1]);
+    var buried = false;
+    for (var i = 0; i < rects.length; i++) {
+      if (rectHitsSimPt(rects[i], simPt[0], simPt[1])) { buried = true; break; }
     }
-    return origRAF(function retry(t) {
-      if (focus || reduced || performance.now() - lastAmbientFrame >= AMBIENT_MS) {
-        lastAmbientFrame = performance.now();
-        cb(t);
-      } else {
-        origRAF(retry);
+    if (!buried) return;
+    // Move the colony to the first candidate spot outside every rect.
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var spots = [[0.16, 0.22], [0.84, 0.24], [0.16, 0.80], [0.84, 0.80], [0.5, 0.10], [0.5, 0.92]];
+    for (var s = 0; s < spots.length; s++) {
+      var px = spots[s][0] * vw, py = (1 - spots[s][1]) * vh;
+      var inside = false;
+      for (var r = 0; r < rects.length; r++) {
+        var rc = rects[r];
+        if (px >= rc.x && px <= rc.x + rc.w && py >= rc.y && py <= rc.y + rc.h) { inside = true; break; }
       }
+      if (inside) continue;
+      if (W.deleteColony(home[0], home[1]) && W.placeColony(px, py)) { nestMoved = true; return; }
+    }
+  }
+
+  /* ---------- wall projection (hollow 1-cell border ring, §4.3 rule 4) ---------- */
+  function strokeRing(rect, fn) {
+    var x0 = rect.x, y0 = rect.y, x1 = rect.x + rect.w, y1 = rect.y + rect.h;
+    fn(x0, y0, x1, y0);   // top edge
+    fn(x0, y1, x1, y1);   // bottom edge
+    fn(x0, y0, x0, y1);   // left edge
+    fn(x1, y0, x1, y1);   // right edge
+  }
+  // UI walls use a ~1-cell-thin brush (spec §4.3 rule 4): the default brush is
+  // 18px wide, which would fuse adjacent card rings across the 24px grid gap.
+  // brushRadiusCells is read live by paintWallStroke/eraseWallStroke from CFG,
+  // so we thin it for the duration of a stroke and restore it immediately.
+  function withThinBrush(fn) {
+    var saved = W.cfg.sim.brushRadiusCells;
+    W.cfg.sim.brushRadiusCells = 0.67; // 0.67 * cellSize(8) * 0.75 ≈ 4px ≈ 1 wall cell
+    try { fn(); } finally { W.cfg.sim.brushRadiusCells = saved; }
+  }
+  function clearWalls() {
+    if (!hasWalls || !lastWalls.length) { lastWalls = []; return; }
+    withThinBrush(function () {
+      for (var i = 0; i < lastWalls.length; i++) strokeRing(lastWalls[i], W.eraseWallStroke);
     });
-  };
+    lastWalls = [];
+  }
+  function paintWalls(rects) {
+    if (!hasWalls) return;
+    relocateNestIfNeeded(rects || []);
+    clearWalls();
+    if (!rects || !rects.length) return;
+    lastWalls = rects.slice();
+    withThinBrush(function () {
+      for (var i = 0; i < rects.length; i++) strokeRing(rects[i], W.paintWallStroke);
+    });
+  }
 
-  /* ------------------------------------------------------------------
-     2. Input gating — ambient swallows wheel/pointer/key at capture so
-        nothing reaches the sim even if pointer-events were re-enabled.
-     ------------------------------------------------------------------ */
-  window.addEventListener('wheel', function (e) {
-    if (!focus) e.preventDefault();
-  }, { capture: true, passive: false });
+  /* ---------- ambient fps cap: additive rAF gate (reschedules, never drops) ---------- */
+  var rafWrapped = false;
+  var ambientMs = 1000 / 30;
+  function wrapRaf() {
+    if (rafWrapped || typeof window.requestAnimationFrame !== 'function') return;
+    rafWrapped = true;
+    var orig = window.requestAnimationFrame.bind(window);
+    var last = 0;
+    window.requestAnimationFrame = function (cb) {
+      return orig(function tick(t) {
+        if (focus || frozen || (t - last) >= ambientMs) { last = t; cb(t); }
+        else orig(tick); // keep the loop alive at capped rate
+      });
+    };
+  }
 
-  window.addEventListener('pointerdown', function (e) {
-    if (!focus) e.preventDefault();
-  }, { capture: true });
-
-  window.addEventListener('keydown', function (e) {
-    if (!focus) { e.preventDefault(); e.stopPropagation(); }
-  }, { capture: true });
-
-  /* ------------------------------------------------------------------
-     3. Focus mode
-     ------------------------------------------------------------------ */
+  /* ---------- focus / ambient ---------- */
   function setFocus(on) {
     focus = !!on;
     document.body.classList.toggle('mawae-focus', focus);
-    if (focus) clearWalls();
+    if (focus) clearWalls(); // UI walls cleared while exploring the sim
   }
 
-  /* ------------------------------------------------------------------
-     4. Reduced motion — static frame: intro off, no drift, then pause.
-     ------------------------------------------------------------------ */
+  /* ---------- reduced motion: one static frame, stepping paused ---------- */
   function freeze() {
-    if (reduced) return;
-    reduced = true;
-    if (!W || isFallback) return;
-    if (W.cfg) { W.cfg.intro = false; W.cfg.waveSpeed = 0; }
-    // Let a few full frames render (introT=1 once cfg.intro=false), then pause.
-    setTimeout(function () {
-      try { if (W.togglePause) W.togglePause(true); } catch (e) { /* noop */ }
-    }, 600);
+    if (frozen) return;
+    frozen = true;
+    if (W && W.togglePause) W.togglePause(true);
+    if (W && W.cfg) W.cfg.waveSpeed = 0;
   }
 
-  /* ------------------------------------------------------------------
-     5. Wall projection — hollow perimeter ring, thin brush.
-        Rects arrive in PARENT screen px; transform via screenToWorld
-        (the sim's camera inverse) so focus panning can't misalign.
-     ------------------------------------------------------------------ */
-  function paintWalls(rects) {
-    if (!W || isFallback || !W.paintWallStroke || !W.screenToWorld) return;
-    clearWalls();
-    if (!rects || !rects.length) return;
-
-    var sim = (W.cfg && W.cfg.sim) || {};
-    var cell = sim.cellSize || 8;
-    var savedBrush = sim.brushRadiusCells;
-    sim.brushRadiusCells = 1;               // thin ring band (~1.5 cells)
-    try {
-      for (var i = 0; i < rects.length; i++) {
-        var r = rects[i];
-        var tl = W.screenToWorld(r.x, r.y);
-        var br = W.screenToWorld(r.x + r.w, r.y + r.h);
-        var x0 = Math.min(tl[0], br[0]), x1 = Math.max(tl[0], br[0]);
-        var y0 = Math.min(tl[1], br[1]), y1 = Math.max(tl[1], br[1]);
-        var step = cell;                     // sample every ~1 cell
-        // Top + bottom edges
-        for (var x = x0; x <= x1; x += step) {
-          W.paintWallStroke(x, y0, x, y0);
-          W.paintWallStroke(x, y1, x, y1);
-        }
-        // Left + right edges
-        for (var y = y0; y <= y1; y += step) {
-          W.paintWallStroke(x0, y, x0, y);
-          W.paintWallStroke(x1, y, x1, y);
-        }
-        wallsPainted.push(r);
-      }
-    } finally {
-      sim.brushRadiusCells = savedBrush;     // restore user's brush setting
-    }
-    relocateNests();
-  }
-
-  function clearWalls() {
-    if (!W || isFallback || !W.eraseWallStroke || !wallsPainted.length) return;
-    var sim = (W.cfg && W.cfg.sim) || {};
-    var savedBrush = sim.brushRadiusCells;
-    sim.brushRadiusCells = 1;
-    try {
-      for (var i = 0; i < wallsPainted.length; i++) {
-        var r = wallsPainted[i];
-        var tl = W.screenToWorld(r.x, r.y);
-        var br = W.screenToWorld(r.x + r.w, r.y + r.h);
-        var x0 = Math.min(tl[0], br[0]), x1 = Math.max(tl[0], br[0]);
-        var y0 = Math.min(tl[1], br[1]), y1 = Math.max(tl[1], br[1]);
-        var step = (sim.cellSize || 8);
-        for (var x = x0; x <= x1; x += step) {
-          W.eraseWallStroke(x, y0, x, y0);
-          W.eraseWallStroke(x, y1, x, y1);
-        }
-        for (var y = y0; y <= y1; y += step) {
-          W.eraseWallStroke(x0, y, x0, y);
-          W.eraseWallStroke(x1, y, x1, y);
-        }
-      }
-    } finally {
-      sim.brushRadiusCells = savedBrush;
-      wallsPainted = [];
-    }
-  }
-
-  /* ------------------------------------------------------------------
-     6. Nest relocation — if a colony home sits inside a projected wall,
-        nudge it (and its ants) to the nearest open cell.
-     ------------------------------------------------------------------ */
-  function relocateNests() {
-    if (nestMoved || !W || isFallback || !W.colonies || !W.wallAtSim) return;
-    for (var i = 0; i < W.colonies.length; i++) {
-      var col = W.colonies[i];
-      if (!col || !col.home) continue;
-      if (!W.wallAtSim(col.home.x, col.home.y)) continue;
-      // Spiral out for an open cell.
-      var found = null;
-      outer:
-      for (var rad = 1; rad <= 60; rad++) {
-        for (var dx = -rad; dx <= rad; dx++) {
-          for (var dy = -rad; dy <= rad; dy++) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
-            var nx = col.home.x + dx, ny = col.home.y + dy;
-            if (!W.wallAtSim(nx, ny)) { found = [nx, ny]; break outer; }
-          }
-        }
-      }
-      if (found) {
-        col.home.x = found[0];
-        col.home.y = found[1];
-        if (col.ants) {
-          for (var a = 0; a < col.ants.length; a++) {
-            col.ants[a].x = found[0];
-            col.ants[a].y = found[1];
-          }
-        }
-        nestMoved = true;
-      }
-    }
-  }
-
-  /* ------------------------------------------------------------------
-     7. Message pump
-     ------------------------------------------------------------------ */
+  /* ---------- message pump ---------- */
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (!d || typeof d.type !== 'string') return;
@@ -17314,39 +17249,61 @@ if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
         setFocus(d.focus);
         break;
       case 'mawae:walls':
-        if (!focus) paintWalls(d.rects);
+        if (!focus && !frozen) paintWalls(d.rects);
         break;
       case 'mawae:walls-clear':
         clearWalls();
         break;
+      case 'mawae:quality':
+        applyQuality(d.q, d.mobile);
+        break;
     }
   });
 
-  /* ------------------------------------------------------------------
-     8. Ready announcement (parent replies with hello + mode + walls)
-     ------------------------------------------------------------------ */
-  function announceReady() {
-    if (ready) return;
-    ready = true;
-    try {
-      window.parent.postMessage({ type: 'mawae:ready', fallback: isFallback }, '*');
-    } catch (e) { /* noop */ }
+  /* ---------- quality (DESIGN-SPEC §5.3): pixel density + fps ----------
+     auto  = desktop 30fps cap @ pixelSize 6; mobile (<768px) auto-reduced
+             (pixelSize 9, 20–24fps cap) unless user picked low/high.
+     low   = pixelSize 10, 30fps cap.  high = pixelSize 6, full rAF rate. */
+  function applyQuality(q, mobile) {
+    var ps, cap;
+    if (q === 'low') { ps = 10; cap = 30; }
+    else if (q === 'high') { ps = 6; cap = 0; }
+    else if (mobile) { ps = 9; cap = 22; }
+    else { ps = 6; cap = 30; }
+    if (W.cfg) {
+      if (W.cfg.pixelSize !== ps) {
+        W.cfg.pixelSize = ps;
+        if (typeof W.resize === 'function') W.resize();
+        else window.dispatchEvent(new Event('resize'));
+      }
+    }
+    ambientMs = cap > 0 ? 1000 / cap : 0;
   }
-  if (document.readyState === 'complete') setTimeout(announceReady, 150);
-  else window.addEventListener('load', function () { setTimeout(announceReady, 150); });
 
-  /* ------------------------------------------------------------------
-     9. Chrome visibility — sim toolbar/inspector only in focus mode;
-        dev placeholder overlay always hidden.
-     ------------------------------------------------------------------ */
+  /* Esc while the iframe holds focus (focus mode) → ask parent to exit. */
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && focus) {
+      try { window.parent.postMessage({ type: 'mawae:exit-focus' }, '*'); } catch (err) { /* noop */ }
+    }
+  });
+
+  /* ---------- boot ---------- */
+  function boot() {
+    wrapRaf();
+    try { window.parent.postMessage({ type: 'mawae:ready', fallback: isFallback }, '*'); }
+    catch (e) { /* noop */ }
+  }
+  if (document.readyState === 'complete') setTimeout(boot, 80);
+  else window.addEventListener('load', function () { setTimeout(boot, 80); });
+
+  /* ---------- CSS: hide demo overlay + chrome; reveal chrome in focus ---------- */
   var style = document.createElement('style');
   style.textContent =
     '.overlay { display: none !important; }' +
     '#toolbar, #inspector, #perf-tracker { display: none !important; }' +
-    'body.mawae-focus #toolbar:not(.collapsed) { display: flex !important; }' +
-    'body.mawae-focus #toolbar.collapsed #toolbar-toggle { display: flex !important; }' +
-    'body.mawae-focus #inspector { display: block !important; }' +
-    'body.mawae-focus #perf-tracker { display: block !important; }';
+    'body.mawae-focus #toolbar { display: flex !important; }' +
+    'body.mawae-focus #inspector { display: flex !important; }' +
+    'body.mawae-focus #perf-tracker { display: flex !important; }';
   document.head.appendChild(style);
 })();
 </script>
