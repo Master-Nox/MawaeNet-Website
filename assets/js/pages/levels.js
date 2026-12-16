@@ -253,8 +253,8 @@
       el.innerHTML = '<span class="chip ok">Total Base %: 100%</span>';
     } else {
       el.innerHTML = '<span class="chip warn">Total Base %: ' + sum.toFixed(0) + '%</span>' +
-        '<button type="button" class="btn-ghost" id="normalize-btn">Normalize to 100%</button>' +
-        '<button type="button" class="btn-ghost" id="reset-defaults">Reset Defaults</button>';
+        '<button type="button" class="btn-secondary sum-btn" id="normalize-btn">Normalize to 100%</button>' +
+        '<button type="button" class="btn-secondary sum-btn" id="reset-defaults">Reset Defaults</button>';
       var nb = document.getElementById('normalize-btn');
       if (nb) nb.addEventListener('click', function () {
         if (sum <= 0) return;

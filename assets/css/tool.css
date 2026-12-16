@@ -174,6 +174,7 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
   height: 36px; padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
+.output-head .copy-btn { margin-left: auto; } /* right-aligned like /cipher (fix 3) */
 .output-label {
   font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em;
   text-transform: uppercase; color: var(--text-muted);
@@ -210,6 +211,8 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
   box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 .key-field { flex: 1; min-width: 200px; }
+.mode-field { flex: none; }
+.mode-field .mode-label { font-size: 13px; font-weight: 500; color: var(--text-primary); margin-bottom: 6px; }
 .control-actions { display: flex; gap: 8px; }
 
 /* ---------- Mobile ---------- */
@@ -256,9 +259,10 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
   margin-bottom: 14px; letter-spacing: -0.01em;
 }
 .stat-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px 24px; margin-bottom: 14px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px; margin-bottom: 14px;
 }
+@media (max-width: 639px) { .stat-grid { grid-template-columns: 1fr; } }
 .kv { display: flex; gap: 10px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.7; }
 .kv .k { color: var(--text-muted); min-width: 104px; flex: none; }
 .kv .v { color: var(--text-primary); }
@@ -351,6 +355,12 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-of
 }
 .chip.ok { color: var(--status-success); border-color: rgba(78, 201, 129, 0.4); background: rgba(78, 201, 129, 0.08); }
 .chip.warn { color: var(--status-warning); border-color: rgba(224, 168, 75, 0.4); background: rgba(224, 168, 75, 0.08); }
+/* Compact secondary buttons inside the sum row (fix 4) */
+.sum-row .sum-btn {
+  height: 30px; padding: 0 10px; font-size: 12.5px;
+  border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--surface-panel);
+}
 
 /* Split layout */
 .lv-split { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.25fr); gap: 20px; align-items: start; }

@@ -17131,6 +17131,7 @@ if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
   var frozen = false;
   var lastWalls = [];        // parent screen-space rects [{x,y,w,h}]
   var nestMoved = false;
+  var nestBias = null;       // parent-supplied preferred spawn {fx, fy} (view fractions, fx right / fy up)
 
   /* ---------- starter-nest relocation (ADVICE pitfall #2) ---------- */
   function homeScreenPx() {
@@ -17156,9 +17157,13 @@ if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
       if (rectHitsSimPt(rects[i], simPt[0], simPt[1])) { buried = true; break; }
     }
     if (!buried) return;
-    // Move the colony to the first candidate spot outside every rect.
+    // Move the colony to the first candidate spot outside every rect. The
+    // parent may supply a preferred bias (private dashboard slot 6) — try it
+    // first; fall back to the default corner list.
     var vw = window.innerWidth, vh = window.innerHeight;
-    var spots = [[0.16, 0.22], [0.84, 0.24], [0.16, 0.80], [0.84, 0.80], [0.5, 0.10], [0.5, 0.92]];
+    var spots = [];
+    if (nestBias) spots.push([nestBias.fx, nestBias.fy]);
+    spots = spots.concat([[0.16, 0.22], [0.84, 0.24], [0.16, 0.80], [0.84, 0.80], [0.5, 0.10], [0.5, 0.92]]);
     for (var s = 0; s < spots.length; s++) {
       var px = spots[s][0] * vw, py = (1 - spots[s][1]) * vh;
       var inside = false;
@@ -17256,6 +17261,11 @@ if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
         break;
       case 'mawae:quality':
         applyQuality(d.q, d.mobile);
+        break;
+      case 'mawae:nest-bias':
+        if (typeof d.fx === 'number' && typeof d.fy === 'number') {
+          nestBias = { fx: d.fx, fy: d.fy };
+        }
         break;
     }
   });

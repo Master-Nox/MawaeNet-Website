@@ -1,7 +1,11 @@
 /* ==========================================================================
    MawaeNet — private.js (home.mawae.net)
-   Renders the 5 service cards (Kuma dropped per owner decision) and wires
-   the Discord handle copy. Sim runs ambient-only; no focus toggle here.
+   Renders the 5 service cards (Kuma dropped per owner decision), wires the
+   Discord handle copy, the top-bar controls (Public Site / Quality / Focus
+   Sim — mirrors the public SPA pattern), and the ambient wall projection.
+   The private sim runs ambient-only by default; Focus Sim opts into the same
+   full sim exploration as mawae.net (pointer-events, veil fade, chrome fade,
+   exit control).
    ========================================================================== */
 (function () {
   'use strict';
@@ -50,12 +54,76 @@
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyHandle(); }
   });
 
-  /* Ambient wall projection for the service cards (same pattern as the
-     public SPA: inset 4px under card edges, only near scroll top, desktop). */
+  /* ---- private dashboard nest bias: starter colony spawns in the open
+     bottom-right slot (fx 0.78 / fy 0.70) instead of the buried viewport
+     center. The iframe bridge reads it on mawae:nest-bias and prefers it as
+     the first relocation candidate when wall rects arrive. ---- */
+  window.MAWAE_NEST_BIAS = { fx: 0.78, fy: 0.70 };
+
+  /* ---------- focus / quality state ---------- */
   var frame = document.getElementById('sim-frame');
-  var INSET = 4;
-  function pushWalls() {
+  var focusMode = false;
+  var savedQ = 'auto';
+  try { savedQ = localStorage.getItem('mawae-quality') || 'auto'; } catch (e) { /* private mode */ }
+
+  function post(msg) {
     if (!frame || !frame.contentWindow) return;
+    try { frame.contentWindow.postMessage(msg, '*'); } catch (e) { /* noop */ }
+  }
+
+  function setFocus(on) {
+    focusMode = !!on;
+    document.body.classList.toggle('focus-mode', focusMode);
+    post({ type: 'mawae:mode', focus: focusMode });
+    var label = document.getElementById('focus-label');
+    var btn = document.getElementById('focus-toggle');
+    if (label) label.textContent = focusMode ? 'Exit Focus' : 'Focus Sim';
+    if (btn) btn.setAttribute('aria-pressed', focusMode ? 'true' : 'false');
+    if (focusMode) post({ type: 'mawae:walls-clear' }); // explore: UI walls cleared
+  }
+
+  var focusBtn = document.getElementById('focus-toggle');
+  if (focusBtn) focusBtn.addEventListener('click', function () { setFocus(!focusMode); });
+
+  var exitBtn = document.getElementById('exit-focus');
+  if (exitBtn) exitBtn.addEventListener('click', function () { setFocus(false); });
+
+  // Esc exits focus (both parent-level and iframe Esc → mawae:exit-focus below).
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && focusMode) setFocus(false);
+  });
+
+  // Quality popover — same persisted choice as the public SPA ('mawae-quality').
+  var qBtn = document.getElementById('quality-btn');
+  var qPop = document.getElementById('quality-pop');
+  var qValue = document.getElementById('quality-value');
+  qValue.textContent = savedQ === 'low' ? 'Low' : savedQ === 'high' ? 'High' : 'Auto';
+  qBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var open = qPop.hidden;
+    qPop.hidden = !open;
+    qBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  qPop.addEventListener('click', function (e) {
+    var opt = e.target.closest('.q-opt');
+    if (!opt) return;
+    savedQ = opt.getAttribute('data-q');
+    qValue.textContent = opt.textContent;
+    try { localStorage.setItem('mawae-quality', savedQ); } catch (err) { /* noop */ }
+    qPop.hidden = true;
+    qBtn.setAttribute('aria-expanded', 'false');
+    post({ type: 'mawae:quality', q: savedQ, mobile: window.innerWidth < 768 });
+  });
+  document.addEventListener('click', function (e) {
+    if (!qPop.hidden && !qPop.contains(e.target)) {
+      qPop.hidden = true;
+      qBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  /* ---------- ambient wall projection ---------- */
+  var INSET = 4;
+  function collectRects() {
     var rects = [];
     var els = document.querySelectorAll('[data-sim-wall="static"]');
     for (var i = 0; i < els.length; i++) {
@@ -63,21 +131,40 @@
       if (r.width < 4 || r.height < 4) continue;
       rects.push({ x: r.left + INSET, y: r.top + INSET, w: r.width - INSET * 2, h: r.height - INSET * 2 });
     }
-    try { frame.contentWindow.postMessage({ type: 'mawae:walls', rects: rects }, '*'); } catch (e) { /* noop */ }
+    return rects;
   }
   function canProject() {
-    return window.innerWidth >= 768 && window.scrollY < 24;
+    return window.innerWidth >= 768 && window.scrollY < 24 && !focusMode;
+  }
+  function pushWalls() {
+    if (canProject()) post({ type: 'mawae:walls', rects: collectRects() });
+    else post({ type: 'mawae:walls-clear' });
   }
   window.addEventListener('scroll', function () {
     if (canProject()) pushWalls();
-    else { try { frame.contentWindow.postMessage({ type: 'mawae:walls-clear' }, '*'); } catch (e) { /* noop */ } }
+    else post({ type: 'mawae:walls-clear' });
   }, { passive: true });
   window.addEventListener('resize', function () {
     clearTimeout(pushWalls._t);
     pushWalls._t = setTimeout(function () { if (canProject()) pushWalls(); }, 150);
   });
+
   window.addEventListener('message', function (e) {
     if (e.source !== frame.contentWindow) return;
-    if (e.data && e.data.type === 'mawae:ready') setTimeout(pushWalls, 300);
+    var d = e.data;
+    if (!d || typeof d.type !== 'string') return;
+    if (d.type === 'mawae:ready') {
+      // Bias first, then mode/quality, then walls — mirrors the public bridge.
+      post({ type: 'mawae:nest-bias', fx: window.MAWAE_NEST_BIAS.fx, fy: window.MAWAE_NEST_BIAS.fy });
+      post({ type: 'mawae:mode', focus: focusMode });
+      post({ type: 'mawae:quality', q: savedQ, mobile: window.innerWidth < 768 });
+      setTimeout(pushWalls, 300);
+    } else if (d.type === 'mawae:exit-focus') {
+      setFocus(false); // Esc pressed inside the iframe
+    }
   });
+
+  // Forward the persisted quality choice as soon as the pump is wired; the
+  // sim sends mawae:ready shortly after load, which re-asserts everything.
+  post({ type: 'mawae:quality', q: savedQ, mobile: window.innerWidth < 768 });
 })();

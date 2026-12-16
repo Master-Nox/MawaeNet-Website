@@ -204,12 +204,15 @@
 
       '<div class="panel cipher-controls">' +
         '<div class="control-row">' +
-          '<div class="mode-switch" role="tablist" aria-label="Cipher mode">' +
-            '<button type="button" class="mode-btn active" data-mode="encode" role="tab" aria-selected="true">Encode</button>' +
-            '<button type="button" class="mode-btn" data-mode="decode" role="tab" aria-selected="false">Decode</button>' +
+          '<div class="field mode-field">' +
+            '<label class="mode-label">Mode</label>' +
+            '<div class="mode-switch" role="tablist" aria-label="Cipher mode">' +
+              '<button type="button" class="mode-btn active" data-mode="encode" role="tab" aria-selected="true">Encode</button>' +
+              '<button type="button" class="mode-btn" data-mode="decode" role="tab" aria-selected="false">Decode</button>' +
+            '</div>' +
           '</div>' +
           '<div class="field key-field">' +
-            '<label for="cipher-key">Enter the Vigenere Key:</label>' +
+            '<label for="cipher-key">Enter the Vigenère Key:</label>' +
             '<input id="cipher-key" type="text" value="' + esc(state.key) + '" autocomplete="off" spellcheck="false">' +
             '<div class="helper" id="key-helper" hidden>Letters A–Z only — non-letters ignored.</div>' +
           '</div>' +

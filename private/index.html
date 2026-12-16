@@ -32,6 +32,24 @@
         <span>MawaeNet</span>
       </a>
       <span class="ctx">Private Dashboard</span>
+      <div class="ptop-utils">
+        <a class="ptop-link" href="https://mawae.net" rel="noopener">← Public Site</a>
+        <div class="quality-wrap">
+          <button class="quality-btn" id="quality-btn" type="button" aria-haspopup="true" aria-expanded="false">
+            Quality: <span id="quality-value">Auto</span>
+          </button>
+          <div class="quality-pop" id="quality-pop" hidden>
+            <button class="q-opt" data-q="auto">Auto</button>
+            <button class="q-opt" data-q="low">Low</button>
+            <button class="q-opt" data-q="high">High</button>
+          </div>
+        </div>
+        <button class="focus-toggle" id="focus-toggle" type="button" aria-pressed="false">
+          <span class="dot" aria-hidden="true"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/></svg>
+          <span id="focus-label">Focus Sim</span>
+        </button>
+      </div>
     </header>
 
     <main class="pmain">
@@ -49,6 +67,9 @@
       </div>
     </footer>
   </div>
+
+  <!-- Focus mode exit control (same pattern as the public SPA) -->
+  <button id="exit-focus" class="exit-focus" type="button">← Back to Dashboard (Esc)</button>
 
   <script src="/private/js/private.js"></script>
 </body>

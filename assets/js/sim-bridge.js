@@ -35,6 +35,11 @@
   var WALL_INSET = 4;
   var currentRoute = '/';
   var quality = 'auto';
+  // Private dashboard bias: when the parent page opts in via
+  // window.MAWAE_NEST_BIAS = {fx, fy} (view-fraction of the open bottom-right
+  // slot), relocateNestIfNeeded in the iframe bridge prefers that spot as the
+  // first relocation candidate instead of the default corner list.
+  var nestBias = null;
 
   function post(msg) {
     if (!frame || !frame.contentWindow) return;
@@ -114,6 +119,7 @@
     ready = true;
     post({ type: 'mawae:hello', reducedMotion: reducedMotion });
     post({ type: 'mawae:mode', focus: focusMode });
+    if (nestBias) post({ type: 'mawae:nest-bias', fx: nestBias.fx, fy: nestBias.fy });
     // The sim just (re)loaded — re-project landing-card walls after settle.
     setTimeout(pushWalls, 300);
   }

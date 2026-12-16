@@ -230,7 +230,7 @@
       '<div class="tool-header">' +
         '<div class="eyebrow">MawaeNet <span class="slash">/</span> NPC Generator</div>' +
         '<h1>Alyrian NPC Generator</h1>' +
-        '<p>Generate unique non-player characters (NPCs) with Alyraian Homebrew.</p>' +
+        '<p>Generate unique non-player characters (NPCs) with Alyrian Homebrew.</p>' +
       '</div>' +
 
       '<div class="panel">' +
@@ -262,7 +262,14 @@
         '</div>' +
       '</div>' +
 
-      '<button type="button" class="btn-primary generate-btn" id="generate-btn">🎲 Generate NPC</button>' +
+      '<button type="button" class="btn-primary generate-btn" id="generate-btn">' +
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+          '<rect x="3" y="3" width="18" height="18" rx="2"/>' +
+          '<circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/>' +
+          '<circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>' +
+          '<circle cx="12" cy="12" r="1.2" fill="currentColor"/>' +
+        '</svg>' +
+        'Generate NPC</button>' +
 
       '<div id="stat-sheet"></div>' +
       '<div id="hof-callout"></div>' +
@@ -312,7 +319,7 @@
       '<div class="output-head">' +
         '<span class="output-label">Generated NPC</span>' +
         '<span class="lvl-badge">Level ' + n.level + ' ' + esc(n.cls) + '</span>' +
-        '<button type="button" class="btn-ghost" id="copy-npc">Copy Text</button>' +
+        '<button type="button" class="btn-ghost copy-btn" id="copy-npc">Copy Text</button>' +
       '</div>' +
       '<div class="stat-body">' +
         '<div class="stat-name">' + esc(rec.name) + '</div>' +
