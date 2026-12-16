@@ -17260,6 +17260,15 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
     if (W && W.togglePause) W.togglePause(true);
     if (W && W.cfg) W.cfg.waveSpeed = 0;
   }
+  /* Unfreeze: resume stepping and restore the default drift speed (CFG default
+     0.012). Called when the parent posts mawae:hello with reducedMotion:false,
+     so the "Reduce motion" opt-in toggle is reversible. */
+  function unfreeze() {
+    if (!frozen) return;
+    frozen = false;
+    if (W && W.togglePause) W.togglePause(false);
+    if (W && W.cfg) W.cfg.waveSpeed = 0.012;
+  }
 
   /* ---------- message pump ---------- */
   window.addEventListener('message', function (e) {
@@ -17268,6 +17277,7 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
     switch (d.type) {
       case 'mawae:hello':
         if (d.reducedMotion) freeze();
+        else unfreeze(); // reversible: reduced-motion opt-in turned off
         break;
       case 'mawae:mode':
         setFocus(d.focus);

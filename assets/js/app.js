@@ -59,6 +59,8 @@
             '<button class="q-opt" data-q="auto">Auto</button>' +
             '<button class="q-opt" data-q="low">Low</button>' +
             '<button class="q-opt" data-q="high">High</button>' +
+            '<div class="q-sep" role="separator"></div>' +
+            '<button class="q-opt" id="reduce-motion-opt" aria-pressed="false">Reduce motion: Off</button>' +
           '</div>' +
         '</div>' +
         '<button class="focus-toggle" id="focus-toggle" type="button" aria-pressed="false">' +
@@ -86,13 +88,28 @@
     });
     qPop.addEventListener('click', function (e) {
       var opt = e.target.closest('.q-opt');
-      if (!opt) return;
+      if (!opt || opt.id === 'reduce-motion-opt') return; // handled separately
       savedQ = opt.getAttribute('data-q');
       qValue.textContent = opt.textContent;
       try { localStorage.setItem('mawae-quality', savedQ); } catch (err) { /* noop */ }
       qPop.hidden = true;
       qBtn.setAttribute('aria-expanded', 'false');
       window.MawaeSimBridge.setQuality(savedQ);
+    });
+
+    // Reduce-motion opt-in (explicit user choice; NOT the OS media query —
+    // some browsers report prefers-reduced-motion:reduce by default, which
+    // would otherwise silently freeze the ambient sim).
+    var rmOpt = document.getElementById('reduce-motion-opt');
+    function syncRmLabel(on) {
+      if (!rmOpt) return;
+      rmOpt.textContent = 'Reduce motion: ' + (on ? 'On' : 'Off');
+      rmOpt.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    syncRmLabel(window.MawaeSimBridge.isReducedMotionOptIn());
+    if (rmOpt) rmOpt.addEventListener('click', function (e) {
+      e.stopPropagation();
+      syncRmLabel(window.MawaeSimBridge.toggleReducedMotion());
     });
     document.addEventListener('click', function (e) {
       if (!qPop.hidden && !qPop.contains(e.target)) {

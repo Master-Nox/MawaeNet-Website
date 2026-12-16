@@ -72,6 +72,21 @@
     try { frame.contentWindow.postMessage(msg, '*'); } catch (e) { /* noop */ }
   }
 
+  /* Reduced motion is an explicit user opt-in (localStorage 'mawae-reduced-
+     motion'), NOT the OS prefers-reduced-motion media query — some browsers
+     (e.g. Firefox on Android/Samsung) report reduce by default, which would
+     silently freeze the ambient sim. Mirrors the public SPA's MawaeSimBridge. */
+  var RM_KEY = 'mawae-reduced-motion';
+  var userOptInRM = false;
+  try { userOptInRM = localStorage.getItem(RM_KEY) === '1'; } catch (e) { /* private mode */ }
+  function isReducedMotionOptIn() { return userOptInRM; }
+  function toggleReducedMotion() {
+    userOptInRM = !userOptInRM;
+    try { localStorage.setItem(RM_KEY, userOptInRM ? '1' : '0'); } catch (e) { /* noop */ }
+    post({ type: 'mawae:hello', reducedMotion: userOptInRM });
+    return userOptInRM;
+  }
+
   function setFocus(on) {
     focusMode = !!on;
     document.body.classList.toggle('focus-mode', focusMode);
@@ -107,13 +122,26 @@
   });
   qPop.addEventListener('click', function (e) {
     var opt = e.target.closest('.q-opt');
-    if (!opt) return;
+    if (!opt || opt.id === 'reduce-motion-opt') return; // handled separately
     savedQ = opt.getAttribute('data-q');
     qValue.textContent = opt.textContent;
     try { localStorage.setItem('mawae-quality', savedQ); } catch (err) { /* noop */ }
     qPop.hidden = true;
     qBtn.setAttribute('aria-expanded', 'false');
     post({ type: 'mawae:quality', q: savedQ, mobile: window.innerWidth < 768 });
+  });
+
+  // Reduce-motion opt-in menu item (explicit user choice; mirrors public SPA).
+  var rmOpt = document.getElementById('reduce-motion-opt');
+  function syncRmLabel(on) {
+    if (!rmOpt) return;
+    rmOpt.textContent = 'Reduce motion: ' + (on ? 'On' : 'Off');
+    rmOpt.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  syncRmLabel(isReducedMotionOptIn());
+  if (rmOpt) rmOpt.addEventListener('click', function (e) {
+    e.stopPropagation();
+    syncRmLabel(toggleReducedMotion());
   });
   document.addEventListener('click', function (e) {
     if (!qPop.hidden && !qPop.contains(e.target)) {
@@ -157,6 +185,7 @@
     if (d.type === 'mawae:ready') {
       // Bias first, then mode/quality, then walls — mirrors the public bridge.
       post({ type: 'mawae:nest-bias', fx: window.MAWAE_NEST_BIAS.fx, fy: window.MAWAE_NEST_BIAS.fy });
+      post({ type: 'mawae:hello', reducedMotion: isReducedMotionOptIn() });
       post({ type: 'mawae:mode', focus: focusMode });
       post({ type: 'mawae:quality', q: savedQ, mobile: window.innerWidth < 768 });
       setTimeout(pushWalls, 300);

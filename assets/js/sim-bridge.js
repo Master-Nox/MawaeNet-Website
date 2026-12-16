@@ -15,12 +15,22 @@
   var frame = document.getElementById('sim-frame');
   var ready = false;
   var focusMode = false;
-  var reducedMotion = window.matchMedia &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---- reduced motion: explicit user opt-in only ----
+     The ambient sim must NOT freeze just because a browser/OS reports
+     prefers-reduced-motion (e.g. Firefox on Android/Samsung defaults to
+     reduce). Freezing is reserved for users who explicitly opt in via the
+     'mawae-reduced-motion' localStorage flag (toggled from the topbar menu). */
+  var RM_KEY = 'mawae-reduced-motion';
+  var userOptInRM = false;
+  try { userOptInRM = localStorage.getItem(RM_KEY) === '1'; }
+  catch (e) { /* private mode — keep default false */ }
+  var reducedMotion = userOptInRM;
   if (window.matchMedia) {
     var rmQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
     var onRM = function (e) {
-      reducedMotion = e.matches;
+      // OS-level change alone does not freeze the ambient sim; only the
+      // explicit localStorage opt-in does.
       post({ type: 'mawae:hello', reducedMotion: reducedMotion });
     };
     if (rmQuery.addEventListener) rmQuery.addEventListener('change', onRM);
@@ -162,6 +172,19 @@
       pushWalls();
     },
     setQuality: setQuality,
-    reducedMotion: reducedMotion
+    /* Reduced motion is an explicit user opt-in (localStorage), NOT the OS
+       media query. toggleReducedMotion flips the flag, re-sends hello and
+       returns the new state so the UI can update its label. */
+    reducedMotion: reducedMotion,
+    toggleReducedMotion: function () {
+      userOptInRM = !userOptInRM;
+      reducedMotion = userOptInRM;
+      try {
+        localStorage.setItem(RM_KEY, userOptInRM ? '1' : '0');
+      } catch (e) { /* private mode — flag is not persisted */ }
+      post({ type: 'mawae:hello', reducedMotion: reducedMotion });
+      return reducedMotion;
+    },
+    isReducedMotionOptIn: function () { return reducedMotion; }
   };
 })();
