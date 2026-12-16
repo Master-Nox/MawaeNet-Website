@@ -1,0 +1,2 @@
+Name: Elf (Pallid) Paladin (5), Classification: Oddity, Ancestry: Elf (Pallid), Class: Paladin, Level: 5, Gender: Non-Binary, Disposition: Hostile, Alignment: Lawful Good, Goaltivation: The NPC wants to spread their religion to the uninitiated (possibly even by force)., Unique Look: None
+Name: Ratfolk (Packrat) Sorcerer (5), Classification: Oddity, Ancestry: Ratfolk (Packrat), Class: Sorcerer, Level: 5, Gender: Masculine Female, Disposition: Indifferent, Alignment: Neutral Evil, Goaltivation: The NPC wants to be more beautiful or attractive., Unique Look: None

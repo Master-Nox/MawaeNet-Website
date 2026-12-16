@@ -28,7 +28,11 @@
   }
 
   var AMBIENT_FPS = 30;
-  var WALL_MARGIN = 6; // px (spec 6–8px ≈ 1 sim cell); tight so adjacent card rings keep a corridor
+  // Carry-over fix c: project walls INSET 4px under the card edge (not 6px
+  // outside), so the sim's gray wall ring hides beneath the card instead of
+  // forming a visible "gray crust" around it. Physics still blocks ants at
+  // the card perimeter.
+  var WALL_INSET = 4;
   var currentRoute = '/';
   var quality = 'auto';
 
@@ -72,10 +76,10 @@
       var r = els[i].getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
       rects.push({
-        x: r.left - WALL_MARGIN,
-        y: r.top - WALL_MARGIN,
-        w: r.width + WALL_MARGIN * 2,
-        h: r.height + WALL_MARGIN * 2
+        x: r.left + WALL_INSET,
+        y: r.top + WALL_INSET,
+        w: r.width - WALL_INSET * 2,
+        h: r.height - WALL_INSET * 2
       });
     }
     return rects;

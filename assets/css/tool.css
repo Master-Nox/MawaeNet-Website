@@ -1,0 +1,221 @@
+/* ==========================================================================
+   MawaeNet — tool.css (Phase 2: shared tool-page components)
+   Spec: DESIGN-SPEC §4.2/§6.3  ·  Directives: ADVICE §1.3–§1.7
+   ========================================================================== */
+
+/* ---------- Shared tool header ---------- */
+.tool-header { margin-bottom: 24px; }
+.tool-header .eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.tool-header .eyebrow .slash { color: var(--accent-text); display: inline-block; transform: skewX(-20deg); }
+.tool-header h1 {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: clamp(1.65rem, 2.6vw, 2.25rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+.tool-header p { margin: 0; max-width: 62ch; color: var(--text-body); font-size: 15px; line-height: 1.55; }
+
+/* ---------- Generic panel ---------- */
+.panel {
+  background: var(--surface-panel);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 24px;
+  margin-bottom: 20px;
+}
+
+/* ---------- Fields & labels ---------- */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-size: 13px; font-weight: 500; color: var(--text-primary); }
+.field .helper { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.field .helper.warn { color: var(--status-warning); }
+
+input[type="text"], input[type="number"], select, textarea {
+  background: var(--surface-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 14px;
+  padding: 10px 12px;
+  min-height: 40px;
+  width: 100%;
+  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+textarea { resize: vertical; min-height: 88px; font-family: var(--font-mono); font-size: 13px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(227, 37, 107, 0.28);
+}
+input::placeholder, textarea::placeholder { color: var(--text-muted); }
+
+/* ---------- Buttons ---------- */
+.btn-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 44px; padding: 0 20px;
+  background: var(--accent); color: var(--text-on-accent);
+  border: 1px solid rgba(255,255,255,0.12); border-radius: var(--radius-sm);
+  font-weight: 600; font-size: 14px; letter-spacing: 0.01em; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.14);
+  transition: background-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-out);
+}
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:active { transform: translateY(1px); background: var(--accent-active); }
+.btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-secondary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 40px; padding: 0 16px;
+  background: var(--surface-panel); color: var(--text-primary);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  font-weight: 500; font-size: 14px; cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+}
+.btn-secondary:hover { border-color: var(--accent-border); background: var(--surface-hover); }
+.btn-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.btn-ghost {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 12px;
+  background: transparent; color: var(--text-body);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.btn-ghost:hover { color: var(--text-primary); background: var(--surface-hover); border-color: var(--border-hairline); }
+.btn-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn-ghost.copied { color: var(--status-success); }
+
+/* ---------- Checkboxes (angular) ---------- */
+.check {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--border-hairline); border-radius: var(--radius-sm);
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.check:hover { background: var(--surface-hover); }
+.check input { position: absolute; opacity: 0; pointer-events: none; }
+.check .box {
+  flex: none; width: 18px; height: 18px; margin-top: 2px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-xs);
+  background: var(--surface-inset);
+  display: grid; place-items: center;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+.check input:checked + .box { background: var(--accent); border-color: var(--accent); }
+.check input:checked + .box::after {
+  content: ""; width: 10px; height: 6px;
+  border-left: 2px solid #fff; border-bottom: 2px solid #fff;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+.check input:focus-visible + .box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.check .txt { display: flex; flex-direction: column; gap: 2px; }
+.check .txt .lbl { font-size: 13px; font-weight: 500; color: var(--text-primary); }
+.check .txt .cap { font-size: 12px; color: var(--text-muted); }
+
+/* ---------- Selects (dark hygiene) ---------- */
+select {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%2391898f' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center;
+}
+
+/* ---------- Range sliders ---------- */
+.slider-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; }
+.slider-row .readout { font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-primary); min-width: 56px; text-align: right; }
+input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 32px; background: transparent; padding: 12px 0; background-clip: content-box;
+  --pct: 50%;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--pct), var(--border-strong) var(--pct));
+}
+input[type="range"]::-moz-range-track { height: 3px; border-radius: 2px; background: var(--border-strong); }
+input[type="range"]::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--accent); }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px; margin-top: -5.5px;
+  background: var(--text-primary); border: 1px solid var(--accent);
+  border-radius: var(--radius-xs); cursor: pointer;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 14px; height: 14px; background: var(--text-primary);
+  border: 1px solid var(--accent); border-radius: var(--radius-xs); cursor: pointer;
+}
+input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+/* ---------- Monospace output card ---------- */
+.output-card {
+  background: var(--bg-deep);
+  border: 1px solid var(--border-hairline);
+  border-left: 2px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  overflow: hidden;
+}
+.output-head {
+  display: flex; align-items: center; gap: 12px;
+  height: 36px; padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.output-label {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-muted);
+}
+.output-meta { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.output-body {
+  padding: 14px 16px;
+  font-family: var(--font-mono); font-size: 13px; line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 320px; overflow-y: auto;
+}
+.output-body .placeholder { color: var(--text-muted); font-style: italic; }
+.output-body .placeholder.warn { color: var(--status-warning); }
+
+/* ---------- Cipher specifics ---------- */
+.cipher-controls .control-row {
+  display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 20px;
+}
+.mode-switch {
+  display: inline-flex; height: 40px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.mode-btn {
+  padding: 0 18px; height: 100%;
+  background: transparent; border: 0; cursor: pointer;
+  color: var(--text-muted); font-size: 14px; font-weight: 500;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.mode-btn.active {
+  background: var(--accent-subtle); color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.key-field { flex: 1; min-width: 200px; }
+.control-actions { display: flex; gap: 8px; }
+
+/* ---------- Mobile ---------- */
+@media (max-width: 767px) {
+  .panel { padding: 16px; }
+  .cipher-controls .control-row { flex-direction: column; align-items: stretch; }
+  .control-actions { justify-content: flex-end; }
+  input[type="text"], input[type="number"], select, textarea { font-size: 16px; } /* iOS zoom guard */
+}

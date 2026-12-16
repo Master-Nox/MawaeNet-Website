@@ -189,7 +189,8 @@
   var ROUTES = [
     { path: '/', title: 'MawaeNet — Alyra tabletop utilities', render: landingHtml },
     { path: '/cipher', title: 'Alyrian Cipher — MawaeNet',
-      render: function () { return placeholderHtml('Alyrian Cipher', 'Encode and decode text in the fictional Alyrian language. The full tool lands in phase 2.'); } },
+      render: function () { return window.MawaeCipher.render(); },
+      mount: function (root) { window.MawaeCipher.mount(root); } },
     { path: '/npc-generator', title: 'NPC Generator — MawaeNet',
       render: function () { return placeholderHtml('Alyrian NPC Generator', 'Roll randomized Alyrian NPCs for your tabletop sessions. The full tool lands in phase 2.'); } },
     { path: '/level-distribution', title: 'Level Distribution — MawaeNet',
@@ -212,6 +213,7 @@
     document.title = route.notFound ? 'Not found — MawaeNet'
       : (route.title || 'MawaeNet');
     contentEl.innerHTML = route.notFound ? notFoundHtml() : route.render();
+    if (!route.notFound && typeof route.mount === 'function') route.mount(contentEl);
     renderTopbar(path);
     renderTabs(path);
     // Route-aware wall projection: the bridge clears walls off-route and
