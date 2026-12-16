@@ -435,6 +435,9 @@ body.focus-mode .focus-toggle .dot { background: var(--accent); }
   color: var(--text-muted);
 }
 
+/* Sticky-nav clearance for scrolled-to targets */
+#stat-sheet, #hof-panel { scroll-margin-top: 72px; }
+
 /* ---------- Footer ---------- */
 .footer {
   flex-shrink: 0;

@@ -192,7 +192,8 @@
       render: function () { return window.MawaeCipher.render(); },
       mount: function (root) { window.MawaeCipher.mount(root); } },
     { path: '/npc-generator', title: 'NPC Generator — MawaeNet',
-      render: function () { return placeholderHtml('Alyrian NPC Generator', 'Roll randomized Alyrian NPCs for your tabletop sessions. The full tool lands in phase 2.'); } },
+      render: function () { return window.MawaeNpc.render(); },
+      mount: function (root) { window.MawaeNpc.mount(root); } },
     { path: '/level-distribution', title: 'Level Distribution — MawaeNet',
       render: function () { return placeholderHtml('Population Level Distribution', 'Model class-level spread across an Alyra settlement. The full tool lands in phase 2.'); } }
   ];
