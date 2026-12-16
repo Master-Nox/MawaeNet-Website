@@ -16900,8 +16900,11 @@
 
 
 (() => {
-  // probe again: harmless (returns the same live context if WebGL2 works)
-  const _probe = document.getElementById('smoke').querySelector('canvas')
+  // probe again: harmless (returns the same live context if WebGL2 works).
+  // When __noGl is set (shader-compile failure), the canvas was just replaced and
+  // must stay context-free so startFallback can obtain a 2d context — probing here
+  // would grab a webgl2 context and lock out the 2d fallback.
+  const _probe = window.__noGl ? null : document.getElementById('smoke').querySelector('canvas')
     .getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
   // helpers published by the main block (pure math/color — no GPU state)
   const { CFG, parseColor, clampNum, smoothstep, patternCpu } = window.__fb;
