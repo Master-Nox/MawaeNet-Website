@@ -12,6 +12,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def send_head(self):
         path = self.path.split("?")[0].split("#")[0]
         fs = os.path.join(ROOT, path.lstrip("/"))
+        if os.path.isdir(fs):
+            fs = os.path.join(fs, "index.html")
         if not os.path.isfile(fs) and not path.startswith(("/assets/", "/sim/")):
             self.path = "/index.html"
         return super().send_head()

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#150411">
+  <title>Private MawaeNet</title>
+  <meta name="description" content="Private MawaeNet dashboard — MawaeNet household services.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/tokens.css">
+  <link rel="stylesheet" href="/private/css/private.css">
+</head>
+<body>
+  <!-- Persistent sim iframe (ambient only) -->
+  <div id="sim-wrap" aria-hidden="true">
+    <iframe id="sim-frame" src="/sim/sim.html" title="MawaeNet ambient simulation" tabindex="-1" scrolling="no"></iframe>
+  </div>
+  <div id="veil" aria-hidden="true"></div>
+
+  <div id="app">
+    <header class="ptop">
+      <a class="brand" href="https://mawae.net" rel="noopener">
+        <svg viewBox="72 22 368 468" fill="#e3256b" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <polygon points="76,90 118.85,164.22 118.85,486 76,411.78"/>
+          <polygon points="76,26 125.48,26 237.52,220.06 212.78,262.91"/>
+          <polygon points="386.52,26 436,26 256,337.77 231.26,294.92"/>
+          <polygon points="436,90 393.15,164.22 393.15,486 436,411.78"/>
+        </svg>
+        <span>MawaeNet</span>
+      </a>
+      <span class="ctx">Private Dashboard</span>
+    </header>
+
+    <main class="pmain">
+      <div class="hero">
+        <h1>MawaeNet</h1>
+        <h5>Welcome to the Private MawaeNet.</h5>
+      </div>
+      <div class="svc-grid" id="svc-grid"></div>
+    </main>
+
+    <footer class="pfooter">
+      <div class="pfooter-inner">
+        <span class="contact">For questions, please reach out on Discord <span class="handle" id="handle" role="button" tabindex="0" title="Click to copy">@masternox</span></span>
+        <a class="link-ghost" href="https://account.mawae.net/reset-password/step1">Forgot Password?</a>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/private/js/private.js"></script>
+</body>
+</html>

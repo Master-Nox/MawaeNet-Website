@@ -1,0 +1,155 @@
+/* ==========================================================================
+   MawaeNet — private.css (home.mawae.net private dashboard)
+   Reuses /assets/css/tokens.css. Ambient sim only (no focus toggle).
+   ========================================================================== */
+
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: dark; }
+html, body { margin: 0; padding: 0; min-height: 100%; }
+body {
+  background: transparent;
+  color: var(--text-body);
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+#sim-wrap { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+#sim-frame {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0;
+  filter: saturate(0.38) brightness(0.78);
+}
+#veil { position: fixed; inset: 0; z-index: 1; pointer-events: none; background: rgba(14, 4, 12, 0.56); }
+
+#app { position: relative; z-index: 10; display: flex; flex-direction: column; min-height: 100dvh; }
+
+/* ---------- top bar ---------- */
+.ptop {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+  height: 52px;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 var(--gutter);
+  background: rgba(21, 4, 17, 0.78);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  color: var(--text-primary); text-decoration: none;
+  font-family: var(--font-display); font-weight: 600; font-size: 16px;
+}
+.brand svg { width: 17px; height: 22px; }
+.ctx {
+  font-size: 13px; color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.ctx::before { content: "/ "; color: var(--accent-text); }
+
+/* ---------- main ---------- */
+.pmain { flex: 1 0 auto; width: 100%; max-width: var(--content-max); margin: 0 auto; padding: 0 var(--gutter); }
+.hero { text-align: center; padding: clamp(64px, 10vh, 110px) 0 clamp(28px, 5vh, 48px); }
+.hero h1 {
+  margin: 0 0 6px;
+  font-family: var(--font-display); font-weight: 600;
+  font-size: clamp(1.85rem, 3.2vw, 2.75rem);
+  letter-spacing: -0.025em; color: var(--text-primary);
+  text-shadow: 0 2px 18px rgba(14, 4, 12, 0.85);
+}
+.hero h5 {
+  margin: 0; font-weight: 400; font-size: 15px; color: var(--text-body);
+  text-shadow: 0 2px 18px rgba(14, 4, 12, 0.85);
+}
+
+/* ---------- service cards (sim walls) ---------- */
+.svc-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px; padding-bottom: 48px;
+}
+.svc {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 24px;
+  background: var(--surface-panel);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary); text-decoration: none;
+  transition: border-color var(--dur-base) var(--ease-out),
+              background-color var(--dur-base) var(--ease-out),
+              transform var(--dur-base) var(--ease-out);
+  opacity: 0; transform: translateY(8px);
+  animation: svc-in var(--dur-panel) var(--ease-out) forwards;
+}
+.svc:nth-child(1) { animation-delay: 0ms; }
+.svc:nth-child(2) { animation-delay: 40ms; }
+.svc:nth-child(3) { animation-delay: 80ms; }
+.svc:nth-child(4) { animation-delay: 120ms; }
+.svc:nth-child(5) { animation-delay: 160ms; }
+@keyframes svc-in { to { opacity: 1; transform: translateY(0); } }
+.svc:hover { border-color: var(--accent-border); background: var(--surface-hover); transform: translateY(-2px); }
+.svc:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.svc::before {
+  content: ""; position: absolute; top: 0; left: 0;
+  width: 28px; height: 2px; background: rgba(227, 37, 107, 0.45);
+  transition: width var(--dur-base) var(--ease-out), background-color var(--dur-base) var(--ease-out);
+}
+.svc:hover::before { width: 56px; background: var(--accent); }
+.svc .arrow {
+  position: absolute; top: 14px; right: 16px;
+  color: var(--text-muted); opacity: 0.55; font-size: 14px;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.svc:hover .arrow { opacity: 1; }
+.svc .icon-frame {
+  width: 72px; height: 72px; margin-bottom: 14px;
+  display: grid; place-items: center;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.svc .icon-frame img { width: 48px; height: 48px; object-fit: contain; }
+.svc h3 { margin: 0 0 6px; font-family: var(--font-display); font-weight: 600; font-size: 1.05rem; }
+.svc p { margin: 0; font-size: 13px; color: var(--text-body); line-height: 1.5; }
+
+/* ---------- footer ---------- */
+.pfooter {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-hairline);
+  background: rgba(14, 4, 12, 0.72);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  padding: 16px var(--gutter);
+}
+.pfooter-inner {
+  max-width: var(--content-max); margin: 0 auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.pfooter .contact { font-size: 13px; color: var(--text-muted); }
+.pfooter .handle { font-family: var(--font-mono); color: var(--text-primary); cursor: pointer; }
+.link-ghost {
+  padding: 6px 12px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  color: var(--text-body); font-size: 13px; text-decoration: none;
+  transition: color var(--dur-fast), background-color var(--dur-fast), border-color var(--dur-fast);
+}
+.link-ghost:hover { color: var(--text-primary); background: var(--surface-hover); border-color: var(--border-hairline); }
+.link-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 959px) and (min-width: 640px) {
+  .svc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 639px) {
+  .svc-grid { grid-template-columns: 1fr; gap: 16px; }
+  .pfooter-inner { flex-direction: column; align-items: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+  .svc { opacity: 1; transform: none; }
+}
