@@ -2607,7 +2607,14 @@
   const wallProg = buildProgram(gl, WALL_FS);
   const spiderProg = buildProgram(gl, SPIDER_FS);
   const blitProg = buildProgram(gl, BLIT_FS);
-  if (!fieldProg || !ditherProg || !overlayProg || !antProg || !wallProg || !blitProg) return;
+  if (!fieldProg || !ditherProg || !overlayProg || !antProg || !wallProg || !blitProg) {
+    window.__noGl = true;
+    console.warn('MawaeNet sim: WebGL2 shaders failed, falling back to canvas-2D');
+    var _oldC = canvas;
+    var _newC = document.createElement('canvas');
+    host.replaceChild(_newC, _oldC);
+    return;
+  }
 
   const vao = gl.createVertexArray();
   const vbo = gl.createBuffer();
@@ -17105,7 +17112,7 @@
   }
 
 
-if (!_probe) startFallback();   // no WebGL2 anywhere: canvas-2D dithered smoke
+if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shaders failed): canvas-2D dithered smoke
 })();
 </script>
 
