@@ -195,7 +195,8 @@
       render: function () { return window.MawaeNpc.render(); },
       mount: function (root) { window.MawaeNpc.mount(root); } },
     { path: '/level-distribution', title: 'Level Distribution — MawaeNet',
-      render: function () { return placeholderHtml('Population Level Distribution', 'Model class-level spread across an Alyra settlement. The full tool lands in phase 2.'); } }
+      render: function () { return window.MawaeLevels.render(); },
+      mount: function (root) { window.MawaeLevels.mount(root); } }
   ];
 
   function notFoundHtml() {
