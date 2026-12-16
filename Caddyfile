@@ -1,0 +1,18 @@
+# MawaeNet static server (Caddy)
+# SPA with History-API fallback: unknown paths serve index.html.
+{
+  admin off
+  auto_https off
+}
+
+:8080 {
+  root * /srv
+  encode gzip
+  file_server
+  try_files {path} /index.html
+
+  # Long-cache hashed assets if ever added; keep HTML fresh.
+  @static path /assets/* /sim/* /favicon.svg
+  header @static Cache-Control "public, max-age=300"
+  header /index.html Cache-Control "no-cache"
+}

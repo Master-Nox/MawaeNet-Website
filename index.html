@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#150411">
+  <title>MawaeNet</title>
+  <meta name="description" content="MawaeNet — Alyra tabletop utilities and household tools.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/assets/css/tokens.css">
+  <link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+  <!-- Persistent sim iframe (z-index 0) -->
+  <div id="sim-wrap" aria-hidden="true">
+    <iframe id="sim-frame" src="/sim/sim.html" title="MawaeNet background simulation" tabindex="-1"></iframe>
+  </div>
+  <!-- Tier 1 ambient veil -->
+  <div id="veil" aria-hidden="true"></div>
+  <!-- App shell -->
+  <div id="app">
+    <header id="topbar"></header>
+    <main id="content"></main>
+    <footer id="footer"></footer>
+  </div>
+  <nav id="bottom-tabs" aria-label="Main navigation"></nav>
+  <script src="/assets/js/sim-bridge.js"></script>
+  <script src="/assets/js/router.js"></script>
+  <script src="/assets/js/app.js"></script>
+</body>
+</html>

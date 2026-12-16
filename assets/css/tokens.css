@@ -1,0 +1,61 @@
+/* MawaeNet design tokens — extracted from DESIGN-SPEC.md */
+:root {
+  color-scheme: dark;
+
+  /* Brand & accent */
+  --accent:            #e3256b;
+  --accent-hover:      #f0387c;
+  --accent-active:     #c41b59;
+  --accent-text:       #f2558f;
+  --accent-subtle:     rgba(227, 37, 107, 0.14);
+  --accent-border:     rgba(227, 37, 107, 0.50);
+
+  /* Grounds & surfaces */
+  --bg-canvas:         #150411;
+  --bg-deep:           #000000;
+  --surface-panel:     rgba(21, 4, 17, 0.84);
+  --surface-elevated:  rgba(24, 21, 24, 0.92);
+  --surface-inset:     rgba(8, 2, 7, 0.88);
+  --surface-hover:     rgba(36, 16, 32, 0.90);
+
+  /* Borders */
+  --border-hairline:   rgba(244, 238, 242, 0.11);
+  --border-strong:     rgba(244, 238, 242, 0.22);
+  --border-subtle:     rgba(244, 238, 242, 0.06);
+
+  /* Text */
+  --text-primary:      #f2ecf0;
+  --text-body:         #c9c9c9;
+  --text-muted:        #91898f;
+  --text-on-accent:    #ffffff;
+
+  /* Semantic status */
+  --status-success:    #4ec981;
+  --status-warning:    #e0a84b;
+  --status-danger:     #e55353;
+
+  /* Typography */
+  --font-display: 'Space Grotesk', 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-body:    'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono:    'JetBrains Mono', 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', monospace;
+
+  /* Geometry */
+  --radius-none: 0px;
+  --radius-xs:   2px;
+  --radius-sm:   4px;
+
+  /* Motion */
+  --ease-out:      cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast:      120ms;
+  --dur-base:      180ms;
+  --dur-panel:     240ms;
+  --dur-focus:     320ms;
+
+  /* Layout */
+  --nav-height:    56px;
+  --tabbar-height: 56px;
+  --content-max:   1120px;
+  --tool-max:      860px;
+  --gutter:        clamp(16px, 4vw, 48px);
+}
