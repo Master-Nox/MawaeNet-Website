@@ -12,7 +12,8 @@
   try_files {path} /index.html
 
   # Long-cache hashed assets if ever added; keep HTML fresh.
-  @static path /assets/* /sim/* /favicon.svg
+  @static path /assets/* /sim/* /private/assets/* /favicon.svg
   header @static Cache-Control "public, max-age=300"
   header /index.html Cache-Control "no-cache"
+  header /private/index.html Cache-Control "no-cache"
 }
