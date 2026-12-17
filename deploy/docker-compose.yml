@@ -1,0 +1,22 @@
+# MawaeNet site — NEW stack replacing Portainer stack 5 (the two Streamlit
+# containers). One container, two static-server instances:
+#   mawae.net       → host 8501 → container :8080 (/ = public SPA)
+#   home.mawae.net  → host 8502 → container :8081 (/ = private dashboard,
+#                   MAWAE_PRIVATE=1; private files also under /private/)
+# Pangolin targets 10.0.10.3:8501/8502 directly (middleware-manager), so NO
+# Pangolin resource edit is needed at cutover — see CUTOVER.md.
+#
+# Owner rule: this stack is deployed/edited ONLY via its own compose file +
+# Portainer redeploy (skill portainer-ops). No secrets, no env beyond defaults.
+services:
+  mawaenet-site:
+    image: mawaenet-site:latest
+    container_name: mawaenet-site
+    ports:
+      - "8501:8080"   # public app  (mawae.net → container :8080, / = public SPA)
+      - "8502:8081"   # private app (home.mawae.net → container :8081, / = private dashboard)
+    volumes:
+      # SAME host path as old stack 5 → the 2 live HOF entries carry over
+      # with zero copy, and rollback to the old containers is instant.
+      - /config/mawaenet/persistent:/opt/app/persistent
+    restart: unless-stopped
