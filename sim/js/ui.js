@@ -570,6 +570,28 @@
   .tech-pop-title { font-weight: 700; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #bdeffb; margin-bottom: 3px; }
   .tech-pop-close { position: absolute; top: 3px; right: 5px; cursor: pointer; opacity: 0.6; font-size: 11px; }
   .tech-pop-close:hover { opacity: 1; }
+  /* Collapse headers (Brain / Tech Tree) */
+  .tech-collapse-head, .brain-collapse-head { cursor: pointer; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; padding: 0; }
+  .tech-collapse-arrow, .brain-collapse-arrow { flex: 0 0 auto; font-size: 9px; opacity: 0.75; width: 10px; }
+  .tech-panel.collapsed .tech-head { padding-bottom: 0; border-bottom: none; }
+  .brain-panel.collapsed { padding-bottom: 4px; }
+  .brain-panel.collapsed .brain-head { padding-bottom: 0; border-bottom: none; }
+  .brain-head { border-bottom: 1px solid rgba(66, 212, 245, 0.25); padding-bottom: 3px; }
+  .brain-body { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+  /* Tech depth chain */
+  .tech-node-depth { flex: 0 0 auto; font-size: 8px; opacity: 0.6; min-width: 8px; text-align: right; }
+  /* Unit + building lists */
+  .insp-sub { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .insp-sub-head { display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.88; }
+  .unit-list, .bld-list { display: flex; flex-direction: column; gap: 2px; max-height: 132px; overflow-y: auto; }
+  .unit-row, .bld-row { display: flex; justify-content: space-between; gap: 6px; width: 100%; box-sizing: border-box; padding: 2px 6px; cursor: pointer; text-align: left; background: rgba(255, 217, 229, 0.04); border: 1px solid rgba(227, 37, 107, 0.22); border-radius: 3px; color: #ffd9e5; font: inherit; font-size: 10px; }
+  .unit-row:hover, .bld-row:hover { background: rgba(227, 37, 107, 0.22); border-color: rgba(227, 37, 107, 0.7); color: #fff; }
+  .unit-row-count, .bld-row-pos { opacity: 0.66; font-size: 9px; flex: 0 0 auto; }
+  .bld-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+  .bld-chip { font-size: 8px; padding: 1px 5px; border-radius: 3px; background: rgba(255, 217, 229, 0.07); border: 1px solid rgba(227, 37, 107, 0.3); opacity: 0.9; }
+  .bld-chip b { color: #fff; }
+  /* Unit highlight overlay canvas (drawn by ui.js over the WebGL canvas) */
+  #smoke canvas.unit-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; touch-action: auto; }
 `;
       document.head.appendChild(el);
     } catch (_) { /* CSS injection must never break the UI */ }
@@ -611,9 +633,178 @@
   };
   S.inspector = inspector;
 
+  // === Collapsible section prefs (Brain / Tech Tree), persisted per-section ===
+  const INSPECT_COLLAPSE_PREFIX = 'mawae-inspect-';
+  function readCollapsedPref(section) {
+    try {
+      const v = localStorage.getItem(INSPECT_COLLAPSE_PREFIX + section + '-collapsed');
+      return v === null ? true : v === '1'; // no stored pref -> collapsed by default
+    } catch (_) { return true; } // storage unavailable (private mode etc): default collapsed
+  }
+  function writeCollapsedPref(section, collapsed) {
+    try { localStorage.setItem(INSPECT_COLLAPSE_PREFIX + section + '-collapsed', collapsed ? '1' : '0'); }
+    catch (_) { /* storage unavailable: prefs simply do not persist */ }
+  }
+  const collapsePrefs = {
+    brain: readCollapsedPref('brain'),
+    tech: readCollapsedPref('tech')
+  };
+  S.inspectCollapsePrefs = collapsePrefs;
+
+  // Unit-list cycling: per-role index of the NEXT unit to center on.
+  const unitCycle = { key: null, idx: -1 };
+  // Unit hover/cycle highlight: S.hoveredUnitIds is the set of ant ids of the
+  // role row currently hovered (all highlighted); cycledUnitId is the last unit
+  // centered via a unit-list click. Both are drawn as pulsing rings on a 2D
+  // overlay canvas (ui.js-only; no shader changes).
+  S.hoveredUnitIds = null;
+  S._hoverUnitRole = null;
+  let cycledUnitId = null;
+  let unitOverlayCanvas = null, unitOverlayCtx = null, unitOverlayDpr = 1;
+  let unitOverlayRunning = false;
+
   function syncPanelLayout() {
     document.body.classList.toggle('colonies-open', inspector.open);
     document.body.classList.toggle('events-open', events.open);
+  }
+
+  // === Unit highlight overlay (FEATURE 1) ===
+  // A thin 2D canvas on top of the WebGL canvas draws pulsing rings around the
+  // hovered / cycled unit. Kept entirely in ui.js (no shader changes). It rides
+  // the sim's rAF via S.wake() + a self-rescheduling loop while a ring is active.
+  function ensureUnitOverlay() {
+    if (unitOverlayCanvas) return unitOverlayCanvas;
+    const host = S.host;
+    if (!host) return null;
+    const c = document.createElement('canvas');
+    c.className = 'unit-overlay';
+    c.setAttribute('aria-hidden', 'true');
+    host.appendChild(c);
+    unitOverlayCanvas = c;
+    unitOverlayCtx = c.getContext('2d');
+    return c;
+  }
+
+  function sizeUnitOverlay() {
+    const c = unitOverlayCanvas;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, S.size.w), h = Math.max(1, S.size.h);
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      c.style.width = w + 'px';
+      c.style.height = h + 'px';
+    }
+    unitOverlayDpr = dpr;
+  }
+
+  function findAntById(id) {
+    if (id === null || id === undefined) return null;
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const ants = S.colonies[ci].ants;
+      for (let ai = 0; ai < ants.length; ai++) {
+        if (ants[ai].id === id) return ants[ai];
+      }
+    }
+    return null;
+  }
+
+  function drawUnitRing(ctx, ant, color, t, strong) {
+    const [sx, sy] = S.simToScreen(ant.x, ant.y);
+    if (sx < -40 || sy < -40 || sx > S.size.w + 40 || sy > S.size.h + 40) return;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 6.0);
+    const baseR = Math.max(9, 6.5 * Math.min(1.6, S.cam.zoom));
+    const r = baseR + (strong ? 3.2 : 1.8) * pulse;
+    ctx.lineWidth = strong ? 2.4 : 1.8;
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = strong ? (0.75 + 0.25 * pulse) : (0.55 + 0.3 * pulse);
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    if (strong) {
+      ctx.globalAlpha = 0.35 + 0.2 * pulse;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawUnitOverlay() {
+    const c = unitOverlayCanvas;
+    if (!c || !unitOverlayCtx) { unitOverlayRunning = false; return; }
+    sizeUnitOverlay();
+    const ctx = unitOverlayCtx;
+    ctx.setTransform(unitOverlayDpr, 0, 0, unitOverlayDpr, 0, 0);
+    ctx.clearRect(0, 0, S.size.w, S.size.h);
+    const t = performance.now() / 1000;
+    let drew = false;
+    // Hovered role row: every unit of that type gets a soft ring.
+    const hoverIds = S.hoveredUnitIds;
+    if (hoverIds && hoverIds.length) {
+      for (let i = 0; i < hoverIds.length; i++) {
+        const a = findAntById(hoverIds[i]);
+        if (a && !a._dead) {
+          drawUnitRing(ctx, a, 'rgba(157, 245, 184, 0.9)', t, false);
+          drew = true;
+        }
+      }
+    }
+    if (cycledUnitId !== null) {
+      const a = findAntById(cycledUnitId);
+      if (a && !a._dead) {
+        drawUnitRing(ctx, a, 'rgba(66, 212, 245, 0.95)', t, true);
+        drew = true;
+      } else {
+        cycledUnitId = null;
+      }
+    }
+    unitOverlayRunning = drew;
+    if (drew) requestAnimationFrame(drawUnitOverlay);
+    else { ctx.clearRect(0, 0, S.size.w, S.size.h); }
+  }
+
+  function startUnitOverlay() {
+    if (unitOverlayRunning) return;
+    const c = ensureUnitOverlay();
+    if (!c) return;
+    unitOverlayRunning = true;
+    requestAnimationFrame(drawUnitOverlay);
+  }
+
+  // Center the camera on a sim-space point (cell units, y-up).
+  function centerOnSimPoint(x, y) {
+    inspector.following = false;
+    S.setCamera(x * S.world.cellSize, S.size.h - y * S.world.cellSize, S.cam.zoom);
+  }
+
+  // Unit-list click (FEATURE 1): advance to the NEXT living unit of the same
+  // type within the colony, in col.ants list order, wrapping around. Cycle only
+  // — never selects/inspects.
+  function cycleUnitOfRole(col, role) {
+    if (!col || !role) return;
+    const ants = col.ants;
+    const n = ants.length;
+    if (n === 0) return;
+    const key = col.id + ':' + role;
+    if (unitCycle.key !== key) { unitCycle.key = key; unitCycle.idx = -1; }
+    // Advance until we find a living ant of the same role (wrap around).
+    for (let step = 1; step <= n; step++) {
+      unitCycle.idx = (unitCycle.idx + 1) % n;
+      const a = ants[unitCycle.idx];
+      if (a && !a._dead && a.hp > 0 && getAntRoleLabel(a) === role) {
+        cycledUnitId = a.id;
+        centerOnSimPoint(a.x, a.y);
+        startUnitOverlay();
+        return;
+      }
+    }
+  }
+
+  // Building-list click (FEATURE 2): center the view on a building entity.
+  function centerOnBuilding(kind, x, y) {
+    centerOnSimPoint(x, y);
   }
 
   function setInspectorOpen(open) {
@@ -752,6 +943,108 @@
     };
     inspector.lastDeadAnt = Object.assign({}, snap, { alive: false, hp: 0 });
     return snap;
+  }
+
+  // === Building inventory for the colony inspect panel (FEATURE 2) ===
+  // blockKind table (structures.js): 0 tendril, 1 wall, 2 gate, 3 hub,
+  // 4 reinforced wall, 5 trap, 6 turret, 7 watchtower, 8 one-way gate, 9 decoy.
+  // Farms / mortars / labs are entity lists, not blockGrid cells.
+  function buildBuildingSnapshot(col) {
+    const cols = S.world.cols;
+    const bk = S.world.blockKind;
+    const bg = S.world.blockGrid;
+    const counts = { walls: 0, gates: 0, farms: 0, mortars: 0, labs: 0, turrets: 0, watchtowers: 0, decoys: 0, oneways: 0, traps: 0, tendrils: 0, hubs: 0 };
+    const list = [];
+    if (bk && bg && col.blockCells && col.blockCells.size) {
+      for (const idx of col.blockCells) {
+        const k = bk[idx] | 0;
+        const x = (idx % cols) + 0.5;
+        const y = ((idx / cols) | 0) + 0.5;
+        if (k === 1) { counts.walls++; list.push({ kind: 'wall', label: 'Wall', x, y }); }
+        else if (k === 2) { counts.gates++; list.push({ kind: 'gate', label: 'Gate', x, y }); }
+        else if (k === 3) { counts.hubs++; list.push({ kind: 'hub', label: 'Hub', x, y }); }
+        else if (k === 4) { counts.walls++; list.push({ kind: 'wall', label: 'Reinforced wall', x, y }); }
+        else if (k === 5) { counts.traps++; list.push({ kind: 'trap', label: 'Trap', x, y }); }
+        else if (k === 6) { counts.turrets++; list.push({ kind: 'turret', label: 'Turret', x, y }); }
+        else if (k === 7) { counts.watchtowers++; list.push({ kind: 'watchtower', label: 'Watchtower', x, y }); }
+        else if (k === 8) { counts.oneways++; list.push({ kind: 'oneway', label: 'One-way gate', x, y }); }
+        else if (k === 9) { counts.decoys++; list.push({ kind: 'decoy', label: 'Decoy', x, y }); }
+        else { counts.tendrils++; list.push({ kind: 'tendril', label: 'Tendril', x, y }); }
+      }
+    }
+    for (const f of (S.world.farms || [])) {
+      if (f.ownerColId === col.id) { counts.farms++; list.push({ kind: 'farm', label: f.isBlack ? 'Black farm' : 'Farm', x: f.x, y: f.y }); }
+    }
+    for (const m of (S.world.fieldMortars || [])) {
+      if (m.kind === 'mortar' && m.ownerColId === col.id) { counts.mortars++; list.push({ kind: 'mortar', label: 'Acid mortar', x: m.x, y: m.y }); }
+    }
+    const ts = col._tech;
+    if (ts && ts.labs) {
+      for (const lab of ts.labs) { counts.labs++; list.push({ kind: 'lab', label: lab.isVat ? 'Myco vat lab' : 'Lab', x: lab.x, y: lab.y }); }
+    }
+    // Stable order: walls/gates/farms first (the interesting ones), tendrils last.
+    const rank = { wall: 0, gate: 1, oneway: 1, farm: 2, mortar: 3, lab: 4, turret: 5, watchtower: 6, decoy: 7, trap: 8, hub: 9, tendril: 10 };
+    list.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.x - b.x) || (a.y - b.y));
+    return { counts, list };
+  }
+
+  // Unit list (FEATURE 1): one row per unit type present in the colony. Hover
+  // highlights every unit of that type on the map; click cycles the camera to
+  // the NEXT unit of that type (list order, wrap-around). No select/inspect.
+  function buildUnitListHtml(col) {
+    if (!col || col.ants.length === 0) return '';
+    const byRole = new Map();
+    for (let i = 0; i < col.ants.length; i++) {
+      const a = col.ants[i];
+      if (a._dead || a.hp <= 0) continue;
+      const label = getAntRoleLabel(a);
+      if (!byRole.has(label)) byRole.set(label, []);
+      byRole.get(label).push(a.id);
+    }
+    if (byRole.size === 0) return '';
+    let rows = '';
+    for (const [label, ids] of byRole) {
+      const key = 'unit:' + escapeHtml(label);
+      rows += `<button type="button" class="unit-row" data-unit-role="${escapeHtml(label)}" data-unit-ids="${ids.join(',')}" data-insp-act="cycle-unit" title="Click: center on next ${escapeHtml(label)}">
+        <span class="unit-row-name">${escapeHtml(label)}</span>
+        <span class="unit-row-count">&times;${ids.length}</span>
+      </button>`;
+    }
+    return `<div class="insp-sub" data-section="units">
+      <div class="insp-sub-head">Units <span class="insp-badge">${col.ants.length}</span></div>
+      <div class="unit-list">${rows}</div>
+    </div>`;
+  }
+
+  // Building list (FEATURE 2): counts by type + a clickable list; clicking a
+  // building centers the view on it.
+  function buildBuildingListHtml(col) {
+    if (!col) return '';
+    const b = buildBuildingSnapshot(col);
+    if (!b || b.list.length === 0) return '';
+    const c = b.counts;
+    const chips = [];
+    const chipDefs = [
+      ['Walls', c.walls], ['Gates', c.gates], ['Farms', c.farms], ['Mortars', c.mortars],
+      ['Labs', c.labs], ['Turrets', c.turrets], ['Watch', c.watchtowers], ['Decoys', c.decoys],
+      ['One-way', c.oneways], ['Traps', c.traps], ['Tendrils', c.tendrils], ['Hubs', c.hubs]
+    ];
+    for (const [label, n] of chipDefs) {
+      if (n > 0) chips.push(`<span class="bld-chip">${escapeHtml(label)} <b>${n}</b></span>`);
+    }
+    let rows = '';
+    for (let i = 0; i < b.list.length; i++) {
+      const e = b.list[i];
+      rows += `<button type="button" class="bld-row" data-insp-act="center-building" data-bld-kind="${escapeHtml(e.kind)}" data-bld-x="${e.x.toFixed(2)}" data-bld-y="${e.y.toFixed(2)}" title="Center view on ${escapeHtml(e.label)}">
+        <span class="bld-row-name">${escapeHtml(e.label)}</span>
+        <span class="bld-row-pos">(${Math.round(e.x)}, ${Math.round(e.y)})</span>
+      </button>`;
+    }
+    return `<div class="insp-sub" data-section="buildings">
+      <div class="insp-sub-head">Buildings <span class="insp-badge">${b.list.length}</span></div>
+      <div class="bld-chips">${chips.join('')}</div>
+      <div class="bld-list">${rows}</div>
+    </div>`;
   }
 
   function buildColonySnapshot(col) {
@@ -934,6 +1227,9 @@
     proj_breach: 'Breach charges: raiders can blow open a wall segment for a short window.',
     proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
     proj_smoke: 'Spore cloud: deploys temporary local clouds that break turret line-of-sight.',
+    proj_smokestack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
+    proj_smoketrails: 'Smoke-Trail Adaptation: the colony\'s ants learn to navigate through smoke — they treat dense smoke as a far weaker obstacle and push through it instead of veering away.',
+    proj_smokesight: 'Smoke-Sight: ants detect food and pheromone trails through smoke — the smoke no longer suppresses their antenna sensing of both.',
     brood_scout: 'Unlocks the Scout unit: wide-sense intel ant that reveals enemy structures and food to the colony.',
     brood_leader: 'Unlocks the Leader unit: a costly aura unit that buffs nearby allies but draws higher aggro.',
     brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
@@ -949,9 +1245,14 @@
   // Tech tree panel: 4 branches as a tree, nodes light up when unlocked,
   // current research shows a progress bar. Gated: only rendered from the
   // colony inspector (no hot-path cost).
+  // Tech tree panel: branches ordered by prereq depth so the unlock chain is
+  // visible ("1. Watchtower → 2. Reinforced Walls → …"), with depth badges and
+  // prereq names in the tooltip. Nodes whose prereqs are not met are greyed
+  // (they are never researchable). Collapsible via the header (FEATURE 3).
   function buildTechTreeHtml(tech, colonyColor) {
     if (!tech) return '';
     const accent = escapeHtml(colonyColor || '#e3256b');
+    const collapsed = collapsePrefs.tech;
     const research = tech.researching
       ? `<div class="tech-research">
            <span class="tech-research-name">Researching: ${escapeHtml(tech.researching.name)}</span>
@@ -962,10 +1263,23 @@
     let branchesHtml = '';
     for (let bi = 0; bi < S.TECH_BRANCHES.length; bi++) {
       const br = S.TECH_BRANCHES[bi];
-      let rows = '';
+      // Order the branch by (depth, id) so prereqs come first. The snapshot
+      // nodes carry no depth field, so read it from the config node.
+      const branchNodes = [];
       for (let ni = 0; ni < tech.nodes.length; ni++) {
         const n = tech.nodes[ni];
-        if (n.branch !== br.key) continue;
+        if (n.branch === br.key) branchNodes.push(n);
+      }
+      branchNodes.sort((a, b) => {
+        const na = S.TECH_BY_ID[a.id], nb = S.TECH_BY_ID[b.id];
+        const da = (na && na.depth) | 0, db = (nb && nb.depth) | 0;
+        return (da - db) || (a.id < b.id ? -1 : 1);
+      });
+      let rows = '';
+      for (let xi = 0; xi < branchNodes.length; xi++) {
+        const n = branchNodes[xi];
+        const raw = S.TECH_BY_ID[n.id];
+        const depth = (raw && raw.depth | 0) || (xi + 1);
         let cls = 'tech-node locked';
         let badge = '—';
         if (tech.researching && tech.researching.id === n.id) {
@@ -978,7 +1292,18 @@
           cls = 'tech-node available';
           badge = Math.round(n.cost) + 'p';
         }
-        rows += `<div class="${cls} tech-node-click" data-tech-id="${escapeHtml(n.id)}" title="${escapeHtml(n.name)}">
+        // Prereq hint: names of locked prerequisites (why this node is greyed).
+        let prereqTxt = '';
+        if (raw && raw.prereq && raw.prereq.length) {
+          const missing = [];
+          for (let pi = 0; pi < raw.prereq.length; pi++) {
+            const pn = S.TECH_BY_ID[raw.prereq[pi]];
+            if (pn) missing.push(pn.name);
+          }
+          if (missing.length) prereqTxt = ' — needs ' + missing.join(' + ');
+        }
+        rows += `<div class="${cls} tech-node-click" data-tech-id="${escapeHtml(n.id)}" title="${escapeHtml(n.name + prereqTxt)}">
+          <span class="tech-node-depth">${depth}.</span>
           <span class="tech-node-name">${escapeHtml(n.name)}</span>
           <span class="tech-node-state">${badge}</span>
         </div>`;
@@ -988,14 +1313,18 @@
         ${rows}
       </div>`;
     }
-    return `<div class="tech-panel">
-      <div class="tech-head">
+    const body = collapsed ? '' : `<div class="tech-body">
+      ${research}
+      <div class="tech-branches">${branchesHtml}</div>
+    </div>`;
+    return `<div class="tech-panel${collapsed ? ' collapsed' : ''}" data-collapse-section="tech">
+      <button type="button" class="tech-head tech-collapse-head" data-insp-act="toggle-collapse" data-collapse-key="tech" aria-expanded="${collapsed ? 'false' : 'true'}">
+        <span class="tech-collapse-arrow">${collapsed ? '▸' : '▾'}</span>
         <span>Tech Tree</span>
         <span class="tech-pts" style="color:${accent}">pts ${tech.researchPts}</span>
         <span style="margin-left:auto;font-size:8px;opacity:0.7">${tech.unlockedCount}/${S.TECH_NODES.length} unlocked</span>
-      </div>
-      ${research}
-      <div class="tech-branches">${branchesHtml}</div>
+      </button>
+      ${body}
     </div>`;
   }
 
@@ -1057,6 +1386,7 @@
 
   function buildBrainPanelHtml(brain) {
     if (!brain) return '';
+    const collapsed = collapsePrefs.brain;
     const leverHtml = brain.levers.map((l) => {
       const pct = Math.round(l.v * 100);
       const hue = Math.round(l.v * 120);
@@ -1080,11 +1410,18 @@
         return `<span class="brain-spark-bar" style="height:${barH}px;background:${col};opacity:0.85"></span>`;
       }).join('') + '</div>';
     }
-    return `<div class="brain-panel">
-      <div class="brain-head"><span>Brain</span><span style="margin-left:auto;font-size:8px;opacity:0.7">σ ${brain.sigma.toFixed(2)} · fit ${brain.fitnessEMA.toFixed(2)} · ${brain.accepted}/${brain.trials} kept</span></div>
+    const body = collapsed ? '' : `<div class="brain-body">
       <div class="brain-levers">${leverHtml}</div>
       <div class="brain-mutations">${mutHtml}</div>
       ${sparkHtml}
+    </div>`;
+    return `<div class="brain-panel${collapsed ? ' collapsed' : ''}" data-collapse-section="brain">
+      <button type="button" class="brain-head brain-collapse-head" data-insp-act="toggle-collapse" data-collapse-key="brain" aria-expanded="${collapsed ? 'false' : 'true'}">
+        <span class="brain-collapse-arrow">${collapsed ? '▸' : '▾'}</span>
+        <span>Brain</span>
+        <span style="margin-left:auto;font-size:8px;opacity:0.7">σ ${brain.sigma.toFixed(2)} · fit ${brain.fitnessEMA.toFixed(2)} · ${brain.accepted}/${brain.trials} kept</span>
+      </button>
+      ${body}
     </div>`;
   }
 
@@ -1229,6 +1566,8 @@
         ownerColId: farm.ownerColId,
         x: farm.x, y: farm.y,
         productivity: farm.productivity,
+        tending: !!(farm._tendingAnt),
+        untendedTime: farm.untendedTime || 0,
         alive: true
       };
     }
@@ -1396,8 +1735,9 @@
       if (snap.type === 'block') {
         html += `<div class="insp-kv"><span class="k">Cell</span><span class="v">(${snap.x}, ${snap.y})</span></div>`;
       } else if (snap.type === 'farm') {
-        html += `<div class="insp-kv"><span class="k">Plot</span><span class="v">(${snap.x}, ${snap.y})</span></div>
-                 <div class="insp-kv"><span class="k">Productivity</span><span class="v">${(snap.productivity * 100).toFixed(0)}%</span></div>`;
+        html += `<div class="insp-kv"><span class="k">Plot</span><span class="v">(${snap.x.toFixed(1)}, ${snap.y.toFixed(1)})</span></div>
+                 <div class="insp-kv"><span class="k">Productivity</span><span class="v">${(snap.productivity * 100).toFixed(0)}%</span></div>
+                 <div class="insp-kv"><span class="k">Tending</span><span class="v">${snap.tending ? 'Ant tending' : (snap.untendedTime > 0 ? 'Untended ' + snap.untendedTime.toFixed(0) + 's' : '—')}</span></div>`;
       } else {
         html += `<div class="insp-kv"><span class="k">Position</span><span class="v">(${snap.x}, ${snap.y})</span></div>`;
       }
@@ -1541,6 +1881,8 @@
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Archetype</span><span class="v">${colSnap.strategy ? escapeHtml(colSnap.strategy.label) + ' (fit ' + colSnap.strategy.weight.toFixed(2) + ')' : '—'}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Gen</span><span class="v">${colSnap.brain ? (colSnap.brain.gen + (colSnap.brain.parentId !== null ? ' · child of #' + colSnap.brain.parentId : '')) : '—'}</span></div>
           </div>
+          ${buildUnitListHtml(colRef)}
+          ${buildBuildingListHtml(colRef)}
           ${buildBrainPanelHtml(colSnap.brain)}
           ${buildTechTreeHtml(colSnap.tech, colSnap.color)}
           <div class="insp-actions">
@@ -1758,11 +2100,16 @@
     const gx = Math.floor(simX), gy = Math.floor(simY);
     const world = S.world;
 
-    // Farm plots (rectangular, world.farms)
+    // Farm plots (rectangular, world.farms). farm.x/farm.y is the plot CENTER
+    // (plantFarm clamps a center, farmSpotClear/render draw around it), so the
+    // hit rect must be expanded by half the footprint in each axis. Tested in
+    // continuous sim space (not floored cells) so clicks anywhere inside the
+    // drawn plot hit, including half-cells at the plot edge.
     const farms = world.farms || [];
     for (let i = 0; i < farms.length; i++) {
       const f = farms[i];
-      if (gx >= f.x && gx < f.x + f.w && gy >= f.y && gy < f.y + f.h) {
+      const fw = f.w || 4, fh = f.h || 3;
+      if (simX >= f.x - fw / 2 && simX < f.x + fw / 2 && simY >= f.y - fh / 2 && simY < f.y + fh / 2) {
         return selectStructureFarm(f.id);
       }
     }
@@ -1842,6 +2189,19 @@
         if (typeof S.setHoverTech === 'function') S.setHoverTech(techId);
         S.wake();
       }
+      // Unit-row hover: highlight every unit of that type on the map.
+      const unitEl = e.target && e.target.closest ? e.target.closest('.unit-row[data-unit-role]') : null;
+      const unitKey = unitEl ? unitEl.dataset.unitRole : null;
+      if (unitKey !== (S._hoverUnitRole || null)) {
+        S._hoverUnitRole = unitKey;
+        if (unitEl) {
+          const ids = (unitEl.dataset.unitIds || '').split(',').map(Number).filter((n) => Number.isFinite(n));
+          S.hoveredUnitIds = ids;
+        } else {
+          S.hoveredUnitIds = null;
+        }
+        startUnitOverlay();
+      }
       const target = e.target && e.target.closest ? e.target.closest('.lb-row[data-col-id], [data-hover-col-id]') : null;
       const nextId = target ? Number(target.dataset.colId || target.dataset.hoverColId) : null;
       const resolved = (nextId !== null && Number.isFinite(nextId)) ? nextId : null;
@@ -1859,6 +2219,10 @@
         S._hoverTechId = null;
         if (typeof S.setHoverTech === 'function') S.setHoverTech(null);
         S.wake();
+      }
+      if (S._hoverUnitRole) {
+        S._hoverUnitRole = null;
+        S.hoveredUnitIds = null;
       }
       // Pointer left the panel: apply any refresh that was deferred while hovering.
       if (S._inspectorDirty) {
@@ -1945,6 +2309,33 @@
           S.setCamera(col.home.x * S.world.cellSize, S.size.h - col.home.y * S.world.cellSize, S.cam.zoom);
           refreshInspectorDom(true);
         }
+      } else if (act === 'toggle-collapse') {
+        const key = btn.dataset.collapseKey;
+        if (key === 'brain' || key === 'tech') {
+          collapsePrefs[key] = !collapsePrefs[key];
+          writeCollapsedPref(key, collapsePrefs[key]);
+          // In-place toggle: no innerHTML rebuild, so the element under the
+          // pointer survives (no detached-node click loss, no hover flicker).
+          const panel = btn.closest('.brain-panel, .tech-panel');
+          if (panel) {
+            const collapsed = collapsePrefs[key];
+            panel.classList.toggle('collapsed', collapsed);
+            btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+            const arrow = btn.querySelector('.brain-collapse-arrow, .tech-collapse-arrow');
+            if (arrow) arrow.textContent = collapsed ? '▸' : '▾';
+            const body = panel.querySelector('.brain-body, .tech-body');
+            if (body) body.style.display = collapsed ? 'none' : '';
+          } else {
+            refreshInspectorDom(true);
+          }
+        }
+      } else if (act === 'cycle-unit') {
+        const col = getSelectedColonyRef();
+        if (col) cycleUnitOfRole(col, btn.dataset.unitRole);
+      } else if (act === 'center-building') {
+        const x = Number(btn.dataset.bldX);
+        const y = Number(btn.dataset.bldY);
+        if (Number.isFinite(x) && Number.isFinite(y)) centerOnBuilding(btn.dataset.bldKind, x, y);
       }
     });
   }
