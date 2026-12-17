@@ -31,8 +31,9 @@ home.mawae.net is untouched** (it is a Traefik middleware, not app-level).
 
 ### 1. Build on prox3
 - Build context must contain `app/` + `deploy/` together. Copy the repo
-  subset (app/ and deploy/ only — exclude `.git`):
-  `rsync -a --exclude .git /workspace/general/mawae-site/app /workspace/general/mawae-site/deploy prox3:/data/mawaenet-site-build/`
+  subset (app/ and deploy/ only — exclude `.git`). `rsync` is NOT installed on
+  prox3 — use `scp -r` with tar to exclude `.git`:
+  `tar -C /workspace/general/mawae-site -cf - app deploy --exclude=.git | ssh prox3 "mkdir -p /data/mawaenet-site-build && tar -xf - -C /data/mawaenet-site-build"`
 - `cd /data/mawaenet-site-build && sudo -n docker build -f deploy/Dockerfile -t mawaenet-site:latest .`
   (run detached via ssh-background-launch; log to `/data/mawaenet-site-build/build.log`).
 - Smoke the image before any port work:

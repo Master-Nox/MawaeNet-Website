@@ -19,9 +19,9 @@ an old `?v=`.
 
 | # | Layer | File | What it loads | Bust lives in |
 |---|-------|------|---------------|---------------|
-| 1 | Homepage iframe | `index.html` + `private/index.html` | `/sim/sim.html?v=XXX` | the `?v=` on the iframe `src` |
-| 2 | Sim script tags | `sim/sim.html` | `js/*.js?v=XXX` | the `?v=` on every `<script src>` |
-| 3 | Asset itself | `sim/js/*.js`, `sim/gallery.html` | — | must be re-`scp`'d to the build dir |
+| 1 | Homepage | `index.html` + `private/index.html` | `/assets/*` (incl. `tool.css`), `/sim/sim.html?v=XXX` | the `?v=` on homepage asset refs + the iframe `src` |
+| 2 | Sim script tags | `sim/sim.html` (all 18: config, art, shaders, helpers, gl-env, world, genome, structures, farms, raid-intel, units, spider, render, ui, main, fallback, diag-watchdog, page-bridge); `sim/gallery.html` (shared prefix: config, art, shaders, helpers + `js/gallery.js`) | `js/*.js?v=XXX` | the `?v=` on every `<script src>` |
+| 3 | Asset itself | `sim/js/*.js` (incl. `gallery.js`), `sim/gallery.html` | — | must be re-`scp`'d to the build dir |
 
 All three busts should carry the **same** version token so the chain is auditable
 at a glance. Current token convention: `?v=YYYYMMDD<letter>` (letter = intra-day
@@ -35,17 +35,23 @@ rev, e.g. `20261217d`).
    find the highest existing letter for today so you don't collide:
    ```sh
    cd /workspace/general/mawae-site/app
-   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html | sort -u
+   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html sim/gallery.html | sort -u
+   # also confirm no asset in the chain is missing a bust entirely
+   # (tool.css was un-busted until token 20261217h):
+   grep -nE '(src|href)="[^"?]*\.(css|js)"' index.html private/index.html sim/sim.html sim/gallery.html
    ```
 2. **Bump ALL layers to the new token in one pass** (never leave one behind):
    ```sh
    # old token e.g. 20261217c, new e.g. 20261217d
    OLD=20261217c; NEW=20261217d
-   sed -i "s/?v=$OLD/?v=$NEW/g" index.html private/index.html sim/sim.html
+   sed -i "s/?v=$OLD/?v=$NEW/g" index.html private/index.html sim/sim.html sim/gallery.html
    # sanity: every occurrence now reads NEW
-   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html | sort -u
+   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html sim/gallery.html | sort -u
    ```
-   `sim/sim.html` has ~18 `<script>` tags — they must ALL move together.
+   `sim/sim.html` has ~18 `<script>` tags and `sim/gallery.html` 5 (config, art,
+   shaders, helpers, gallery.js) — they must ALL move together. The homepage
+   asset refs (incl. `tool.css`) live in `index.html` / `private/index.html` and
+   are swept by the same sed — that is why those files are on the list.
 3. **Commit** so rollback is a checkout, not a re-typed string.
 4. **Deploy** (scp the changed files to the prox3 build dir, rebuild the image,
    recreate the container — see `DEPLOY.md` TL;DR). `scp -r sim index.html
@@ -98,9 +104,11 @@ Check in this order; each is a distinct failure mode:
 - **Never** rely on "hard refresh" to fix a CDN staleness problem — the edge
   serves the same old bytes regardless of the browser cache. Only a new `?v=`
   works.
-- **Always bump the whole chain** (iframe + all script tags) to one token.
+- **Always bump the whole chain** (homepage assets + `tool.css`, sim iframe, all `sim/sim.html` + `sim/gallery.html` script tags) to one token.
 - **`rsync` is not installed** on this box — use `scp -r`. (A past deploy died on
   `rsync: command not found`.)
-- The `Master-Nox/MawaeNet-Website` GitHub repos are the OLD Streamlit site and
-  are NOT the deploy source. Do not deploy from them.
+- The `Master-Nox/MawaeNet-Website` repo holds BOTH sites on one remote: branch
+  `master` = the new site (default), branch `main` = the old legacy Streamlit
+  site. Git is not part of deployment — deploy from files copied to the prox3
+  build dir. Push procedure: `../.github-token-pointer`.
 - `home.mawae.net` returning `401` is the TinyAuth gate working, not a failure.
