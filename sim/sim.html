@@ -1036,6 +1036,7 @@
       farmRaidWeightBlack: 5.0,    // highest raid target priority weight for enemy black farms
       // --- Tunneling through ant-built walls (foragers/workers only) ---
       tunnelPerCellTime: 0.8,      // sim seconds to tunnel through one ant-wall cell
+      tunnelDamagePerCell: 10.0,   // HP removed per chew cycle (fixed; wall dies after ~4 cycles)
       tunnelDetourRatio: 1.5,      // if a detour is <= this x straight-line, go around instead of tunneling
       tunnelSenseR: 26.0           // sim cells: wall search radius around a blocked forager
     },
@@ -13727,7 +13728,7 @@
             if (ant.tunnelTime >= chewPerCell) {
               ant.tunnelTime = 0;
               const curHp = world.blockHp[tIdx] || 0;
-              const dmg = Math.max(1, curHp); // one cell per chew cycle
+              const dmg = Math.max(0.5, CFG.sim.tunnelDamagePerCell || 10.0);
               const newHp = curHp - dmg;
               if (newHp <= 0) {
                 destroyTunneledWallCell(col, tun.x, tun.y, tIdx);
