@@ -1038,6 +1038,7 @@
       tunnelPerCellTime: 0.8,      // sim seconds to tunnel through one ant-wall cell
       tunnelDamagePerCell: 10.0,   // HP removed per chew cycle (fixed; wall dies after ~4 cycles)
       tunnelDetourRatio: 1.5,      // if a detour is <= this x straight-line, go around instead of tunneling
+      ownWallTunnelPenalty: 8.0,   // cost multiplier for chewing the colony's OWN walls (heavily discouraged default)
       tunnelSenseR: 26.0           // sim cells: wall search radius around a blocked forager
     },
 
@@ -12463,7 +12464,12 @@
           }
           // Cost model: tunnel time (chew all `thick` cells) vs a detour of
           // detourRatio * straight-line distance. Short detour -> go around.
-          const tunnelTime = thick * perCell;
+          // Own-colony walls are heavily discouraged: the colony keeps its own
+          // fortifications intact as the default path; only a collective decision
+          // (a real detour disadvantage or an explicit gate relocation) may chew them.
+          const isOwnWall = world.blockGrid[tIdx] === (col.index + 1);
+          const ownWallMult = isOwnWall ? (CFG.sim.ownWallTunnelPenalty ?? 8.0) : 1.0;
+          const tunnelTime = thick * perCell * ownWallMult;
           const detourWalk = (straight * detourRatio) / speed;
           if (detourWalk <= tunnelTime) {
             return null; // cheap detour: prefer walking around
