@@ -660,12 +660,24 @@
     return null;
   }
 
+  // Tech-unit role names (units.js Workstream C). The inspector must never fall
+  // through to 'worker' for these: aAnt.w packs UF_IS_TECH (32768) + a role
+  // flag, and the shader (ANT_FS) decodes by stripping flags in descending
+  // order — the label side mirrors that mapping on the role string instead.
+  const ROLE_NAME_MAP = {
+    worker: 'Worker', soldier: 'Soldier', healer: 'Healer', archer: 'Archer',
+    scout: 'Scout', leader: 'Leader', shieldguard: 'Shieldguard',
+    broodmother: 'Broodmother', hatchery: 'Hatchery', saboteur: 'Saboteur'
+  };
+
   function getAntRoleLabel(ant) {
-    if (ant.role === 'archer') return 'archer';
-    if (ant.role === 'healer') return 'healer';
-    if (ant.raiding) return 'raider';
-    if (ant.role === 'soldier' && ant.guardRole) return 'guard';
-    return ant.role === 'soldier' ? 'soldier' : 'worker';
+    if (ant.role === 'archer') return 'Archer';
+    if (ant.role === 'healer') return 'Healer';
+    if (ant.raiding) return 'Raider';
+    if (ant.role === 'soldier' && ant.guardRole) return 'Guard';
+    if (ant.role === 'soldier') return 'Soldier';
+    if (ant.role in ROLE_NAME_MAP) return ROLE_NAME_MAP[ant.role];
+    return 'Worker';
   }
 
   function getAntStateLabel(ant) {
@@ -744,11 +756,20 @@
 
   function buildColonySnapshot(col) {
     let workers = 0, soldiers = 0, guards = 0, raiders = 0, healers = 0, archers = 0;
+    let scouts = 0, leaders = 0, shieldguards = 0, broodmothers = 0, hatcheries = 0, saboteurs = 0;
     let guardSquadSize = 0;
     for (let i = 0; i < col.ants.length; i++) {
       const a = col.ants[i];
       if (a.role === 'soldier' && a.guardRole) guardSquadSize++;
-      if (a.role === 'archer') archers++;
+      // Tech-unit roles (units.js Workstream C) are checked FIRST: their string
+      // role must never fall into the legacy worker bucket.
+      if (a.role === 'scout') scouts++;
+      else if (a.role === 'leader') leaders++;
+      else if (a.role === 'shieldguard') shieldguards++;
+      else if (a.role === 'broodmother') broodmothers++;
+      else if (a.role === 'hatchery') hatcheries++;
+      else if (a.role === 'saboteur') saboteurs++;
+      else if (a.role === 'archer') archers++;
       else if (a.role === 'healer') healers++;
       else if (a.raiding) raiders++;
       else if (a.role === 'soldier' && a.guardRole) guards++;
@@ -792,12 +813,24 @@
         raiders,
         healers,
         archers,
+        scouts,
+        leaders,
+        shieldguards,
+        broodmothers,
+        hatcheries,
+        saboteurs,
         workerPct: pct(workers),
         soldierPct: pct(soldiers),
         guardPct: pct(guards),
         raiderPct: pct(raiders),
         healerPct: pct(healers),
-        archerPct: pct(archers)
+        archerPct: pct(archers),
+        scoutPct: pct(scouts),
+        leaderPct: pct(leaders),
+        shieldguardPct: pct(shieldguards),
+        broodmotherPct: pct(broodmothers),
+        hatcheryPct: pct(hatcheries),
+        saboteurPct: pct(saboteurs)
       },
       foodBank: +Math.max(0, col.foodBank || 0).toFixed(1),
       deliveries: col.deliveries || 0,
@@ -906,7 +939,6 @@
     brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
     brood_broodmother: 'Unlocks the Broodmother: a mobile spawn point that lays eggs on the move (supplementary, not a replacement for the nest).',
     brood_nursery: 'Field hatchery: broodmothers can root near a hatchery to reinforce a raid position.',
-    myco_lab: 'The research lab: converts delivered food into research points. Available from the start — without it no tech can be researched.',
     myco_spores: 'Cultivated spores: unlocks the turret prerequisite chain and spore-based defenses.',
     myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms.',
     myco_overclock: 'Myco vat: overclocks farm output while the lab is vaulted.',
@@ -1488,6 +1520,12 @@
             <div class="insp-kv"><span class="k">Raiders</span><span class="v">${dist.raiders} (${dist.raiderPct}%)</span></div>
             <div class="insp-kv"><span class="k">Healers</span><span class="v">${dist.healers} (${dist.healerPct}%)</span></div>
             <div class="insp-kv"><span class="k">Archers</span><span class="v">${dist.archers} (${dist.archerPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Scouts</span><span class="v">${dist.scouts} (${dist.scoutPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Leaders</span><span class="v">${dist.leaders} (${dist.leaderPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Shieldgds</span><span class="v">${dist.shieldguards} (${dist.shieldguardPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Broodmthr</span><span class="v">${dist.broodmothers} (${dist.broodmotherPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Hatchery</span><span class="v">${dist.hatcheries} (${dist.hatcheryPct}%)</span></div>
+            <div class="insp-kv"><span class="k">Saboteurs</span><span class="v">${dist.saboteurs} (${dist.saboteurPct}%)</span></div>
             <div class="insp-kv"><span class="k">Guard sq</span><span class="v">${colSnap.guardSquadSize}</span></div>
             <div class="insp-kv"><span class="k">Food bank</span><span class="v">${colSnap.foodBank}</span></div>
             <div class="insp-kv"><span class="k">Rate</span><span class="v">${colSnap.deliveryRate}/s</span></div>
