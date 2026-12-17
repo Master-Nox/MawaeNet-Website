@@ -300,31 +300,42 @@
     vec3 outLinear = vec3(0.0);
     float alpha = 0.0;
 
-    // --- 0. Natural seed SPAWNERS (permanent pulsing organic mound in muted earthy olive-ochre)
+    // --- 0. Natural seed SPAWNERS (root-ringed organic caldera with pulsing amber-gold seed bud)
     for (int i = 0; i < ${S.MAX_SPAWNERS}; i++) {
       if (i >= uSpawnerCount) break;
       vec4 sp = uSpawners[i];
       vec2 dp = cellPos - sp.xy;
-      float pulse = 1.0 + 0.09 * sin(uTime * 2.2 + sp.w);
-      float baseR = 10.5 * pulse;
-      if (abs(dp.x) > baseR * 1.35 || abs(dp.y) > baseR * 1.35) continue;
+      float hasFood = sp.z;
+      float pulse = 1.0 + 0.08 * sin(uTime * 2.4 + sp.w);
+      float baseR = 11.8 * pulse;
+      if (abs(dp.x) > baseR * 1.45 || abs(dp.y) > baseR * 1.45) continue;
       float dist = length(dp);
       float ang = atan(dp.y, dp.x);
-      float organic = 1.0 + 0.14 * sin(ang * 4.0 + sp.w) + 0.08 * cos(ang * 3.0 - sp.w);
-      float r = baseR * organic;
+      // 5 radiating organic root spurs around the caldera
+      float rootWave = pow(max(0.0, cos(ang * 5.0 + sp.w)), 3.0);
+      float r = baseR * (0.86 + 0.42 * rootWave);
       float cov = 1.0 - dist / max(r, 1.0);
       if (cov > 0.0) {
-        if (cov > 0.56 + (t - 0.5) * 0.18) {
-          outLinear = vec3(0.46, 0.41, 0.22) * (0.92 + 0.16 * sin(uTime * 3.0 + sp.w)); // warm ochre seed core
+        if (dist <= 4.4 * pulse) {
+          // Glowing warm amber-gold central seed bud (brighter when active)
+          float budGlow = 0.86 + 0.18 * sin(uTime * 3.6 + sp.w);
+          vec3 activeBud = vec3(0.76, 0.64, 0.22) * budGlow;
+          vec3 dormBud   = vec3(0.36, 0.30, 0.16);
+          outLinear = mix(dormBud, activeBud, hasFood) * ((dist < 2.2) ? 1.25 : 0.92);
           alpha = 1.0;
-        } else if (cov > t * 0.52) {
-          outLinear = vec3(0.24, 0.23, 0.15); // muted organic mound edge
+        } else if (dist <= 6.8 * pulse) {
+          // Dark sunken caldera crater rim
+          outLinear = (t < 0.45) ? vec3(0.14, 0.11, 0.07) : vec3(0.22, 0.19, 0.11);
+          alpha = 1.0;
+        } else if (cov > t * 0.48) {
+          // Earthy olive-ochre root spurs & organic mound
+          outLinear = (rootWave > 0.45 && t < 0.65) ? vec3(0.34, 0.29, 0.16) : vec3(0.20, 0.20, 0.12);
           alpha = 1.0;
         }
       }
     }
 
-    // --- 0b. Ant-built FARMS (rectangular plots: normal green vs BLACK purple-black)
+    // --- 0b. Ant-built FARMS (enclosed terraced agricultural plots: normal green vs BLACK fungal monolith garden)
     for (int i = 0; i < ${S.MAX_FARMS}; i++) {
       if (i >= uFarmCount) break;
       vec4 fm = uFarms[i];
@@ -337,40 +348,71 @@
       float hpFrac = clamp(meta.y, 0.0, 1.0);
       float prod = clamp(meta.z, 0.0, 1.0);
       float fSeed = meta.w;
-      // Farm footprint in CSS px (sim cells * cellSize)
-      float fw = max(8.0, fm.z);
-      float fh = max(8.0, fm.w);
+      float fw = max(12.0, fm.z);
+      float fh = max(10.0, fm.w);
       vec2 half2 = vec2(fw, fh) * 0.5;
-      if (abs(dp.x) > half2.x * 1.3 || abs(dp.y) > half2.y * 1.3) continue;
+      if (abs(dp.x) > half2.x + 3.0 || abs(dp.y) > half2.y + 3.0) continue;
       vec2 adp = abs(dp);
-      // Rounded-rectangle coverage (soft edge via dither threshold t)
-      float edgeX = 1.0 - adp.x / max(half2.x, 1.0);
-      float edgeY = 1.0 - adp.y / max(half2.y, 1.0);
-      float cov = min(edgeX, edgeY);
-      // subtle internal furrow rows for texture
-      float furrow = 0.04 * sin(dp.y * 0.9 + fSeed);
-      if (cov > furrow) {
+      float borderDx = half2.x - adp.x;
+      float borderDy = half2.y - adp.y;
+      float minEdge = min(borderDx, borderDy);
+      if (minEdge >= -1.2) {
+        vec3 ownerCol = uAntColors[fColIdx];
+        bool isCornerPost = (adp.x >= half2.x - 3.6 && adp.y >= half2.y - 3.6);
+        bool isBorder = (minEdge < 2.6);
         if (isBlack) {
-          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + dp.x * 0.4 + fSeed);
-          vec3 coreCol = mix(vec3(0.06, 0.015, 0.11), vec3(0.18, 0.05, 0.28), shimmer * 0.55 + poolFrac * 0.45);
-          vec3 edgeCol = mix(vec3(0.32, 0.08, 0.54), vec3(0.64, 0.26, 0.90), shimmer);
-          if (cov > 0.30 + (t - 0.5) * 0.16) {
-            outLinear = mix(vec3(0.16, 0.10, 0.12), coreCol, 0.35 + 0.65 * prod);
+          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + dp.x * 0.45 + fSeed);
+          if (isCornerPost) {
+            // Glowing void-violet corner beacons tinted by owner
+            outLinear = mix(vec3(0.76, 0.26, 1.0), ownerCol, 0.25) * (0.75 + 0.25 * shimmer);
             alpha = 1.0;
-          } else if (cov > t * 0.34) {
-            outLinear = mix(uAntColors[fColIdx] * 0.45, edgeCol, 0.78) * (0.45 + 0.55 * hpFrac);
+          } else if (isBorder) {
+            // Jagged obsidian frame
+            if (minEdge >= 0.0 || t < 0.45) {
+              outLinear = mix(vec3(0.10, 0.03, 0.16), vec3(0.38, 0.10, 0.62), step(0.55, t)) * (0.55 + 0.45 * hpFrac);
+              alpha = 1.0;
+            }
+          } else {
+            // Alternating obsidian troughs + bioluminescent violet mushroom rows
+            float rowBand = sin(dp.y * 1.15 + fSeed);
+            float capDot = cos(dp.x * 0.95 + floor((dp.y + half2.y) * 0.35) * 1.9 + fSeed);
+            bool isMushroom = (rowBand > 0.15 && capDot > (0.35 - 0.55 * poolFrac));
+            if (isMushroom) {
+              outLinear = mix(vec3(0.46, 0.14, 0.78), vec3(0.84, 0.38, 1.0), shimmer * 0.65 + prod * 0.35);
+            } else {
+              vec3 soilDark = vec3(0.05, 0.015, 0.09);
+              vec3 soilMid  = vec3(0.14, 0.04, 0.22);
+              outLinear = mix(soilDark, soilMid, step(0.45, rowBand * 0.5 + 0.5) * (0.4 + 0.6 * prod));
+            }
+            outLinear *= (0.50 + 0.50 * hpFrac);
             alpha = 1.0;
           }
         } else {
-          vec3 healthyCore = mix(vec3(0.18, 0.36, 0.15), vec3(0.38, 0.68, 0.24), prod);
-          vec3 witherCore = vec3(0.30, 0.24, 0.14);
-          vec3 coreCol = mix(witherCore, healthyCore, prod);
-          vec3 rimCol = mix(vec3(0.24, 0.42, 0.18), uAntColors[fColIdx], 0.32);
-          if (cov > 0.32 + (t - 0.5) * 0.16) {
-            outLinear = coreCol * (0.55 + 0.45 * hpFrac);
+          if (isCornerPost) {
+            // Colony-colored corner boundary stakes
+            outLinear = mix(vec3(0.45, 0.36, 0.20), ownerCol, 0.70) * (0.65 + 0.35 * hpFrac);
             alpha = 1.0;
-          } else if (cov > t * 0.36) {
-            outLinear = rimCol * (0.50 + 0.50 * prod);
+          } else if (isBorder) {
+            // Raised timber/chitin terrace fence
+            if (minEdge >= 0.0 || t < 0.42) {
+              outLinear = mix(vec3(0.24, 0.19, 0.11), vec3(0.38, 0.30, 0.17), step(0.5, t)) * (0.55 + 0.45 * hpFrac);
+              alpha = 1.0;
+            }
+          } else {
+            // Clear alternating tilled soil furrows + sprouting lush green crop tufts
+            float furrowBand = sin(dp.y * 1.25 + fSeed);
+            float sproutNode = cos(dp.x * 0.90 + floor((dp.y + half2.y) * 0.40) * 1.7 + fSeed);
+            vec3 soilCol = vec3(0.18, 0.14, 0.09);
+            vec3 cropCol = mix(vec3(0.32, 0.28, 0.13), vec3(0.36, 0.74, 0.22), prod);
+            vec3 budCol  = mix(vec3(0.42, 0.36, 0.16), vec3(0.56, 0.90, 0.28), prod);
+            if (furrowBand > 0.05 && sproutNode > (0.30 - 0.60 * poolFrac)) {
+              outLinear = mix(cropCol, budCol, step(0.45, t));
+            } else if (furrowBand > -0.15) {
+              outLinear = mix(soilCol, cropCol * 0.72, 0.55 + 0.45 * prod);
+            } else {
+              outLinear = soilCol * ((t < 0.4) ? 1.15 : 0.82);
+            }
+            outLinear *= (0.55 + 0.45 * hpFrac);
             alpha = 1.0;
           }
         }
@@ -459,32 +501,39 @@
     vec3 outLinear = vec3(0.0);
     float alpha = 0.0;
 
-    // --- 1b. Loose dropped SEEDS on the ground (normal olive-gold pip, BLACK spider seed violet-obsidian diamond)
+    // --- 1b. Loose dropped SEEDS on the ground (normal pointed acorn-gold pip, BLACK 4-point obsidian-violet star crystal)
     for (int i = 0; i < ${S.MAX_SEEDS}; i++) {
       if (i >= uSeedCount) break;
       vec4 sd = uSeeds[i];
       vec2 dp = cellPos - sd.xy;
       bool isBlack = (sd.z > 0.5);
-      float r = isBlack ? 9.0 : 6.0;
-      if (abs(dp.x) > r * 1.2 || abs(dp.y) > r * 1.2) continue;
+      float r = isBlack ? 9.5 : 6.8;
+      if (abs(dp.x) > r * 1.25 || abs(dp.y) > r * 1.25) continue;
       float pulse = 0.5 + 0.5 * sin(uTime * (isBlack ? 5.2 : 3.2) + sd.w);
       if (isBlack) {
-        float manh = (abs(dp.x) + abs(dp.y)) / r;
-        float cov = 1.0 - manh;
-        if (cov > 0.45) {
-          outLinear = mix(vec3(0.07, 0.02, 0.12), vec3(0.22, 0.05, 0.34), pulse);
+        vec2 adp = abs(dp);
+        // Sharp 4-point star-diamond crystal
+        float starD = (adp.x + adp.y + max(adp.x, adp.y) * 0.35) / (r * 1.15);
+        float cov = 1.0 - starD;
+        if (cov > 0.42) {
+          outLinear = mix(vec3(0.06, 0.015, 0.12), vec3(0.28, 0.06, 0.44), pulse);
           alpha = 1.0;
-        } else if (cov > t * 0.45) {
-          outLinear = mix(vec3(0.45, 0.14, 0.72), vec3(0.80, 0.38, 1.0), pulse);
+        } else if (cov > t * 0.40) {
+          outLinear = mix(vec3(0.54, 0.16, 0.86), vec3(0.92, 0.48, 1.0), pulse);
           alpha = 1.0;
         }
       } else {
-        float cov = 1.0 - length(dp) / r;
-        if (cov > 0.40) {
-          outLinear = mix(vec3(0.68, 0.62, 0.24), vec3(0.88, 0.80, 0.36), pulse);
+        // Pointed teardrop/acorn seed pip with top sprout glint
+        float sx = dp.x * (1.0 + 0.25 * clamp(-dp.y / r, -0.4, 0.8));
+        float cov = 1.0 - length(vec2(sx * 1.25, dp.y * 0.92)) / r;
+        if (dp.y < -r * 0.55 && abs(dp.x) < 1.6 && cov > -0.1) {
+          outLinear = vec3(0.50, 0.82, 0.22); // tiny green sprout tip
           alpha = 1.0;
-        } else if (cov > t * 0.50) {
-          outLinear = vec3(0.40, 0.38, 0.16);
+        } else if (cov > 0.36) {
+          outLinear = mix(vec3(0.72, 0.64, 0.22), vec3(0.96, 0.88, 0.38), pulse);
+          alpha = 1.0;
+        } else if (cov > t * 0.48) {
+          outLinear = vec3(0.38, 0.33, 0.14);
           alpha = 1.0;
         }
       }
@@ -588,16 +637,17 @@
     float isSoldier = step(7.5,  wInt); wInt -= isSoldier * 8.0;
     float isHealer  = step(3.5,  wInt); wInt -= isHealer  * 4.0;
     float carry     = step(1.5,  wInt);
-    float rWorker   = mix(4.2, 6.0, carry);
-    float rSoldier  = mix(6.8, 7.6, carry);
-    float r = mix(mix(rWorker, rSoldier, isSoldier), 3.7, isHealer);
-    r = mix(r, 7.8, isArcher);
-    // Tech-unit size variants (silhouette-first, low-bit aesthetic).
-    r = mix(r, 3.4, isScout);      // scout: slim fast body
-    r = mix(r, 6.4, isLeader);     // leader: large commanding body
-    r = mix(r, 5.6, isShield);     // shieldguard: broad tanky body
-    r = mix(r, 6.0, isBrood);      // broodmother: heavy egg-laying body
-    r = mix(r, 5.0, isSaboteur);   // saboteur: compact siege body
+    float rWorker   = mix(${(S.ART ? S.ART.UNIT_RADII.worker : 6.2).toFixed(1)}, ${(S.ART ? S.ART.UNIT_RADII.workerCarry : 7.4).toFixed(1)}, carry);
+    float rSoldier  = mix(${(S.ART ? S.ART.UNIT_RADII.soldier : 8.8).toFixed(1)}, ${(S.ART ? S.ART.UNIT_RADII.soldierCarry : 9.6).toFixed(1)}, carry);
+    float r = mix(mix(rWorker, rSoldier, isSoldier), ${(S.ART ? S.ART.UNIT_RADII.healer : 6.6).toFixed(1)}, isHealer);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.archer : 9.8).toFixed(1)}, isArcher);
+    // Tech-unit quad bounds (generous enough for wings, crowns, shields, egg sacs, roots, drills).
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.scout : 8.4).toFixed(1)}, isScout);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.leader : 11.0).toFixed(1)}, isLeader);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.shieldguard : 9.8).toFixed(1)}, isShield);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.broodmother : 10.6).toFixed(1)}, isBrood);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.hatchery : 11.6).toFixed(1)}, isHatchery);
+    r = mix(r, ${(S.ART ? S.ART.UNIT_RADII.saboteur : 9.6).toFixed(1)}, isSaboteur);
     float halfPx = (r * uCam.z) / max(uCellCss, 0.001) + 1.5;
     vec2 antScreen = (aAnt.xy - uCam.xy) * uCam.z + uResolution * 0.5;
     vec2 centerFbo = vec2(antScreen.x / uCellCss, (uResolution.y - antScreen.y) / uCellCss);
@@ -637,6 +687,12 @@
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   }
 
+  float sdSeg(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+
   void main() {
     vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
     vec2 screenPosDown = vec2(
@@ -672,152 +728,314 @@
     vec2 dp = cellPos - vAnt.xy;
     float t = threshold(cell);
     vec3 col = mix(uAntColors[colIdx], vec3(0.95, 0.08, 0.05), dmg * 0.85);
+    vec2 fwd = vec2(cos(ang), sin(ang));
+    vec2 rgt = vec2(-fwd.y, fwd.x);
+    vec2 lp = vec2(dot(dp, fwd), dot(dp, rgt));
+    float ay = abs(lp.y);
     vec3 outLinear;
 
     if (isTechUnit > 0.5) {
-      // Workstream C tech units: silhouette/color variants on the low-bit
-      // aesthetic (no new sprites). Each role = distinct body shape + accent.
-      float rBody = mix(4.2, 6.0, carry);
-      if (isScout > 0.5)      rBody = 3.4;
-      else if (isLeader > 0.5)  rBody = 6.4;
-      else if (isShield > 0.5)  rBody = 5.6;
-      else if (isBrood > 0.5)   rBody = 6.0;
-      else if (isSaboteur > 0.5) rBody = 5.0;
-      else if (isHatchery > 0.5) rBody = 6.2;
-      if (abs(dp.x) > rBody || abs(dp.y) > rBody) discard;
-      float dist = length(dp);
-      float cov = 1.0 - dist / rBody;
-      if (cov <= 0.0) discard;
-      vec3 accent;
       if (isScout > 0.5) {
-        // Scout: slim cyan-tinted body with a faint forward sensor glint
-        accent = vec3(0.30, 0.85, 1.00);
-        bool inGlint = (dot(dp, vec2(cos(ang), sin(ang))) > rBody * 0.45 && abs(dot(dp, vec2(-sin(ang), cos(ang)))) < 0.9);
-        outLinear = inGlint ? accent * 1.25 : (cov > 0.30 + (t - 0.5) * 0.16 ? mix(col, accent, 0.30) : col * 0.62);
+        // SCOUT: sleek dart-bodied recon ant with swept-back cyan glider wings + long forward sensor antennae
+        if (abs(dp.x) > 8.4 || abs(dp.y) > 8.4) discard;
+        vec3 cyanAcc = vec3(0.22, 0.92, 1.00);
+        // Slim 3-part dart body (head + narrow thorax + tapered abdomen)
+        float dHead = length(vec2((lp.x - 3.0) * 0.95, lp.y * 1.25));
+        float dBody = length(vec2((lp.x + 0.8) * 0.52, lp.y * 1.35));
+        // Swept-back glider wings (chevron silhouette)
+        float dWing = sdSeg(vec2(lp.x, ay), vec2(0.8, 0.9), vec2(-4.8, 5.8));
+        float dWingInner = sdSeg(vec2(lp.x, ay), vec2(0.2, 1.2), vec2(-3.2, 4.0));
+        // Long sweeping forward antennae
+        float dAnt = sdSeg(vec2(lp.x, ay), vec2(3.2, 0.7), vec2(6.8, 2.5));
+        bool isTip = (length(vec2(lp.x - 6.7, ay - 2.4)) <= 1.25);
+        float pulse = 0.72 + 0.28 * sin(uTime * 8.0 + ang);
+        if (isTip) {
+          outLinear = cyanAcc * (1.20 * pulse);
+        } else if (dHead <= 2.1 || dBody <= 2.6) {
+          bool ridge = (abs(lp.x - 1.2) < 0.55);
+          outLinear = ridge ? (col * 0.42) : mix(col * 1.05, cyanAcc, 0.22);
+        } else if (dWing <= 1.35 || dWingInner <= 1.1) {
+          // Dithered translucent cyan glider wings
+          if (dWing <= 0.72 || t < 0.62) {
+            outLinear = mix(cyanAcc * 0.88, col * 0.9, 0.25);
+          } else {
+            discard;
+          }
+        } else if (dAnt <= 0.68) {
+          outLinear = mix(col * 0.5, cyanAcc, 0.65);
+        } else {
+          discard;
+        }
       } else if (isLeader > 0.5) {
-        // Leader: large body with a slow pulsing gold aura ring
-        accent = vec3(1.00, 0.82, 0.30);
-        float pulse = 0.5 + 0.5 * sin(uTime * 3.4 + ang);
-        outLinear = dist <= rBody * 0.60 ? accent * mix(0.55, 1.0, pulse) : (cov > t * 0.55 ? mix(col, accent, 0.42) * (0.7 + 0.3 * pulse) : col * 0.5);
+        // LEADER: commanding armored body + 3-prong royal gold crown crest + rotating golden command aura ring
+        if (abs(dp.x) > 11.0 || abs(dp.y) > 11.0) discard;
+        vec3 goldAcc = vec3(1.00, 0.84, 0.22);
+        float dist = length(dp);
+        float pulse = 0.5 + 0.5 * sin(uTime * 3.6 + ang);
+        // Regal 3-part body: broad head, mantled thorax, stately abdomen
+        float dHead = length(vec2((lp.x - 3.6) * 0.92, lp.y * 0.92));
+        float dThorax = length(vec2((lp.x - 0.2) * 0.78, lp.y * 0.72));
+        float dAbd = length(vec2((lp.x + 3.8) * 0.72, lp.y * 0.82));
+        float bodyD = min(dHead, min(dThorax, dAbd));
+        // 3-prong royal crown jutting forward from head
+        float dCrownC = sdSeg(vec2(lp.x, ay), vec2(4.0, 0.0), vec2(7.6, 0.0));
+        float dCrownS = sdSeg(vec2(lp.x, ay), vec2(3.4, 1.4), vec2(6.6, 3.8));
+        // Rotating aura ring with 4 cardinal command pips
+        float ringR = 9.2 + 0.5 * pulse;
+        float aRot = atan(dp.y, dp.x) - uTime * 1.4;
+        float pipWave = pow(max(0.0, cos(aRot * 4.0)), 6.0);
+        if (dCrownC <= 1.05 || dCrownS <= 1.0) {
+          outLinear = goldAcc * mix(0.95, 1.22, pulse);
+        } else if (bodyD <= 3.1) {
+          // Gilded dorsal stripe & dark segment bands
+          bool dorsalGold = (ay <= 1.05 && lp.x >= -3.8 && lp.x <= 3.6);
+          bool segNotch = (abs(lp.x - 2.0) < 0.45 || abs(lp.x + 1.8) < 0.45);
+          if (dorsalGold) outLinear = mix(goldAcc, col * 1.2, 0.22);
+          else if (segNotch) outLinear = col * 0.35;
+          else outLinear = (bodyD <= 2.25) ? (col * 1.12) : mix(col * 0.65, goldAcc * 0.75, 0.35);
+        } else if (abs(dist - ringR) <= 1.15 && (pipWave > 0.35 || t < 0.36)) {
+          outLinear = goldAcc * mix(0.65, 1.15, pipWave);
+        } else {
+          discard;
+        }
       } else if (isShield > 0.5) {
-        // Shieldguard: broad body with a hard steel-blue perimeter band
-        accent = vec3(0.62, 0.72, 0.92);
-        outLinear = dist > rBody * 0.78 ? accent * 0.95 : (cov > 0.30 + (t - 0.5) * 0.12 ? col * 1.15 : col * 0.58);
-      } else if (isBrood > 0.5 || isHatchery > 0.5) {
-        // Broodmother/hatchery: heavy body with a soft amber egg-sac glow
-        accent = vec3(0.98, 0.62, 0.30);
-        float pulse = 0.5 + 0.5 * sin(uTime * 2.1 + ang);
-        outLinear = dist <= rBody * 0.52 ? accent * mix(0.6, 1.05, pulse) : (cov > 0.28 + (t - 0.5) * 0.14 ? mix(col, accent, 0.35) : col * 0.55);
+        // SHIELDGUARD: broad heavy beetle tank with massive curved front steel-blue tower-shield carapace
+        if (abs(dp.x) > 9.8 || abs(dp.y) > 9.8) discard;
+        vec3 steelAcc = vec3(0.55, 0.78, 0.98);
+        vec3 steelHi  = vec3(0.84, 0.94, 1.00);
+        // Massive curved front tower shield spanning wide across the entire front arc
+        float shRad = length(vec2(lp.x + 1.4, lp.y * 0.92));
+        bool inShield = (lp.x >= 1.6 && shRad >= 4.2 && shRad <= 7.8 && ay <= 6.2);
+        bool shieldBevel = (lp.x >= 2.2 && shRad >= 6.4 && shRad <= 7.8 && ay <= 6.0);
+        bool shieldRivet = (lp.x >= 3.2 && lp.x <= 5.2 && (abs(ay - 3.6) < 0.9 || ay < 0.85));
+        // Broad armored pauldron body behind the shield
+        float boxD = max(abs(lp.x + 1.4) / 3.8, ay / 4.8);
+        if (inShield) {
+          if (shieldRivet) outLinear = vec3(0.18, 0.26, 0.38);
+          else if (shieldBevel) outLinear = (t < 0.65) ? steelHi : steelAcc;
+          else outLinear = mix(steelAcc * 0.75, col * 0.8, 0.25);
+        } else if (boxD <= 1.0) {
+          // Segmented armored plates
+          bool seam = (abs(lp.x + 1.4) < 0.55 || abs(ay - 2.6) < 0.45);
+          if (seam) outLinear = col * 0.36;
+          else if (boxD > 0.78) outLinear = mix(col * 0.55, steelAcc * 0.70, 0.45);
+          else outLinear = col * 1.12;
+        } else {
+          discard;
+        }
+      } else if (isBrood > 0.5) {
+        // BROODMOTHER: unmistakable pear-shaped body — compact front head/thorax + huge bulbous segmented egg-sac abdomen
+        if (abs(dp.x) > 10.6 || abs(dp.y) > 10.6) discard;
+        vec3 eggGlow = vec3(1.00, 0.64, 0.24);
+        vec3 eggCore = vec3(1.00, 0.88, 0.52);
+        float pulse = 0.5 + 0.5 * sin(uTime * 2.6 + ang);
+        // Small head + narrow thorax in front
+        float dHead = length(vec2((lp.x - 5.2) * 0.95, lp.y * 1.05));
+        float dThorax = length(vec2((lp.x - 2.6) * 0.95, lp.y * 1.10));
+        // Huge swollen egg-sac abdomen trailing behind
+        float dSac = length(vec2((lp.x + 2.8) / 5.8, lp.y / 5.0));
+        // Short antennae
+        float dAnt = sdSeg(vec2(lp.x, ay), vec2(5.6, 0.8), vec2(7.6, 2.0));
+        // 3 visible glowing egg pods inside the swollen sac
+        float e1 = length(vec2(lp.x + 1.4, ay - 2.0));
+        float e2 = length(vec2(lp.x + 4.4, ay - 1.6));
+        float e3 = length(vec2(lp.x + 3.0, lp.y));
+        float minEgg = min(e1, min(e2, e3));
+        if (dSac <= 1.0) {
+          // Curved dark chitin segment ribs across the swollen abdomen
+          bool isRib = (abs(lp.x + 0.8) < 0.55 || abs(lp.x + 3.6) < 0.55 || abs(lp.x + 6.2) < 0.50);
+          if (minEgg <= 1.45 && !isRib) {
+            outLinear = mix(eggGlow, eggCore, (1.0 - minEgg / 1.45) * (0.65 + 0.35 * pulse));
+          } else if (isRib) {
+            outLinear = col * 0.32;
+          } else if (dSac > 0.78) {
+            outLinear = mix(col * 0.65, eggGlow * 0.65, 0.35);
+          } else {
+            outLinear = mix(col * 0.92, eggGlow, 0.42 + 0.18 * pulse);
+          }
+        } else if (dHead <= 2.3 || dThorax <= 2.1) {
+          outLinear = (dHead <= 1.5 || dThorax <= 1.4) ? (col * 1.10) : (col * 0.56);
+        } else if (dAnt <= 0.62) {
+          outLinear = col * 0.55;
+        } else {
+          discard;
+        }
+      } else if (isHatchery > 0.5) {
+        // HATCHERY (brood_nursery): stationary radially-symmetric rooted bio-pod with 6 anchor roots + pulsing birth aperture
+        if (abs(dp.x) > 11.6 || abs(dp.y) > 11.6) discard;
+        vec3 podCoral = vec3(1.00, 0.46, 0.20);
+        vec3 podCream = vec3(1.00, 0.86, 0.54);
+        float dist = length(dp);
+        float aPod = atan(dp.y, dp.x) - ang;
+        float pulse = 0.5 + 0.5 * sin(uTime * 3.0 + ang);
+        // 6 radiating organic anchor roots extending outward from the pod
+        float sector = mod(aPod + 3.14159265, 1.04719755) - 0.52359878;
+        float rootWidth = mix(0.24, 0.08, clamp((dist - 5.5) / 5.5, 0.0, 1.0));
+        bool inRoot = (dist >= 5.2 && dist <= 10.8 && abs(sector) <= rootWidth);
+        // 3 orbiting glowing egg nodes in the nursery ring
+        float orbA = aPod - uTime * 0.7;
+        float orbSector = mod(orbA + 3.14159265, 2.0943951) - 1.04719755;
+        vec2 orbLocal = vec2(dist * cos(orbSector) - 4.4, dist * sin(orbSector));
+        bool inEggNode = (length(orbLocal) <= 1.55);
+        if (dist <= 3.0) {
+          // Open pulsing warm birth aperture in the center
+          float innerCov = 1.0 - dist / 3.0;
+          outLinear = mix(podCoral, podCream, innerCov * (0.55 + 0.45 * pulse));
+        } else if (inEggNode) {
+          outLinear = mix(podCoral, podCream, 0.70);
+        } else if (dist <= 6.8) {
+          // Ribbed circular nursery sac wall
+          bool radialRib = (abs(sector) < 0.11);
+          if (radialRib) outLinear = col * 0.36;
+          else if (dist > 5.4) outLinear = mix(col * 0.58, podCoral * 0.65, 0.35);
+          else outLinear = mix(col * 0.88, podCoral, 0.30);
+        } else if (inRoot && (abs(sector) < rootWidth * 0.65 || t < 0.62)) {
+          outLinear = col * 0.42 + vec3(0.04, 0.02, 0.01);
+        } else {
+          discard;
+        }
       } else {
-        // Saboteur: compact body with a dark spiked wedge and red hazard tint
-        accent = vec3(0.95, 0.25, 0.20);
-        float px = dot(dp, vec2(cos(ang), sin(ang)));
-        float py = dot(dp, vec2(-sin(ang), cos(ang)));
-        bool inWedge = (px > rBody * 0.3 && abs(py) < rBody * 0.45 && px < rBody + 1.2);
-        outLinear = inWedge ? accent * 0.9 : (cov > 0.30 + (t - 0.5) * 0.12 ? col * 1.1 : col * 0.55);
+        // SABOTEUR: compact crouched armored chassis + serrated twin-prong siege breach-drill + flank demolition canisters
+        if (abs(dp.x) > 9.6 || abs(dp.y) > 9.6) discard;
+        vec3 hazRed = vec3(1.00, 0.22, 0.12);
+        vec3 drillOrg = vec3(1.00, 0.62, 0.16);
+        float pulse = 0.5 + 0.5 * sin(uTime * 9.5 + ang);
+        // Forward serrated twin-prong breach drill / siege ram
+        float tooth = 0.45 * sin(lp.x * 2.8 - uTime * 18.0);
+        float drillHalfW = mix(2.6, 0.35, clamp((lp.x - 2.0) / 6.6, 0.0, 1.0)) + tooth;
+        bool inDrill = (lp.x >= 2.0 && lp.x <= 8.6 && ay <= drillHalfW);
+        bool drillSlot = (lp.x >= 2.6 && lp.x <= 6.4 && ay <= 0.55);
+        // Twin glowing volatile demolition canisters strapped on flanks
+        float dCan = length(vec2((lp.x + 1.3) * 0.82, (ay - 3.6) * 1.10));
+        // Compact armored body
+        float dBody = length(vec2((lp.x + 1.0) / 3.6, lp.y / 3.3));
+        if (inDrill && !drillSlot) {
+          outLinear = (lp.x > 6.0 || t < 0.45) ? drillOrg : vec3(0.32, 0.30, 0.34);
+        } else if (dCan <= 1.85) {
+          outLinear = mix(hazRed * 0.85, vec3(1.0, 0.82, 0.25), (dCan < 0.95 ? 0.65 : 0.15) * pulse);
+        } else if (dBody <= 1.0) {
+          // Diagonal hazard stripe across dark charcoal-colony armor
+          float stripe = sin((lp.x + lp.y) * 1.65);
+          if (stripe > 0.35 && dBody < 0.78) outLinear = mix(col * 0.45, hazRed, 0.60);
+          else outLinear = mix(col * 0.55, col * 1.05, step(dBody, 0.72));
+        } else {
+          discard;
+        }
       }
     } else if (isArcher > 0.5) {
-      // Archer: slender armored body + forward curved bow arc + bright yellow-green acid tip (distinct from food green)
-      float rBody = 4.35;
-      float pxTip = rBody + 3.2;
-      if (abs(dp.x) > pxTip + 0.6 || abs(dp.y) > pxTip + 0.6) discard;
-      vec2 fwd = vec2(cos(ang), sin(ang));
-      vec2 rgt = vec2(-fwd.y, fwd.x);
-      float px = dot(dp, fwd);
-      float py = dot(dp, rgt);
-      float bodyDist = length(vec2(px * 0.92, py * 1.12));
-      float bodyCov = 1.0 - bodyDist / rBody;
-      // Curved bow arc in front of body
-      float bowDist = length(vec2(px - 1.2, py));
-      bool inBow = (px >= 1.6 && abs(bowDist - 4.4) <= 1.05 && abs(py) <= 4.3);
-      // Acid-tipped arrow/dart point extending forward
-      bool inAcidTip = (px >= 4.2 && px <= pxTip && abs(py) <= mix(1.35, 0.35, clamp((px - 4.2) / 3.0, 0.0, 1.0)));
+      // ARCHER: slender segmented body + glowing rear acid sac + wide curved forward bow arc + neon chartreuse acid dart
+      if (abs(dp.x) > 9.8 || abs(dp.y) > 9.8) discard;
+      vec3 acidBright = vec3(0.78, 0.98, 0.14);
+      vec3 acidDark   = vec3(0.46, 0.72, 0.08);
+      // Slender head/thorax + swollen chartreuse rear acid-gaster
+      float dFront = length(vec2((lp.x - 1.2) * 0.85, lp.y * 1.15));
+      float dAcidSac = length(vec2((lp.x + 3.4) * 0.82, lp.y * 0.90));
+      // Wide curved bow arc in front of body
+      float bowDist = length(vec2(lp.x - 0.8, lp.y));
+      bool inBow = (lp.x >= 1.5 && abs(bowDist - 4.9) <= 1.15 && ay <= 5.2);
+      // Bowstring connecting bow tips
+      bool inString = (abs(lp.x - 2.1) <= 0.55 && ay <= 4.6 && t < 0.65);
+      // Sharp chartreuse acid dart extending forward
+      float dartW = mix(1.4, 0.35, clamp((lp.x - 3.2) / 5.4, 0.0, 1.0));
+      bool inAcidTip = (lp.x >= 3.2 && lp.x <= 8.6 && ay <= dartW);
       if (inAcidTip) {
-        outLinear = vec3(0.78, 0.98, 0.14); // vivid chartreuse acid tip
+        outLinear = (lp.x > 5.8) ? acidBright : mix(acidDark, acidBright, 0.65);
       } else if (inBow) {
-        outLinear = mix(col * 0.42, vec3(0.55, 0.78, 0.12), 0.38);
-      } else if (bodyCov > 0.28 + (t - 0.5) * 0.14) {
-        outLinear = col * 1.06;
-      } else if (bodyCov > t * 0.35) {
-        outLinear = col * 0.56;
+        outLinear = mix(col * 0.35, acidDark, 0.45);
+      } else if (dAcidSac <= 2.95) {
+        float sacCov = 1.0 - dAcidSac / 2.95;
+        outLinear = (sacCov > 0.38) ? mix(acidBright, col, 0.25) : mix(col * 0.62, acidDark, 0.55);
+      } else if (dFront <= 2.8) {
+        outLinear = (dFront <= 1.95) ? (col * 1.08) : (col * 0.56);
+      } else if (inString) {
+        outLinear = acidDark * 0.85;
       } else {
         discard;
       }
     } else if (isHealer > 0.5) {
-      // Healer (~0.85x worker): smaller body + soft pulsing colony-tinted glow ring + small secondary tinted '+' cross
-      float r = 3.7;
-      if (abs(dp.x) > r || abs(dp.y) > r) discard;
+      // HEALER: compact rounded medic body + unmistakable bright white-mint '+' cross + pulsing halo ring
+      float r = 6.2;
+      if (abs(dp.x) > r + 0.4 || abs(dp.y) > r + 0.4) discard;
       float dist = length(dp);
-      float cov = 1.0 - dist / r;
-      if (cov <= 0.0) discard;
-      float pulse01 = 0.5 + 0.5 * sin(uTime * 9.424778 + ang); // 1.5 Hz (period ~0.667s)
-      float pGain = mix(0.22, 1.08, pulse01);
+      if (dist > r) discard;
+      float pulse01 = 0.5 + 0.5 * sin(uTime * 9.424778 + ang); // 1.5 Hz
+      vec3 mintBright = vec3(0.68, 1.00, 0.86);
+      vec3 mintSoft   = vec3(0.36, 0.90, 0.72);
       vec2 adp = abs(dp);
-      bool inCross = (min(adp.x, adp.y) <= 0.95 && max(adp.x, adp.y) <= 2.35);
+      bool inCross = (min(adp.x, adp.y) <= 1.10 && max(adp.x, adp.y) <= 3.05);
       if (inCross) {
-        // Secondary cross: small, dimmer, ~64% colony / 36% soft white-mint, gently pulsing
-        outLinear = mix(col, vec3(0.95, 1.0, 0.97), 0.36) * pGain;
-      } else if (dist <= r * 0.66) {
-        // Small colony-colored core body
-        outLinear = col * mix(0.24, 0.96, pulse01);
-      } else if (cov > t * mix(0.32, 0.14, pulse01)) {
-        // Soft pulsing colony-tinted glow ring
-        outLinear = mix(col * 0.26, mix(col, vec3(0.94, 1.0, 0.96), 0.26) * 1.05, pulse01);
+        outLinear = mix(mintSoft, vec3(0.96, 1.0, 0.98), 0.55 + 0.35 * pulse01);
+      } else if (dist <= 4.2) {
+        float bCov = 1.0 - dist / 4.2;
+        outLinear = mix(col, mintSoft, 0.28) * mix(0.62, 1.04, bCov * (0.65 + 0.35 * pulse01));
+      } else if (abs(dist - mix(4.8, 5.6, pulse01)) <= 0.95 && t < mix(0.55, 0.85, pulse01)) {
+        outLinear = mix(col * 0.45, mintBright, 0.58) * mix(0.55, 1.10, pulse01);
       } else {
         discard;
       }
     } else if (isSoldier > 0.5) {
-      // Soldier (~1.25x worker): larger body + darkened facing mandible wedge + harder dithered edge
-      // Sub-states: guard adds faint static ring; raider adds slight forward stretch
-      float rBody = mix(4.75, 5.7, carry);
-      float pxTip = rBody + mix(1.65, 1.85, isRaider);
-      if (abs(dp.x) > pxTip + 0.6 || abs(dp.y) > pxTip + 0.6) discard;
-      vec2 fwd = vec2(cos(ang), sin(ang));
-      vec2 rgt = vec2(-fwd.y, fwd.x);
-      float px = dot(dp, fwd);
-      float py = dot(dp, rgt);
-      float bodyDist = length(vec2(px * mix(1.0, 0.90, isRaider), py * mix(1.0, 1.08, isRaider)));
-      float bodyCov = 1.0 - bodyDist / rBody;
-
-      // Facing mandible/head wedge: triangular protrusion on front side (px > 0)
-      float wedgeBase = rBody * 0.36;
-      float uW = (px - wedgeBase) / max(pxTip - wedgeBase, 0.001);
-      float wedgeHalfW = mix(rBody * 0.60, 0.45, clamp(uW, 0.0, 1.0));
-      bool inWedge = (px >= wedgeBase && px <= pxTip && abs(py) <= wedgeHalfW);
-
-      if (inWedge) {
-        // Darkened colony tone so it reads as armed against any colony color and against dark background
-        float onBody = step(bodyDist, rBody * 0.95);
-        outLinear = mix(col * 0.30 + vec3(0.03), col * 0.14 + vec3(0.015), onBody);
-      } else if (bodyCov > 0.26 + (t - 0.5) * 0.12) {
-        // Subtle darker thorax stripe for segmented armored silhouette
-        bool inStripe = (abs(px + rBody * 0.18) < 0.52 && abs(py) < rBody * 0.68);
-        outLinear = inStripe ? (col * 0.38) : (col * mix(1.04, 1.38, carry));
-      } else if (bodyCov > t * 0.32) {
-        outLinear = col * mix(0.60, 0.80, carry);
-      } else if (isGuard > 0.5 && bodyDist > rBody * 0.95 && bodyDist <= rBody + 0.55 && t < 0.45) {
-        // Guard sub-state: faint static perimeter ring
-        outLinear = mix(col * 0.72, vec3(0.72, 0.75, 0.80), 0.22);
+      // SOLDIER: broad heavy armored carapace + segmented dorsal ridges + forked twin curved pincer mandibles
+      // Sub-states: raider adds hot crimson-orange dorsal war-stripe + stretched stance; guard adds silver perimeter pips
+      float rScale = mix(1.0, 1.08, carry);
+      if (abs(dp.x) > 9.6 || abs(dp.y) > 9.6) discard;
+      vec2 sp = lp / rScale;
+      float say = abs(sp.y);
+      // Heavy 3-part armored warrior body (broad head, wide shouldered thorax, armored abdomen)
+      float dHead = length(vec2((sp.x - 2.6) * 0.90, sp.y * 0.85));
+      float dThorax = length(vec2((sp.x + 0.2) * 0.82, sp.y * 0.72));
+      float dAbd = length(vec2((sp.x + 3.4) * 0.78, sp.y * 0.88));
+      float bodyD = min(dHead, min(dThorax, dAbd));
+      // Forked twin curved pincer mandibles jutting forward with an unmistakable open V-gap!
+      float jawOut = sdSeg(vec2(sp.x, say), vec2(3.2, 2.2), vec2(6.0, 2.9));
+      float jawIn  = sdSeg(vec2(sp.x, say), vec2(6.0, 2.9), vec2(8.0, 1.0));
+      bool inPincer = (min(jawOut, jawIn) <= 1.08);
+      float dist = length(sp);
+      if (inPincer) {
+        // Darkened obsidian-tinted jaws so pincers pop against any colony color
+        outLinear = (sp.x > 6.2) ? (col * 0.42 + vec3(0.08)) : (col * 0.20 + vec3(0.025));
+      } else if (bodyD <= 2.95) {
+        // Segmented dorsal armor ridges
+        bool segLine = (abs(sp.x - 1.3) < 0.48 || abs(sp.x + 1.8) < 0.48);
+        bool raiderStripe = (isRaider > 0.5 && say <= 1.05 && sp.x >= -4.2 && sp.x <= 3.0);
+        if (raiderStripe) {
+          outLinear = mix(col, vec3(1.0, 0.28, 0.08), 0.62);
+        } else if (segLine) {
+          outLinear = col * 0.32;
+        } else if (bodyD <= 2.15 + (t - 0.5) * 0.35) {
+          outLinear = col * mix(1.06, 1.35, carry);
+        } else {
+          outLinear = col * mix(0.58, 0.78, carry);
+        }
+      } else if (isGuard > 0.5 && dist >= 6.4 && dist <= 7.8 && (abs(sp.x) < 1.3 || say < 1.3) && t < 0.75) {
+        // Guard sub-state: crisp silver-slate cardinal shield pips
+        outLinear = mix(col * 0.75, vec3(0.78, 0.86, 0.96), 0.55);
       } else {
         discard;
       }
     } else {
-      // Worker (unchanged baseline): plain colony-color body dot with subtle dithered edge
-      float r = mix(4.2, 6.0, carry);
-      if (abs(dp.x) > r || abs(dp.y) > r) discard;
-      float dist = length(dp);
-      float cov = 1.0 - dist / r;
-      if (cov <= 0.0) discard;
-      if (carryBlackSeed > 0.5 && dist <= 2.7) {
-        // Carried BLACK spider seed glyph: dark purple-black core with bright violet highlight
-        outLinear = (dist <= 1.4) ? vec3(0.10, 0.02, 0.18) : vec3(0.72, 0.28, 0.98);
-      } else if (carryNormSeed > 0.5 && dist <= 2.4) {
-        // Carried normal seed glyph: warm golden-olive pip
-        outLinear = vec3(0.86, 0.80, 0.30);
-      } else if (cov > 0.40 + (t - 0.5) * 0.22) {
-        outLinear = col * mix(1.0, 1.38, carry); // bright core
-      } else if (cov > t * 0.52) {
-        outLinear = col * mix(0.55, 0.78, carry); // dithered edge
+      // WORKER: classic compact oriented 3-part ant (head + narrow waist + oval gaster + subtle antennae)
+      float rBound = mix(6.2, 7.4, carry);
+      if (abs(dp.x) > rBound || abs(dp.y) > rBound) discard;
+      float dHead = length(vec2((lp.x - 2.3) * 1.05, lp.y * 1.05));
+      float dMid  = length(vec2((lp.x - 0.1) * 1.15, lp.y * 1.25));
+      float dRear = length(vec2((lp.x + 2.4) * 0.85, lp.y * 1.02));
+      float bodyD = min(dHead, min(dMid, dRear));
+      float dAnt = sdSeg(vec2(lp.x, ay), vec2(3.1, 0.7), vec2(4.9, 1.9));
+      // Carried item held directly in front of head mandibles
+      float dCarry = length(lp - vec2(4.4, 0.0));
+      if (carryBlackSeed > 0.5 && dCarry <= 2.7) {
+        outLinear = (dCarry <= 1.35) ? vec3(0.08, 0.02, 0.16) : vec3(0.78, 0.30, 1.0);
+      } else if (carryNormSeed > 0.5 && dCarry <= 2.4) {
+        outLinear = (dCarry <= 1.2) ? vec3(0.96, 0.88, 0.36) : vec3(0.68, 0.60, 0.20);
+      } else if (carry > 0.5 && dCarry <= 2.2) {
+        outLinear = vec3(0.38, 0.68, 0.26); // carried food morsel in mandibles
+      } else if (bodyD <= 2.15) {
+        bool waistNotch = (abs(lp.x - 1.1) < 0.36 || abs(lp.x + 1.0) < 0.36);
+        if (waistNotch) outLinear = col * 0.46;
+        else if (bodyD <= 1.45 + (t - 0.5) * 0.35) outLinear = col * mix(1.0, 1.32, carry);
+        else outLinear = col * mix(0.56, 0.78, carry);
+      } else if (dAnt <= 0.58 && t < 0.78) {
+        outLinear = col * 0.58;
       } else {
         discard;
       }
@@ -901,7 +1119,10 @@
       }
     }
 
-    // 1. Colony structures (kind 0 = block, kind 1 = wall, kind 2 = gate)
+    // 1. Block-grid structures ONLY: tendrils (0), walls (1), reinforced walls (4), gates (2),
+    //    one-way gates (8), hub pads (3), traps (5).
+    //    TASK 3: Non-wall buildings — turret (6), watchtower (7), decoy (9), and research lab —
+    //    are NOT drawn as block-grid cells; they render as distinct entities in STRUCT_FS.
     vec2 simPos = vec2(cellPos.x, uResolution.y - cellPos.y) / max(uSimCellSize, 1.0);
     ivec2 simCell = ivec2(floor(simPos));
     if (simCell.x >= 0 && simCell.y >= 0 && simCell.x < uWorldGrid.x && simCell.y < uWorldGrid.y) {
@@ -912,112 +1133,204 @@
         int colIdx = clamp(owner - 1, 0, ${S.MAX_COLONIES - 1});
         vec3 col = uAntColors[colIdx];
         vec2 localUv = fract(simPos);
-        if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 9) {
-          // Ant-built wall (and wall-like tech: reinforced/turret/watchtower/decoy): dark
-          // fortified ridge tinted ~38% toward owning colony color (still darker than blocks).
+        if (kind == 1) {
+          // Standard ant-built wall: mortared stone/chitin brick courses tinted toward owning colony
           float edge = min(min(localUv.x, 1.0 - localUv.x), min(localUv.y, 1.0 - localUv.y));
-          vec3 baseWall = mix(vec3(0.10, 0.105, 0.115), vec3(0.19, 0.20, 0.22), step(0.5, t));
-          if (edge < 0.22) baseWall = vec3(0.26, 0.275, 0.295);
+          bool hMortar = (abs(localUv.y - 0.5) < 0.08);
+          float brickOff = (localUv.y > 0.5) ? 0.5 : 0.0;
+          bool vMortar = (abs(fract(localUv.x + brickOff) - 0.5) < 0.08);
+          vec3 baseWall = mix(vec3(0.11, 0.115, 0.125), vec3(0.20, 0.21, 0.23), step(0.5, t));
+          if (hMortar || vMortar) baseWall *= 0.45;
+          else if (localUv.y > 0.78 || localUv.x < 0.18) baseWall = vec3(0.29, 0.30, 0.32);
+          else if (edge < 0.16) baseWall *= 0.65;
           float wlum = dot(col, vec3(0.2126, 0.7152, 0.0722));
           vec3 wTint = mix(vec3(wlum), col, 0.80) * 0.48;
           outLinear = mix(baseWall, wTint, 0.38);
           alpha = 1.0;
-        } else if (kind == 2 || kind == 8) {
-          // Colony-exclusive gate: bright colony-colored ring/arch glyph (readable at pixelSize 6)
-          float r = length(localUv - 0.5);
-          if (r >= 0.21) {
-            // Bright vivid colony-color ring/pillars
-            outLinear = col * ((t < 0.55) ? 1.15 : 0.92);
+        } else if (kind == 4) {
+          // Reinforced wall (fort_reinforced): heavy iron-slate bastion with diagonal X-bracing & bright rivets
+          vec2 cUv = abs(localUv - 0.5);
+          float edge = min(0.5 - cUv.x, 0.5 - cUv.y);
+          bool isRivet = (cUv.x > 0.27 && cUv.y > 0.27 && cUv.x < 0.42 && cUv.y < 0.42);
+          bool isXBrace = (abs(cUv.x - cUv.y) < 0.11 && max(cUv.x, cUv.y) < 0.38);
+          vec3 steelDark = vec3(0.10, 0.12, 0.16);
+          vec3 steelMid  = vec3(0.26, 0.30, 0.38);
+          vec3 steelHi   = vec3(0.58, 0.66, 0.78);
+          if (isRivet) {
+            outLinear = steelHi;
+          } else if (edge < 0.14) {
+            outLinear = mix(steelDark, col * 0.55, 0.30);
+          } else if (isXBrace) {
+            outLinear = mix(steelMid * 1.25, steelHi, step(0.55, t));
           } else {
-            // Recessed dark portal core with subtle dithered glint so 1-cell hits stay readable
-            outLinear = (t < 0.32) ? (col * 0.78) : (col * 0.20 + vec3(0.025));
+            outLinear = mix(mix(steelDark, steelMid, step(0.5, t)), col * 0.58, 0.42);
+          }
+          alpha = 1.0;
+        } else if (kind == 2) {
+          // Colony-exclusive standard gate: bright twin arch pillars + recessed portal + soft energy threshold
+          vec2 cUv = abs(localUv - 0.5);
+          bool isPillar = (cUv.x >= 0.24 || cUv.y >= 0.34);
+          bool isEnergySeam = (cUv.x < 0.08 && cUv.y < 0.34);
+          if (isPillar) {
+            outLinear = col * ((t < 0.58) ? 1.18 : 0.90);
+          } else if (isEnergySeam) {
+            float shimmer = 0.65 + 0.35 * sin(uTime * 5.0 + float(simCell.x + simCell.y));
+            outLinear = mix(col * 0.95, vec3(1.0, 0.98, 0.92), 0.35) * shimmer;
+          } else {
+            outLinear = (t < 0.25) ? (col * 0.45) : (col * 0.14 + vec3(0.02));
+          }
+          alpha = 1.0;
+        } else if (kind == 8) {
+          // One-way gate (fort_oneway): dark armored valve frame + high-contrast cyan-amber directional chevron teeth
+          vec2 cUv = abs(localUv - 0.5);
+          float chevron = abs((localUv.x - 0.5) - (0.28 - cUv.y * 0.85));
+          bool isFrame = (cUv.x >= 0.34 || cUv.y >= 0.34);
+          bool isBarbs = (chevron < 0.13 && cUv.y < 0.34);
+          if (isFrame) {
+            outLinear = mix(vec3(0.14, 0.18, 0.24), col * 0.95, 0.55);
+          } else if (isBarbs) {
+            float pulse = 0.78 + 0.22 * sin(uTime * 6.0);
+            outLinear = mix(vec3(0.20, 0.90, 0.98), vec3(1.0, 0.74, 0.18), step(0.5, t)) * pulse;
+          } else {
+            outLinear = vec3(0.06, 0.08, 0.12);
           }
           alpha = 1.0;
         } else if (kind == 3) {
-          // Colony hub cell: bright vivid colony color with dithered highlight core
+          // Colony hub anchor pad (hub relay entity draws over this in section 1b)
           float r = length(localUv - 0.5);
-          outLinear = (r < 0.28) ? (col * 1.25 + vec3(0.08)) : (col * ((t < 0.65) ? 1.05 : 0.85));
+          outLinear = (r < 0.30) ? (col * 1.15 + vec3(0.06)) : (col * 0.52);
           alpha = 1.0;
         } else if (kind == 5) {
-          // Trap tile (fort_traps): floor overlay — faint acid-green cross glyph over the tendril
-          float r = length(localUv - 0.5);
-          vec3 trapBase = mix(vec3(0.10, 0.16, 0.09), vec3(0.16, 0.24, 0.13), step(0.5, t));
-          if (r < 0.30) trapBase = vec3(0.30, 0.52, 0.22);
-          outLinear = trapBase;
+          // Trap tile (fort_traps): sunken acid-spike hazard pit with 4 diagonal metallic caltrop barbs + venomous green pool
+          vec2 cUv = abs(localUv - 0.5);
+          float r = length(cUv);
+          bool isSpike = (abs(cUv.x - cUv.y) < 0.095 && r > 0.14 && r < 0.46);
+          bool isPitRim = (max(cUv.x, cUv.y) >= 0.40);
+          float flick = 0.78 + 0.22 * sin(uTime * 7.5 + float(simCell.x * 3 + simCell.y * 5));
+          if (r < 0.22) {
+            outLinear = vec3(0.48, 0.94, 0.16) * flick; // venomous acid-green pit center
+          } else if (isSpike) {
+            outLinear = mix(vec3(0.62, 0.72, 0.64), vec3(0.85, 1.0, 0.32), step(0.55, t)); // sharp caltrop barbs
+          } else if (isPitRim) {
+            outLinear = mix(vec3(0.18, 0.24, 0.14), col * 0.45, 0.35);
+          } else {
+            outLinear = (t < 0.42) ? vec3(0.08, 0.14, 0.06) : vec3(0.13, 0.22, 0.09);
+          }
           alpha = 1.0;
-        } else {
-          // Normal colony tendril/block: slight desaturation & darkening so bright ants and hubs read clearly
+        } else if (kind == 0) {
+          // Normal colony tendril: organic braided mycelium-vein corridor (clearly distinct from stone walls)
+          vec2 cUv = abs(localUv - 0.5);
+          float vein = abs(sin((simPos.x + simPos.y * 0.6) * 3.14159) * 0.22 + (localUv.x - 0.5));
           float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-          vec3 dull = mix(vec3(lum), col, 0.78);
-          float shade = (t < 0.52) ? 0.62 : 0.48;
-          outLinear = dull * shade;
+          vec3 dull = mix(vec3(lum), col, 0.76);
+          bool onVein = (vein < 0.16 || length(cUv) < 0.20);
+          bool onEdge = (max(cUv.x, cUv.y) > 0.38);
+          if (onVein) outLinear = dull * ((t < 0.65) ? 0.74 : 0.56);
+          else if (onEdge) outLinear = dull * ((t < 0.42) ? 0.42 : 0.30);
+          else outLinear = dull * ((t < 0.50) ? 0.56 : 0.42);
           alpha = 1.0;
         }
-      } else if (kind == 1 || kind == 2 || kind == 4 || kind == 6 || kind == 7 || kind == 8 || kind == 9) {
-        // Neutral/abandoned wall or gate (owner 0): weathered desaturated gray-brown, distinct from colony & user walls
+        // Note: kind == 6 (turret), kind == 7 (watchtower), kind == 9 (decoy) intentionally
+        // skipped here — rendered as distinct multi-cell entities in STRUCT_FS (Task 3).
+      } else if (kind == 1 || kind == 2 || kind == 4 || kind == 8) {
+        // Neutral/abandoned wall or gate (owner 0): weathered desaturated gray-brown (turrets/watchtowers/decoys drawn in STRUCT_FS)
         vec2 localUv = fract(simPos);
-        if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 9) {
+        if (kind == 1) {
           float edge = min(min(localUv.x, 1.0 - localUv.x), min(localUv.y, 1.0 - localUv.y));
+          bool hMortar = (abs(localUv.y - 0.5) < 0.08);
           vec3 baseN = mix(vec3(0.18, 0.16, 0.135), vec3(0.28, 0.25, 0.21), step(0.5, t));
-          if (edge < 0.22) baseN = vec3(0.35, 0.31, 0.26);
+          if (hMortar) baseN *= 0.52;
+          else if (edge < 0.20) baseN = vec3(0.35, 0.31, 0.26);
           outLinear = baseN;
           alpha = 1.0;
+        } else if (kind == 4) {
+          vec2 cUv = abs(localUv - 0.5);
+          bool isXBrace = (abs(cUv.x - cUv.y) < 0.11 && max(cUv.x, cUv.y) < 0.38);
+          outLinear = isXBrace ? vec3(0.42, 0.38, 0.33) : mix(vec3(0.16, 0.15, 0.14), vec3(0.26, 0.24, 0.21), step(0.5, t));
+          alpha = 1.0;
+        } else if (kind == 8) {
+          vec2 cUv = abs(localUv - 0.5);
+          bool isFrame = (cUv.x >= 0.34 || cUv.y >= 0.34);
+          outLinear = isFrame ? vec3(0.32, 0.29, 0.25) : vec3(0.12, 0.11, 0.10);
+          alpha = 1.0;
         } else {
-          float r = length(localUv - 0.5);
-          if (r >= 0.21) {
-            outLinear = (t < 0.55) ? vec3(0.36, 0.31, 0.25) : vec3(0.26, 0.22, 0.18);
-          } else {
-            outLinear = (t < 0.32) ? vec3(0.24, 0.21, 0.17) : vec3(0.08, 0.07, 0.06);
-          }
+          vec2 cUv = abs(localUv - 0.5);
+          bool isPillar = (cUv.x >= 0.24 || cUv.y >= 0.34);
+          outLinear = isPillar ? ((t < 0.55) ? vec3(0.36, 0.31, 0.25) : vec3(0.26, 0.22, 0.18)) : vec3(0.08, 0.07, 0.06);
           alpha = 1.0;
         }
       }
     }
 
-    // 1b. Satellite / network hubs: slightly larger & brighter circular glyph over tendril junctions
-    float hubR = max(10.5, uSimCellSize * 1.35);
+    // 1b. Satellite / network hubs: distinct octagonal relay junction with 4 cardinal conduit spokes + bright core
+    float hubR = max(11.5, uSimCellSize * 1.42);
     for (int i = 0; i < ${S.MAX_HUBS_UNIFORM}; i++) {
       if (i >= uHubCount) break;
       vec4 h = uHubs[i];
       vec2 dp = cellPos - h.xy;
-      if (abs(dp.x) > hubR || abs(dp.y) > hubR) continue;
-      float dist = length(dp);
-      if (dist > hubR) continue;
+      if (abs(dp.x) > hubR + 2.0 || abs(dp.y) > hubR + 2.0) continue;
+      vec2 adp = abs(dp);
+      // Octagonal distance metric (distinct from circular nest mound)
+      float octD = max(max(adp.x, adp.y), (adp.x + adp.y) * 0.70710678);
+      bool onSpoke = (min(adp.x, adp.y) <= 2.1 && max(adp.x, adp.y) <= hubR * 1.08);
+      if (octD > hubR && !onSpoke) continue;
       vec3 col = uAntColors[clamp(int(h.z + 0.5), 0, ${S.MAX_COLONIES - 1})];
-      float cov = 1.0 - dist / hubR;
-      if (cov > 0.56 + (t - 0.5) * 0.22) {
-        outLinear = col * 1.18 + vec3(0.06);
+      float pulse = 0.85 + 0.15 * sin(uTime * 3.8 + h.x * 0.1);
+      if (octD <= hubR * 0.34) {
+        // Bright luminous relay core
+        outLinear = mix(col * 1.25, vec3(1.0, 0.98, 0.92), 0.42) * pulse;
         alpha = 1.0;
-      } else if (cov > t * 0.68) {
-        outLinear = col * 0.72;
+      } else if (octD <= hubR * 0.56 && !onSpoke) {
+        // Recessed dark inner conduit trench
+        outLinear = col * 0.24 + vec3(0.02);
+        alpha = 1.0;
+      } else if (octD <= hubR * 0.92 || onSpoke) {
+        // Crisp octagonal colony rim & 4 cardinal spokes
+        outLinear = col * ((t < 0.65) ? 1.08 : 0.78);
+        alpha = 1.0;
+      } else if (t < 0.45) {
+        outLinear = col * 0.48;
         alpha = 1.0;
       }
     }
 
-    // 2. Nest mounds (drawn over blocks at colony center) + subtle aggression meter bar
+    // 2. Nest mounds (tiered organic ant-hill citadel with central entrance crater) + aggression meter bar
     for (int i = 0; i < ${S.MAX_COLONIES}; i++) {
       if (i >= uNestCount) break;
       vec4 n = uNests[i];
       vec2 dp = cellPos - n.xy;
       float dist = length(dp);
-      float r = mix(13.0, 26.0, clamp(n.w, 0.0, 1.0));   // mound grows with population
+      float r = mix(14.0, 26.5, clamp(n.w, 0.0, 1.0));   // mound grows with population
       vec3 col = uAntColors[clamp(int(n.z + 0.5), 0, ${S.MAX_COLONIES - 1})];
       // FEATURE 4b: nest pulse-rate modulation keyed to dominant tactic
       vec3 nmeta = uNestMeta[i];
       float tac = nmeta.z;
+      float breathe = 0.5 + 0.5 * sin(uTime * 2.0 + n.z * 1.7);
       if (tac >= -0.5) {
         float tacIdx = clamp(tac, 0.0, 5.0);
         float pulseRate = 1.2 + tacIdx * 0.9;          // 1.2 .. 5.7 Hz
-        float breathe = 0.5 + 0.5 * sin(uTime * pulseRate + n.z * 1.7);
+        breathe = 0.5 + 0.5 * sin(uTime * pulseRate + n.z * 1.7);
         col = mix(col, col * (1.05 + 0.18 * breathe), 0.55);
       }
-      if (dist <= r) {
-        float cov = 1.0 - dist / r;
-        if (cov > 0.52 + (t - 0.5) * 0.30) {
-          outLinear = col * 0.85;          // mound body
+      float angN = atan(dp.y, dp.x);
+      float lobeR = r * (1.0 + 0.07 * sin(angN * 6.0 + n.z * 2.1));
+      if (dist <= lobeR) {
+        float cov = 1.0 - dist / lobeR;
+        if (dist <= r * 0.25) {
+          // Recessed dark volcanic nest entrance crater
+          outLinear = col * mix(0.12, 0.26, breathe) + vec3(0.015);
           alpha = 1.0;
-        } else if (cov > t * 0.62) {
-          outLinear = col * 0.42;          // dithered rim
+        } else if (dist <= r * 0.44) {
+          // Bright inner crater lip / citadel crown
+          outLinear = mix(col * 1.15, vec3(1.0, 0.96, 0.90), 0.18 * breathe);
+          alpha = 1.0;
+        } else if (cov > 0.34 + (t - 0.5) * 0.22) {
+          // Mid terraced rampart with subtle concentric contour ring
+          bool terraceSeam = (abs(dist - r * 0.62) < 1.2);
+          outLinear = terraceSeam ? (col * 0.48) : (col * 0.84);
+          alpha = 1.0;
+        } else if (cov > t * 0.58) {
+          outLinear = col * 0.38;          // dithered outer mound skirt
           alpha = 1.0;
         }
       }
@@ -1090,8 +1403,8 @@
         vec2 d = simPosH - hc;
         float dd = dot(d, d);
         float pulseH = 0.6 + 0.4 * sin(uTime * 7.0);
-        float ringR = 0.62 + 0.10 * pulseH;
-        if (dd <= ringR * ringR && dd >= (ringR - 0.22) * (ringR - 0.22)) {
+        float ringR = 1.10 + 0.12 * pulseH;
+        if (dd <= ringR * ringR && dd >= (ringR - 0.24) * (ringR - 0.24)) {
           outLinear = mix(vec3(0.15, 0.85, 0.95), vec3(0.85, 0.98, 1.0), pulseH);
           alpha = 1.0;
         }
@@ -1143,9 +1456,12 @@
     float damaged = step(0.5, wv.a);
     vec3 core, bevel;
     if (bedrock > 0.5) {
-      // Bedrock: near-black (~0.25 luminance) with faint cool dither so it reads as stone
-      core = mix(vec3(0.10, 0.105, 0.115), vec3(0.155, 0.16, 0.17), step(0.5, t));
-      bevel = vec3(0.20, 0.205, 0.215);
+      // Bedrock: dark obsidian with diagonal basalt strata ridges
+      float strata = fract((cell.x + cell.y * 0.5) * 0.25);
+      core = (strata < 0.22)
+        ? vec3(0.065, 0.068, 0.082)
+        : mix(vec3(0.10, 0.105, 0.12), vec3(0.165, 0.17, 0.19), step(0.5, t));
+      bevel = vec3(0.22, 0.23, 0.26);
     } else {
       // Neutral-gray core (#6b6f75 / #8a8f96) with lighter-gray dithered bevel (#adb2b8)
       core = mix(vec3(0.42, 0.435, 0.455), vec3(0.54, 0.56, 0.585), step(0.5, t));
@@ -1414,6 +1730,379 @@
     outColor = vec4(toSrgb(outLinear), alpha);
   }`;
   S.SPIDER_FS = SPIDER_FS;
+
+  // Pass 3b-1b: DISTINCT BUILDING ENTITIES (Task 3) — Research Labs, Decoy Beacons,
+  // Watchtowers, Turrets, and Acid Mortars. Drawn as procedural low-bit entities via
+  // dedicated uniform arrays (not block-grid cells). Total uniform vectors <= 190 (< 224 GLES 3.0 min).
+  const STRUCT_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+
+  uniform vec2  uResolution;
+  uniform float uCellDevice;
+  uniform float uCellCss;
+  uniform vec3  uCam;
+  uniform float uTime;
+  uniform vec3  uAntColors[${S.MAX_COLONIES}];
+  uniform vec4  uTurrets[${S.MAX_TURRETS || 40}];       // xy=CSS px, z=colSlot(0..31|63) + aimBin*64 + hpFrac*0.99, w=seedInt + fireFlash*0.99
+  uniform int   uTurretCount;
+  uniform vec4  uWatchtowers[${S.MAX_WATCHTOWERS || 32}]; // xy=CSS px, z=colSlot(0..31|63) + alertBit*64 + hpFrac*0.99, w=seedPhase
+  uniform int   uWatchtowerCount;
+  uniform vec4  uDecoys[${S.MAX_DECOYS || 24}];         // xy=CSS px, z=colSlot(0..31|63) + hpFrac*0.99, w=pulseFrac (<0 neutral)
+  uniform int   uDecoyCount;
+  uniform vec4  uLabs[${S.MAX_LABS || 32}];             // xy=CSS px, z=colSlot(0..31) + flags*64 + hpFrac*0.99, w=seedPhase
+  uniform int   uLabCount;
+  uniform vec4  uMortars[${S.MAX_MORTARS || 16}];       // xy=CSS px, z=colSlot(0..31) + hpFrac*0.99, w=chargeFrac
+  uniform int   uMortarCount;
+  out vec4 outColor;
+
+  float threshold(vec2 cell) {
+    ivec2 c = ivec2(mod(cell, 8.0));
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
+  }
+
+  vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  }
+
+  float sdSeg(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+
+  float sdHex(vec2 p, float r) {
+    vec2 a = abs(p);
+    return max(a.x * 0.8660254 + a.y * 0.5, a.y) - r;
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
+    vec2 screenPosDown = vec2(
+      (cell.x + 0.5) * uCellCss,
+      uResolution.y - (cell.y + 0.5) * uCellCss
+    );
+    vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
+    float t = threshold(cell);
+
+    vec3 outLinear = vec3(0.0);
+    float alpha = 0.0;
+
+    // 1. RESEARCH LABS — bioluminescent aqua-teal myco-dome laboratory (with vault/overclock/trap upgrades)
+    for (int i = 0; i < ${S.MAX_LABS || 32}; i++) {
+      if (i >= uLabCount) break;
+      vec4 lb = uLabs[i];
+      vec2 dp = cellPos - lb.xy;
+      if (abs(dp.x) > 17.0 || abs(dp.y) > 17.0) continue;
+      float zInt = floor(lb.z);
+      float hpFrac = clamp(lb.z - zInt, 0.0, 1.0);
+      int flags = int(floor(zInt / 64.0 + 0.001));
+      int colSlot = clamp(int(zInt - float(flags) * 64.0 + 0.5), 0, ${S.MAX_COLONIES - 1});
+      bool isVaulted     = ((flags & 1) != 0);
+      bool isOverclocked = ((flags & 2) != 0);
+      bool isTrapped     = ((flags & 4) != 0);
+      bool isResearching = ((flags & 8) != 0);
+      vec3 ownerCol = uAntColors[colSlot];
+      float seed = lb.w;
+      float dist = length(dp);
+      float hexD = sdHex(dp, isVaulted ? 13.5 : 11.2);
+      float pulse = 0.5 + 0.5 * sin(uTime * (isResearching ? 4.8 : 2.2) + seed);
+      // Orbiting bioluminescent spore bubbles inside the culture vat
+      float bAng = uTime * (isOverclocked ? 2.6 : 1.5) + seed;
+      vec2 bub1 = vec2(cos(bAng), sin(bAng)) * 3.8;
+      vec2 bub2 = vec2(cos(bAng + 2.4), sin(bAng + 2.4)) * 4.2;
+      bool inBubble = (length(dp - bub1) <= 1.75 || length(dp - bub2) <= 1.45);
+      // Overclocked twin side fermentation vials
+      bool inVial = isOverclocked && (length(vec2((abs(dp.x) - 11.8) * 1.15, dp.y * 0.72)) <= 3.6);
+      // Volatile spore nodules bristling around trapped lab
+      float nodAng = atan(dp.y, dp.x) + seed;
+      float nodSec = mod(nodAng + 3.14159265, 1.04719755) - 0.52359878;
+      bool inSporeNod = isTrapped && (abs(dist - 14.0) <= 2.1 && abs(nodSec) <= 0.16);
+
+      if (dist <= 6.6) {
+        // Glowing emerald-aqua mycelium culture vat dome (distinct from colony-colored hubs)
+        vec3 vatDeep = vec3(0.04, 0.36, 0.34);
+        vec3 vatGlow = isOverclocked ? vec3(0.36, 1.00, 0.62) : vec3(0.12, 0.94, 0.72);
+        vec3 vatHi   = vec3(0.86, 1.00, 0.94);
+        if (inBubble) {
+          outLinear = mix(vatGlow, vatHi, 0.78);
+        } else if (dist <= 3.1) {
+          outLinear = mix(vatGlow, vatHi, 0.38 + 0.25 * pulse);
+        } else {
+          outLinear = mix(vatDeep, vatGlow, (1.0 - dist / 6.6) * (0.68 + 0.32 * pulse));
+        }
+        outLinear *= (0.55 + 0.45 * hpFrac);
+        alpha = 1.0;
+      } else if (dist <= 8.3) {
+        // Crisp bright silver-white laboratory dome collar bezel (high contrast even for cyan colonies)
+        outLinear = ((t < 0.62) ? vec3(0.76, 0.84, 0.90) : vec3(0.46, 0.54, 0.62)) * (0.60 + 0.40 * hpFrac);
+        alpha = 1.0;
+      } else if (inVial) {
+        // Myco Vat overclock side fermentation canisters
+        float vDist = length(vec2(abs(dp.x) - 11.8, dp.y * 0.75));
+        outLinear = (vDist <= 2.0) ? mix(vec3(0.32, 1.0, 0.72), vec3(1.0, 0.92, 0.38), pulse) : vec3(0.18, 0.24, 0.28);
+        alpha = 1.0;
+      } else if (inSporeNod) {
+        // Volatile spores perimeter nodules
+        outLinear = mix(vec3(0.76, 0.18, 0.92), vec3(0.92, 0.98, 0.22), pulse);
+        alpha = 1.0;
+      } else if (hexD <= 0.0) {
+        // Dark lab-slate hexagonal housing with 3 bright colony-colored buttress fins (or thick steel vault shell)
+        float angL = atan(dp.y, dp.x);
+        bool onFin = (abs(sin(angL * 3.0)) < 0.20);
+        if (isVaulted && hexD > -3.4) {
+          bool isBolt = (abs(sin(angL * 3.0)) < 0.24 && hexD < -0.9 && hexD > -2.5);
+          outLinear = isBolt ? vec3(0.88, 0.94, 1.0) : mix(vec3(0.24, 0.32, 0.44), vec3(0.46, 0.58, 0.74), step(0.5, t));
+        } else if (onFin) {
+          outLinear = mix(vec3(0.18, 0.22, 0.26), ownerCol, 0.78);
+        } else {
+          outLinear = mix(vec3(0.08, 0.11, 0.14), vec3(0.15, 0.19, 0.23), step(0.5, t)) * (0.58 + 0.42 * hpFrac);
+        }
+        alpha = 1.0;
+      }
+    }
+
+    // 2. DECOY BEACONS — faceted electric magenta-violet pheromone crystal + expanding lure wave rings
+    for (int i = 0; i < ${S.MAX_DECOYS || 24}; i++) {
+      if (i >= uDecoyCount) break;
+      vec4 dc = uDecoys[i];
+      vec2 dp = cellPos - dc.xy;
+      if (abs(dp.x) > 19.0 || abs(dp.y) > 19.0) continue;
+      float zInt = floor(dc.z);
+      float hpFrac = clamp(dc.z - zInt, 0.0, 1.0);
+      int colSlot = int(zInt + 0.5);
+      bool isNeutral = (colSlot >= 60);
+      vec3 ownerCol = isNeutral ? vec3(0.28, 0.25, 0.22) : uAntColors[clamp(colSlot, 0, ${S.MAX_COLONIES - 1})];
+      float dist = length(dp);
+      vec2 adp = abs(dp);
+      float diamond = adp.x + adp.y;
+      float pulse = 0.5 + 0.5 * sin(uTime * 5.2 + dc.x * 0.1);
+      // Expanding concentric lure wave rings (active colonies only)
+      if (!isNeutral && dc.w >= 0.0) {
+        float w1 = fract(dc.w);
+        float w2 = fract(dc.w + 0.5);
+        float r1 = mix(6.5, 18.0, w1);
+        float r2 = mix(6.5, 18.0, w2);
+        float dRing1 = abs(dist - r1);
+        float dRing2 = abs(dist - r2);
+        if (dRing1 <= 1.35 && (1.0 - w1) * 0.92 > t * 0.85) {
+          outLinear = mix(vec3(0.88, 0.18, 0.86), vec3(1.0, 0.72, 1.0), 1.0 - w1);
+          alpha = 1.0;
+        } else if (dRing2 <= 1.25 && (1.0 - w2) * 0.85 > t * 0.88) {
+          outLinear = vec3(0.76, 0.16, 0.80);
+          alpha = 1.0;
+        }
+      }
+      // 4 diagonal pedestal prongs anchoring the beacon
+      bool onProng = (abs(adp.x - adp.y) <= 1.65 && dist >= 5.2 && dist <= 11.2);
+      if (diamond <= 8.4) {
+        // Faceted magenta-violet lure crystal core
+        if (isNeutral) {
+          outLinear = (diamond <= 4.0) ? vec3(0.32, 0.24, 0.34) : vec3(0.20, 0.17, 0.20);
+        } else if (diamond <= 3.6) {
+          outLinear = mix(vec3(1.0, 0.56, 0.98), vec3(1.0, 0.92, 1.0), pulse);
+        } else {
+          // Split crystal facet shading (left/top bright, right/bottom rich violet)
+          bool litFacet = (dp.x + dp.y < 0.0);
+          vec3 crys = litFacet ? vec3(0.96, 0.26, 0.92) : vec3(0.56, 0.10, 0.74);
+          outLinear = crys * (0.62 + 0.38 * hpFrac) * (0.82 + 0.18 * pulse);
+        }
+        alpha = 1.0;
+      } else if (onProng) {
+        outLinear = mix(vec3(0.14, 0.12, 0.18), ownerCol, 0.65) * (0.58 + 0.42 * hpFrac);
+        alpha = 1.0;
+      }
+    }
+
+    // 3. WATCHTOWERS — tall tapered lookout spire with crowning sky-cyan/alert radar beacon
+    for (int i = 0; i < ${S.MAX_WATCHTOWERS || 32}; i++) {
+      if (i >= uWatchtowerCount) break;
+      vec4 wt = uWatchtowers[i];
+      vec2 dp = cellPos - wt.xy;
+      if (abs(dp.x) > 16.0 || dp.y < -20.0 || dp.y > 14.0) continue;
+      float zInt = floor(wt.z);
+      float hpFrac = clamp(wt.z - zInt, 0.0, 1.0);
+      float alertBit = floor(zInt / 64.0);
+      int colSlot = int(zInt - alertBit * 64.0 + 0.5);
+      bool isNeutral = (colSlot >= 60);
+      vec3 ownerCol = isNeutral ? vec3(0.30, 0.27, 0.23) : uAntColors[clamp(colSlot, 0, ${S.MAX_COLONIES - 1})];
+      bool isAlert = (!isNeutral && alertBit > 0.5);
+      float seed = wt.w;
+
+      // Rotating sweeping radar cone from crowning beacon at (0, -9.5)
+      vec2 bp = dp - vec2(0.0, -9.5);
+      float bDist = length(bp);
+      if (!isNeutral && bDist > 3.6 && bDist <= 14.5) {
+        float sweepAng = uTime * (isAlert ? 4.4 : 1.9) + seed;
+        float fragAng = atan(bp.y, bp.x);
+        float dAng = abs(atan(sin(fragAng - sweepAng), cos(fragAng - sweepAng)));
+        if (dAng <= 0.44 && (1.0 - bDist / 14.5) * (1.0 - dAng / 0.44) > t * 0.72) {
+          outLinear = isAlert ? vec3(1.0, 0.34, 0.10) : vec3(0.28, 0.88, 1.0);
+          alpha = 1.0;
+        }
+        // Alert pulsing ring around lantern when enemies spotted
+        if (isAlert && abs(bDist - (6.8 + 2.5 * fract(uTime * 1.8))) <= 1.3 && t < 0.68) {
+          outLinear = vec3(1.0, 0.22, 0.08);
+          alpha = 1.0;
+        }
+      }
+
+      // Flared tripod stone base (y: +3 .. +9.5)
+      float baseHalfW = mix(5.0, 9.8, clamp((dp.y - 2.5) / 7.0, 0.0, 1.0));
+      bool inBase = (dp.y >= 2.5 && dp.y <= 9.5 && abs(dp.x) <= baseHalfW);
+      // Tall tapered lookout spire shaft (y: -7.5 .. +3.0)
+      float shaftHalfW = mix(2.6, 5.2, clamp((dp.y + 7.5) / 10.5, 0.0, 1.0));
+      bool inShaft = (dp.y >= -7.5 && dp.y <= 3.0 && abs(dp.x) <= shaftHalfW);
+      // Observatory platform collar (y: -8.5 .. -6.0)
+      bool inDeck = (dp.y >= -8.8 && dp.y <= -6.2 && abs(dp.x) <= 5.4);
+      // Crowning lookout eye/lantern dome at (0, -9.5)
+      if (bDist <= 3.8) {
+        float lPulse = 0.75 + 0.25 * sin(uTime * (isAlert ? 12.0 : 3.5) + seed);
+        if (isNeutral) {
+          outLinear = vec3(0.24, 0.22, 0.20);
+        } else if (bDist <= 2.0) {
+          outLinear = (isAlert ? vec3(1.0, 0.42, 0.14) : vec3(0.86, 0.98, 1.0)) * lPulse;
+        } else {
+          outLinear = (isAlert ? vec3(0.95, 0.16, 0.06) : vec3(0.26, 0.84, 1.0)) * lPulse;
+        }
+        alpha = 1.0;
+      } else if (inDeck) {
+        outLinear = mix(vec3(0.26, 0.29, 0.34), ownerCol, 0.58) * (0.58 + 0.42 * hpFrac);
+        alpha = 1.0;
+      } else if (inShaft) {
+        // Cross-lattice rungs + colony banner stripe down center
+        bool isRung = (mod(dp.y + 16.0, 3.6) < 1.15);
+        bool isRim  = (abs(dp.x) > shaftHalfW - 1.3);
+        if (isRim) outLinear = vec3(0.24, 0.26, 0.31) * (0.58 + 0.42 * hpFrac);
+        else if (isRung) outLinear = mix(vec3(0.14, 0.15, 0.18), ownerCol, 0.65);
+        else outLinear = mix(vec3(0.10, 0.11, 0.14), ownerCol * 0.72, 0.38);
+        alpha = 1.0;
+      } else if (inBase) {
+        bool isFootNotch = (dp.y > 7.2 && abs(dp.x) < 2.4);
+        if (!isFootNotch) {
+          outLinear = mix(vec3(0.16, 0.17, 0.20), ownerCol * 0.62, 0.38) * ((t < 0.55) ? 1.0 : 0.78) * (0.58 + 0.42 * hpFrac);
+          alpha = 1.0;
+        }
+      }
+    }
+
+    // 4. TURRETS — heavy octagonal gun bunker + rotating cupola + twin-rail acid cannon barrel
+    for (int i = 0; i < ${S.MAX_TURRETS || 40}; i++) {
+      if (i >= uTurretCount) break;
+      vec4 tu = uTurrets[i];
+      vec2 dp = cellPos - tu.xy;
+      if (abs(dp.x) > 15.5 || abs(dp.y) > 15.5) continue;
+      float zInt = floor(tu.z);
+      float hpFrac = clamp(tu.z - zInt, 0.0, 1.0);
+      float angleBin = floor(zInt / 64.0);
+      int colSlot = int(zInt - angleBin * 64.0 + 0.5);
+      bool isNeutral = (colSlot >= 60);
+      vec3 ownerCol = isNeutral ? vec3(0.30, 0.27, 0.23) : uAntColors[clamp(colSlot, 0, ${S.MAX_COLONIES - 1})];
+      float aimAng = angleBin * 0.0490873852;
+      float fireFlash = fract(tu.w);
+
+      vec2 fwd = vec2(cos(aimAng), sin(aimAng));
+      vec2 rgt = vec2(-fwd.y, fwd.x);
+      vec2 lp = vec2(dot(dp, fwd), dot(dp, rgt));
+      vec2 adp = abs(dp);
+      float dist = length(dp);
+      float octD = max(max(adp.x, adp.y), (adp.x + adp.y) * 0.70710678);
+
+      // Twin-rail acid cannon barrel pointing along aimAng
+      bool inBarrel = (lp.x >= 1.5 && lp.x <= 13.8 && abs(lp.y) <= 2.75);
+      bool inAcidCore = (lp.x >= 3.2 && lp.x <= 13.6 && abs(lp.y) <= 1.05);
+      bool inMuzzleFlare = (!isNeutral && fireFlash > 0.08 && length(lp - vec2(13.8, 0.0)) <= 2.6 + 2.0 * fireFlash);
+      // 4 diagonal armored stabilizer feet
+      bool onFoot = (abs(adp.x - adp.y) <= 2.1 && dist >= 8.2 && dist <= 12.6);
+
+      if (inMuzzleFlare) {
+        outLinear = mix(vec3(0.78, 0.98, 0.14), vec3(0.98, 1.0, 0.72), fireFlash);
+        alpha = 1.0;
+      } else if (inBarrel) {
+        if (inAcidCore) {
+          if (isNeutral) outLinear = vec3(0.18, 0.20, 0.16);
+          else outLinear = mix(vec3(0.56, 0.86, 0.10), vec3(0.92, 1.0, 0.36), clamp(fireFlash + (lp.x - 6.0) * 0.08, 0.0, 1.0));
+        } else {
+          // Dark gunmetal twin barrel rails
+          outLinear = (abs(lp.y) > 2.0) ? vec3(0.10, 0.12, 0.15) : vec3(0.28, 0.32, 0.38);
+        }
+        alpha = 1.0;
+      } else if (dist <= 6.4) {
+        // Rotating colony-colored armored turret cupola
+        if (dist <= 2.2) {
+          outLinear = isNeutral ? vec3(0.22, 0.20, 0.18) : mix(ownerCol * 1.15, vec3(0.78, 0.98, 0.18), 0.35);
+        } else if (dist >= 5.1) {
+          outLinear = vec3(0.11, 0.13, 0.16); // turret ring groove
+        } else {
+          outLinear = ownerCol * ((t < 0.62) ? 1.06 : 0.78) * (0.55 + 0.45 * hpFrac);
+        }
+        alpha = 1.0;
+      } else if (octD <= 9.6) {
+        // Heavy octagonal gun bunker base
+        bool isRim = (octD >= 7.6);
+        outLinear = isRim
+          ? mix(vec3(0.28, 0.31, 0.36), ownerCol * 0.75, 0.32)
+          : mix(vec3(0.13, 0.15, 0.18), ownerCol * 0.45, 0.30) * ((t < 0.5) ? 1.0 : 0.82);
+        outLinear *= (0.55 + 0.45 * hpFrac);
+        alpha = 1.0;
+      } else if (onFoot) {
+        outLinear = vec3(0.18, 0.20, 0.24) * (0.58 + 0.42 * hpFrac);
+        alpha = 1.0;
+      }
+    }
+
+    // 5. ACID MORTARS — forward-deployed 3-legged siege mortar with wide bubbling acid-ordnance bore
+    for (int i = 0; i < ${S.MAX_MORTARS || 16}; i++) {
+      if (i >= uMortarCount) break;
+      vec4 mt = uMortars[i];
+      vec2 dp = cellPos - mt.xy;
+      if (abs(dp.x) > 14.0 || abs(dp.y) > 14.0) continue;
+      float zInt = floor(mt.z);
+      float hpFrac = clamp(mt.z - zInt, 0.0, 1.0);
+      int colSlot = clamp(int(zInt + 0.5), 0, ${S.MAX_COLONIES - 1});
+      vec3 ownerCol = uAntColors[colSlot];
+      float charge = clamp(mt.w, 0.0, 1.0);
+      float dist = length(dp);
+      // 3 angled tripod recoil legs at 120 deg intervals
+      float leg1 = sdSeg(dp, vec2(0.0, 0.0), vec2(0.0, -12.2));
+      float leg2 = sdSeg(dp, vec2(0.0, 0.0), vec2(10.6, 6.2));
+      float leg3 = sdSeg(dp, vec2(0.0, 0.0), vec2(-10.6, 6.2));
+      float minLeg = min(leg1, min(leg2, leg3));
+
+      if (dist <= 7.8) {
+        if (dist <= 5.0) {
+          // Dark deep mortar bore with swelling glowing acid shell inside
+          float shellR = mix(1.6, 4.4, charge);
+          if (dist <= shellR) {
+            outLinear = mix(vec3(0.56, 0.88, 0.08), vec3(0.88, 1.0, 0.26), charge);
+          } else {
+            outLinear = vec3(0.05, 0.07, 0.05);
+          }
+        } else {
+          // Heavy circular steel mortar rim with colony trim
+          outLinear = (dist >= 6.4)
+            ? mix(vec3(0.28, 0.30, 0.34), ownerCol, 0.45)
+            : vec3(0.16, 0.18, 0.20);
+        }
+        outLinear *= (0.55 + 0.45 * hpFrac);
+        alpha = 1.0;
+      } else if (minLeg <= 2.1) {
+        outLinear = (dist > 9.8) ? mix(vec3(0.24, 0.26, 0.30), ownerCol, 0.55) : vec3(0.14, 0.15, 0.18);
+        alpha = 1.0;
+      }
+    }
+
+    if (alpha < 0.5) discard;
+    outColor = vec4(toSrgb(outLinear), alpha);
+  }`;
+  S.STRUCT_FS = STRUCT_FS;
 
   // Pass 3c: lightweight fullscreen blit for low-res dither-cell overlay FBO
   const BLIT_FS = `#version 300 es

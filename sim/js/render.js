@@ -6,6 +6,9 @@
   'use strict';
   const S = window.SIM;
   if (!S || !S.glOk) return;
+  if (S.STRUCT_FS && !S.structProg) {
+    S.structProg = S.buildProgram(S.gl, S.STRUCT_FS, S.VS, [[0, 'aPos']], 'structProg');
+  }
   let antInstVboBytes = 0;
   let trails = [];
   let raidRingCount = 0;
@@ -151,15 +154,12 @@
         const isRaider = isSoldier && !!a.raiding && !a.building && !a.carrying;
         const isGuard = isSoldier && !isRaider && !!a.guardRole && !a.building && !a.carrying;
         let angleBin = 0;
-        if (isSoldier || isArcher) {
-          // Convert sim heading (y-up) to CSS px heading (y-down): angleDown = -a.a
-          angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
-        } else if (isHealer) {
+        if (isHealer) {
           // Deterministic per-ant pulse phase derived from ant.id (0..127 -> 0..2pi)
           angleBin = (a.id * 17) & 127;
-        } else if (typeof S.isTechUnitRole === 'function' && S.isTechUnitRole(role)) {
-          // Tech units (scout/leader/shieldguard/broodmother/hatchery/saboteur):
-          // use heading like soldiers so they face their movement direction.
+        } else {
+          // All oriented castes (worker, soldier, archer, and all tech units):
+          // convert sim heading (y-up) to CSS px heading (y-down): angleDown = -a.a
           angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
         }
         // Convert sim coords (y-up, cell units) -> CSS px (y-down)
@@ -294,7 +294,170 @@
       seedCount++;
     }
 
-    return { antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount };
+    // --- Task 3: Pack distinct non-wall building entities (turrets, watchtowers, decoys, labs, mortars) ---
+    let turretCount = 0;
+    let watchtowerCount = 0;
+    let decoyCount = 0;
+    let labCount = 0;
+    let mortarCount = 0;
+    const stCfg = S.CFG.sim.structs || {};
+    const maxTurretHp = Math.max(1, stCfg.turretHp || 120);
+    const maxWatchHp = Math.max(1, stCfg.watchtowerHp || 90);
+    const maxDecoyHp = Math.max(1, stCfg.decoyHp || 70);
+    const maxLabHp = Math.max(1, S.CFG.sim.blockHp || 40);
+    const turretCdMax = Math.max(0.1, stCfg.turretCooldown || 0.9);
+    const decoyInt = Math.max(0.1, stCfg.decoyDepositInterval || 1.5);
+    const mortarCdMax = Math.max(0.1, stCfg.mortarCooldown || 2.6);
+    const neutralSlot = (S.ART && S.ART.NEUTRAL_COL_SLOT !== undefined) ? S.ART.NEUTRAL_COL_SLOT : 63;
+    const bkArr = S.world.blockKind;
+    const hpArr = S.world.blockHp;
+    const wCols = S.world.cols || 1;
+    const simNow = S.worldSimTime || 0;
+
+    for (let ci = 0; ci < nCols; ci++) {
+      const col = S.colonies[ci];
+      const colSlot = ci % S.MAX_COLONIES;
+      const ts = col._tech;
+      if (ts) {
+        // Turrets
+        if (S.turretData && ts.turrets) {
+          for (let ti = 0; ti < ts.turrets.length && turretCount < S.MAX_TURRETS; ti++) {
+            const t = ts.turrets[ti];
+            if (bkArr && bkArr[t.idx] !== 6) continue;
+            const o = turretCount << 2;
+            const aimAng = (t.aimAngle !== undefined) ? t.aimAngle : Math.atan2(t.y - col.home.y, t.x - col.home.x);
+            const aimBin = (Math.round(-aimAng * INV_TWO_PI_128) & 127);
+            const hpFrac = S.clampNum((hpArr ? hpArr[t.idx] : maxTurretHp) / maxTurretHp, 0, 0.99);
+            const fireFlash = S.clampNum(((t.cd || 0) - turretCdMax * 0.55) / Math.max(0.05, turretCdMax * 0.45), 0, 0.99);
+            S.turretData[o]     = t.x * cellSize;
+            S.turretData[o + 1] = viewH - t.y * cellSize;
+            S.turretData[o + 2] = colSlot + aimBin * 64.0 + hpFrac;
+            S.turretData[o + 3] = (t.idx & 255) + fireFlash;
+            turretCount++;
+          }
+        }
+        // Watchtowers
+        if (S.watchtowerData && ts.watchtowers) {
+          for (let wi = 0; wi < ts.watchtowers.length && watchtowerCount < S.MAX_WATCHTOWERS; wi++) {
+            const w = ts.watchtowers[wi];
+            if (bkArr && bkArr[w.idx] !== 7) continue;
+            const o = watchtowerCount << 2;
+            const alertBit = (w.alertUntil && simNow < w.alertUntil) ? 1.0 : 0.0;
+            const hpFrac = S.clampNum((hpArr ? hpArr[w.idx] : maxWatchHp) / maxWatchHp, 0, 0.99);
+            S.watchtowerData[o]     = w.x * cellSize;
+            S.watchtowerData[o + 1] = viewH - w.y * cellSize;
+            S.watchtowerData[o + 2] = colSlot + alertBit * 64.0 + hpFrac;
+            S.watchtowerData[o + 3] = (w.idx * 0.6180339) % 6.283185;
+            watchtowerCount++;
+          }
+        }
+        // Decoys
+        if (S.decoyData && ts.decoys) {
+          for (let di = 0; di < ts.decoys.length && decoyCount < S.MAX_DECOYS; di++) {
+            const d = ts.decoys[di];
+            if (bkArr && bkArr[d.idx] !== 9) continue;
+            const o = decoyCount << 2;
+            const hpFrac = S.clampNum((hpArr ? hpArr[d.idx] : maxDecoyHp) / maxDecoyHp, 0, 0.99);
+            const pulseFrac = S.clampNum(1.0 - (d.pulseT || 0) / decoyInt, 0, 0.999);
+            S.decoyData[o]     = d.x * cellSize;
+            S.decoyData[o + 1] = viewH - d.y * cellSize;
+            S.decoyData[o + 2] = colSlot + hpFrac;
+            S.decoyData[o + 3] = pulseFrac;
+            decoyCount++;
+          }
+        }
+      }
+      // Research Labs (from ts.labs when synced, or immediate fallback to col.tech.labCell on frame 0)
+      if (S.labData && labCount < S.MAX_LABS) {
+        const researching = !!(col.tech && col.tech.researching);
+        const labsList = (ts && ts.labs && ts.labs.length > 0) ? ts.labs : null;
+        if (labsList) {
+          for (let li = 0; li < labsList.length && labCount < S.MAX_LABS; li++) {
+            const lb = labsList[li];
+            const o = labCount << 2;
+            const flags = (lb.vaulted ? 1 : 0) + (lb.overclocked ? 2 : 0) + (lb.trapped ? 4 : 0) + (researching ? 8 : 0);
+            const hpFrac = S.clampNum((hpArr ? hpArr[lb.idx] : maxLabHp) / maxLabHp, 0, 0.99);
+            S.labData[o]     = lb.x * cellSize;
+            S.labData[o + 1] = viewH - lb.y * cellSize;
+            S.labData[o + 2] = colSlot + flags * 64.0 + hpFrac;
+            S.labData[o + 3] = (lb.idx * 0.37) % 6.283185;
+            labCount++;
+          }
+        } else if (col.tech && col.tech.labCell !== null && col.tech.labCell !== undefined && col.blockCells && col.blockCells.has(col.tech.labCell)) {
+          const idx = col.tech.labCell;
+          const lx = (idx % wCols) + 0.5, ly = ((idx / wCols) | 0) + 0.5;
+          const vaulted = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'myco_vault'));
+          const overclocked = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'myco_overclock'));
+          const trapped = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'myco_traplab'));
+          const flags = (vaulted ? 1 : 0) + (overclocked ? 2 : 0) + (trapped ? 4 : 0) + (researching ? 8 : 0);
+          const hpFrac = S.clampNum((hpArr ? hpArr[idx] : maxLabHp) / maxLabHp, 0, 0.99);
+          const o = labCount << 2;
+          S.labData[o]     = lx * cellSize;
+          S.labData[o + 1] = viewH - ly * cellSize;
+          S.labData[o + 2] = colSlot + flags * 64.0 + hpFrac;
+          S.labData[o + 3] = (idx * 0.37) % 6.283185;
+          labCount++;
+        }
+      }
+    }
+
+    // Neutral/abandoned turrets, watchtowers, and decoys still render as weathered ruined entities
+    if (S.world.neutralCells && S.world.neutralCells.size > 0 && bkArr) {
+      for (const idx of S.world.neutralCells) {
+        const k = bkArr[idx];
+        if (k === 6 && S.turretData && turretCount < S.MAX_TURRETS) {
+          const nx = (idx % wCols) + 0.5, ny = ((idx / wCols) | 0) + 0.5;
+          const hpFrac = S.clampNum((hpArr ? hpArr[idx] : maxTurretHp) / maxTurretHp, 0, 0.99);
+          const o = turretCount << 2;
+          S.turretData[o]     = nx * cellSize;
+          S.turretData[o + 1] = viewH - ny * cellSize;
+          S.turretData[o + 2] = neutralSlot + ((idx * 13) & 127) * 64.0 + hpFrac;
+          S.turretData[o + 3] = (idx & 255);
+          turretCount++;
+        } else if (k === 7 && S.watchtowerData && watchtowerCount < S.MAX_WATCHTOWERS) {
+          const nx = (idx % wCols) + 0.5, ny = ((idx / wCols) | 0) + 0.5;
+          const hpFrac = S.clampNum((hpArr ? hpArr[idx] : maxWatchHp) / maxWatchHp, 0, 0.99);
+          const o = watchtowerCount << 2;
+          S.watchtowerData[o]     = nx * cellSize;
+          S.watchtowerData[o + 1] = viewH - ny * cellSize;
+          S.watchtowerData[o + 2] = neutralSlot + hpFrac;
+          S.watchtowerData[o + 3] = (idx * 0.6180339) % 6.283185;
+          watchtowerCount++;
+        } else if (k === 9 && S.decoyData && decoyCount < S.MAX_DECOYS) {
+          const nx = (idx % wCols) + 0.5, ny = ((idx / wCols) | 0) + 0.5;
+          const hpFrac = S.clampNum((hpArr ? hpArr[idx] : maxDecoyHp) / maxDecoyHp, 0, 0.99);
+          const o = decoyCount << 2;
+          S.decoyData[o]     = nx * cellSize;
+          S.decoyData[o + 1] = viewH - ny * cellSize;
+          S.decoyData[o + 2] = neutralSlot + hpFrac;
+          S.decoyData[o + 3] = -1.0;
+          decoyCount++;
+        }
+      }
+    }
+
+    // Forward-deployed field structures (acid mortars)
+    if (S.mortarData && S.world.fieldStructs && S.world.fieldStructs.length > 0) {
+      const fs = S.world.fieldStructs;
+      for (let i = 0; i < fs.length && mortarCount < S.MAX_MORTARS; i++) {
+        const m = fs[i];
+        if (m.kind !== 'mortar' || m.hp <= 0) continue;
+        const o = mortarCount << 2;
+        const colSlot = (m.ownerColIdx >= 0 ? m.ownerColIdx : 0) % S.MAX_COLONIES;
+        const hpFrac = S.clampNum(m.hp / Math.max(1, m.maxHp), 0, 0.99);
+        const chargeFrac = S.clampNum(1.0 - (m.cd || 0) / mortarCdMax, 0, 1.0);
+        S.mortarData[o]     = m.x * cellSize;
+        S.mortarData[o + 1] = viewH - m.y * cellSize;
+        S.mortarData[o + 2] = colSlot + hpFrac;
+        S.mortarData[o + 3] = chargeFrac;
+        mortarCount++;
+      }
+    }
+
+    return {
+      antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount
+    };
   }
 
   function draw() {
@@ -434,7 +597,10 @@
 
     // Pack ants/food & colony colors before nest pass so newly placed colonies render immediately
     const _tOv0 = performance.now();
-    const { antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount } = packOverlayUniforms();
+    const {
+      antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount
+    } = packOverlayUniforms();
     S._perf.overlayPackMs += performance.now() - _tOv0;
 
     // Pass 3a+3b: render colony blocks, nest mounds, food, and ants into low-res dither-cell FBO
@@ -555,6 +721,30 @@
       S.gl.uniform1i(ou.uFarmCount, farmCount);
       S.gl.uniform3fv(ou.uAntColors, S.antColorData);
       S.gl.uniform1f(ou.uTime, S.anim.time);
+      S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
+      S._perf.glDrawCalls++;
+    }
+
+    // Pass 3b-1b: distinct non-wall building entities (turrets, watchtowers, decoys, research labs, acid mortars)
+    if (S.structProg && (turretCount > 0 || watchtowerCount > 0 || decoyCount > 0 || labCount > 0 || mortarCount > 0)) {
+      S.gl.useProgram(S.structProg.program);
+      const stu = S.structProg.uniforms;
+      S.gl.uniform2f(stu.uResolution, S.size.w, S.size.h);
+      S.gl.uniform1f(stu.uCellDevice, 1.0);
+      S.gl.uniform1f(stu.uCellCss, S.size.cellCss);
+      S.gl.uniform3f(stu.uCam, cam.x, cam.y, cam.zoom);
+      S.gl.uniform1f(stu.uTime, S.anim.time);
+      S.gl.uniform3fv(stu.uAntColors, S.antColorData);
+      S.gl.uniform4fv(stu.uTurrets, S.turretData);
+      S.gl.uniform1i(stu.uTurretCount, turretCount);
+      S.gl.uniform4fv(stu.uWatchtowers, S.watchtowerData);
+      S.gl.uniform1i(stu.uWatchtowerCount, watchtowerCount);
+      S.gl.uniform4fv(stu.uDecoys, S.decoyData);
+      S.gl.uniform1i(stu.uDecoyCount, decoyCount);
+      S.gl.uniform4fv(stu.uLabs, S.labData);
+      S.gl.uniform1i(stu.uLabCount, labCount);
+      S.gl.uniform4fv(stu.uMortars, S.mortarData);
+      S.gl.uniform1i(stu.uMortarCount, mortarCount);
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;
     }

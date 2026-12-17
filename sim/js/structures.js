@@ -88,6 +88,7 @@
         mortars: [],        // field mortars owned by this colony
         clouds: [],         // spore clouds (owner = this colony)
         labCells: [],       // vaulted-lab cell indices (myco_vault)
+        labs: [],           // distinct research lab entities {idx,x,y,vaulted,overclocked,trapped,isVat}
         raidEndedAt: -1,    // sim time when this colony's raid ended (mortar decay anchor)
         counters: { reinf: 0, trap: 0, turret: 0, watch: 0, oneway: 0, decoy: 0 }
       };
@@ -1375,8 +1376,8 @@
       if (ts) {
         if (k === 4) ts.counters.reinf++;
         else if (k === 5) ts.traps.push({ idx, x: x + 0.5, y: y + 0.5, hp });
-        else if (k === 6) ts.turrets.push({ idx, x: x + 0.5, y: y + 0.5, cd: 0, scanT: Math.random() * 0.35, targetIdx: -1 });
-        else if (k === 7) ts.watchtowers.push({ idx, x: x + 0.5, y: y + 0.5, pulseT: 0 });
+        else if (k === 6) ts.turrets.push({ idx, x: x + 0.5, y: y + 0.5, cd: 0, scanT: Math.random() * 0.35, targetIdx: -1, aimAngle: Math.atan2(y + 0.5 - col.home.y, x + 0.5 - col.home.x) });
+        else if (k === 7) ts.watchtowers.push({ idx, x: x + 0.5, y: y + 0.5, pulseT: 0, alertUntil: -1 });
         else if (k === 8) {
           const ownCol = col;
           const ox = x + 0.5 - ownCol.home.x, oy = y + 0.5 - ownCol.home.y;
@@ -1407,8 +1408,15 @@
     const ownerVal = col.index + 1;
     // HOOK workstream B: reinforce/turret/watch/decoy walls are own-wall variants; plain walls remain kind 1 only.
     if (S.world.blockGrid[idx] !== ownerVal || !isWallKind(S.world.blockKind[idx])) return false;
+    const demKind = S.world.blockKind[idx];
     col.health = Math.max(0, col.health - S.world.blockHp[idx]);
     col.blockCells.delete(idx);
+    if (col._tech && (demKind === K_TURRET || demKind === K_WATCH || demKind === K_DECOY)) {
+      const ts = col._tech;
+      for (let ti = ts.turrets.length - 1; ti >= 0; ti--) if (ts.turrets[ti].idx === idx) ts.turrets.splice(ti, 1);
+      for (let ti = ts.watchtowers.length - 1; ti >= 0; ti--) if (ts.watchtowers[ti].idx === idx) ts.watchtowers.splice(ti, 1);
+      for (let ti = ts.decoys.length - 1; ti >= 0; ti--) if (ts.decoys[ti].idx === idx) ts.decoys.splice(ti, 1);
+    }
     S.world.blockGrid[idx] = 0;
     S.world.blockKind[idx] = 0;
     S.world.blockHp[idx] = 0;
@@ -1996,6 +2004,8 @@
       const ts = col._tech;
       ts.traps.length = 0; ts.turrets.length = 0; ts.watchtowers.length = 0;
       ts.oneways.length = 0; ts.decoys.length = 0; ts.labCells.length = 0;
+      if (ts.labs) ts.labs.length = 0;
+      if (col.tech) col.tech.labCell = null;
       // Field mortars owned by this colony decay with it.
       const fs = S.world.fieldStructs;
       for (let i = fs.length - 1; i >= 0; i--) {
@@ -2196,7 +2206,20 @@
     const [parentHue] = S.rgbToHsv(parentRgb[0], parentRgb[1], parentRgb[2]);
 
     for (const comp of detached) {
-      for (const idx of comp) col.blockCells.delete(idx);
+      for (const idx of comp) {
+        col.blockCells.delete(idx);
+        if (col.tech && col.tech.labCell === idx) col.tech.labCell = null;
+      }
+      if (col._tech) {
+        const pts = col._tech;
+        const compSet = new Set(comp);
+        for (let ti = pts.traps.length - 1; ti >= 0; ti--) if (compSet.has(pts.traps[ti].idx)) pts.traps.splice(ti, 1);
+        for (let ti = pts.turrets.length - 1; ti >= 0; ti--) if (compSet.has(pts.turrets[ti].idx)) pts.turrets.splice(ti, 1);
+        for (let ti = pts.watchtowers.length - 1; ti >= 0; ti--) if (compSet.has(pts.watchtowers[ti].idx)) pts.watchtowers.splice(ti, 1);
+        for (let ti = pts.oneways.length - 1; ti >= 0; ti--) if (compSet.has(pts.oneways[ti].idx)) pts.oneways.splice(ti, 1);
+        for (let ti = pts.decoys.length - 1; ti >= 0; ti--) if (compSet.has(pts.decoys[ti].idx)) pts.decoys.splice(ti, 1);
+        if (pts.labs) for (let ti = pts.labs.length - 1; ti >= 0; ti--) if (compSet.has(pts.labs[ti].idx)) pts.labs.splice(ti, 1);
+      }
 
       // Cap-aware split: fragments become new colonies only while the world is
       // below MAX_ACTIVE_COLONIES; tiny fragments (below splitMinFragmentCells)
@@ -2245,10 +2268,24 @@
         newCol.home.y = S.clampNum(by + 0.5, 1, Math.max(1, rows - 2));
         const newOwnerVal = newIdx + 1;
         let compHubCount = 0;
+        const nts = getTechState(newCol);
         for (const idx of comp) {
           S.world.blockGrid[idx] = newOwnerVal;
           newCol.blockCells.add(idx);
-          if (bk[idx] === 3) compHubCount++;
+          const ck = bk[idx];
+          if (ck === 3) compHubCount++;
+          else if (nts && (ck === K_TRAP || ck === K_TURRET || ck === K_WATCH || ck === K_ONEWAY || ck === K_DECOY)) {
+            const cx2 = (idx % cols) + 0.5, cy2 = ((idx / cols) | 0) + 0.5;
+            if (ck === K_TRAP) nts.traps.push({ idx, x: cx2, y: cy2, hp: S.world.blockHp[idx] || 25 });
+            else if (ck === K_TURRET) nts.turrets.push({ idx, x: cx2, y: cy2, cd: 0, scanT: Math.random() * 0.35, targetIdx: -1, aimAngle: Math.atan2(cy2 - newCol.home.y, cx2 - newCol.home.x) });
+            else if (ck === K_WATCH) nts.watchtowers.push({ idx, x: cx2, y: cy2, pulseT: 0, alertUntil: -1 });
+            else if (ck === K_DECOY) nts.decoys.push({ idx, x: cx2, y: cy2, pulseT: 0 });
+            else if (ck === K_ONEWAY) {
+              const ox = cx2 - newCol.home.x, oy = cy2 - newCol.home.y;
+              const od = Math.hypot(ox, oy) || 1;
+              nts.oneways.push({ idx, x: cx2, y: cy2, ux: ox / od, uy: oy / od });
+            }
+          }
         }
         // Teleport starter ants directly to the fragment's hub
         for (let ai = 0; ai < newCol.ants.length; ai++) {
@@ -3512,24 +3549,63 @@
   }
   S.stepTechStructures = stepTechStructures;
 
-  // HOOK workstream B: auto-populate ts.labCells when a colony holds the vault tech.
-  // The core engine owns col.tech; we only READ isTechUnlocked and register the colony's
-  // hub cells as "lab" cells for myco_vault / myco_traplab defenses. Cheap: only runs when
-  // the tech is unlocked and the block grid changed since the last scan.
+  // HOOK workstream B + Art Pass: sync per-colony research lab entities (ts.labs) for
+  // entity rendering (Task 3) AND ts.labCells for myco_vault / myco_overclock / myco_traplab defenses.
   function syncLabCells() {
-    const wantsLab = (col) =>
-      _techOn(col, 'myco_vault') || _techOn(col, 'myco_overclock') || _techOn(col, 'myco_traplab');
+    const cols = S.world.cols;
+    const bg = S.world.blockGrid, bk = S.world.blockKind;
+    if (!bg || !cols) return;
     for (const col of S.colonies) {
-      if (!wantsLab(col)) continue;
       const ts = getTechState(col);
       if (!ts) continue;
-      if (ts._labVer === S._blockGridVer) continue;
+      if (!ts.labs) ts.labs = [];
+      const vaulted = _techOn(col, 'myco_vault');
+      const overclocked = _techOn(col, 'myco_overclock');
+      const trapped = _techOn(col, 'myco_traplab');
+      const wantsVault = vaulted || overclocked || trapped;
+      const primaryIdx = (col.tech && col.tech.labCell !== null && col.tech.labCell !== undefined) ? col.tech.labCell : -1;
+      const flagKey = (vaulted ? 1 : 0) | (overclocked ? 2 : 0) | (trapped ? 4 : 0);
+      if (ts._labVer === S._blockGridVer && ts._labPrimary === primaryIdx && ts._labFlags === flagKey) continue;
       ts._labVer = S._blockGridVer;
-      ts.labCells.length = 0;
-      const bg = S.world.blockGrid, bk = S.world.blockKind;
-      if (!bg) continue;
-      for (const idx of col.blockCells) {
-        if (bk[idx] === K_HUB && bg[idx] === col.index + 1) ts.labCells.push(idx);
+      ts._labPrimary = primaryIdx;
+      ts._labFlags = flagKey;
+
+      const ownerVal = col.index + 1;
+      ts.labs.length = 0;
+      if (primaryIdx >= 0 && col.blockCells.has(primaryIdx) && bg[primaryIdx] === ownerVal) {
+        ts.labs.push({
+          idx: primaryIdx,
+          x: (primaryIdx % cols) + 0.5,
+          y: ((primaryIdx / cols) | 0) + 0.5,
+          vaulted,
+          overclocked,
+          trapped,
+          isVat: false
+        });
+      }
+
+      if (wantsVault) {
+        ts.labCells.length = 0;
+        if (primaryIdx >= 0 && col.blockCells.has(primaryIdx) && bg[primaryIdx] === ownerVal) {
+          ts.labCells.push(primaryIdx);
+        }
+        let vatAdded = false;
+        for (const idx of col.blockCells) {
+          if (bk[idx] === K_HUB && bg[idx] === ownerVal) {
+            if (idx !== primaryIdx) ts.labCells.push(idx);
+            // Myco Vat (myco_overclock): render a second distributed lab entity at a satellite hub
+            if (overclocked && !vatAdded && idx !== primaryIdx) {
+              const hx = (idx % cols) + 0.5, hy = ((idx / cols) | 0) + 0.5;
+              const dHome = Math.hypot(hx - col.home.x, hy - col.home.y);
+              if (dHome > 4.0) {
+                ts.labs.push({ idx, x: hx, y: hy, vaulted, overclocked, trapped, isVat: true });
+                vatAdded = true;
+              }
+            }
+          }
+        }
+      } else {
+        ts.labCells.length = 0;
       }
     }
   }
@@ -3600,6 +3676,7 @@
           if (enemiesNear) break;
         }
         if (enemiesNear) {
+          w.alertUntil = now + alarmInterval * 1.4;
           // Relay: deposit alarm at the tower so the colony's alarm field spreads outward.
           if (S.depositAlarmPulse) S.depositAlarmPulse(col, w.x | 0, w.y | 0, alarmDeposit);
         }
@@ -3692,6 +3769,7 @@
           }
         }
         if (!enemyFound) continue;
+        t.aimAngle = Math.atan2(enemyFound.y - t.y, enemyFound.x - t.x);
         if (t.cd > 0) continue;
         // LOS: cannot shoot through walls (user wallGrid OR ant walls) or spore clouds.
         if (turretLosBlocked(t.x, t.y, enemyFound.x, enemyFound.y, ownerVal)) continue;
@@ -4052,7 +4130,9 @@
               for (let ti = ts.watchtowers.length - 1; ti >= 0; ti--) if (ts.watchtowers[ti].idx === idx) ts.watchtowers.splice(ti, 1);
               for (let ti = ts.oneways.length - 1; ti >= 0; ti--) if (ts.oneways[ti].idx === idx) ts.oneways.splice(ti, 1);
               for (let ti = ts.decoys.length - 1; ti >= 0; ti--) if (ts.decoys[ti].idx === idx) ts.decoys.splice(ti, 1);
+              if (ts.labs) for (let ti = ts.labs.length - 1; ti >= 0; ti--) if (ts.labs[ti].idx === idx) ts.labs.splice(ti, 1);
             }
+            if (col.tech && col.tech.labCell === idx) col.tech.labCell = null;
             col.blockCells.delete(idx);
             S.world.blockGrid[idx] = 0;
             bk[idx] = 0;
