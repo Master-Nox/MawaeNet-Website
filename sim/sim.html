@@ -1027,7 +1027,7 @@
       bossSpawnWindow: 600.0,      // sim seconds (~10 min) between natural spawn rolls
       bossSpawnChance: 0.30,       // probability per spawn window
       bossCooldown: 900.0,         // sim seconds (~15 min) cooldown after boss death/despawn
-      bossHp: 1600,                // giant spider HP pool (mature colony defeats with 20-50% losses; immature loses)
+      bossHp: 1100,                // giant spider HP pool (~30% lower: mature colony wins more decisively, immature loses)
       bossSpeed: 5.0,              // sim cells/s movement speed
       bossStompRadius: 6.0,        // sim cells: leg stomp AoE radius
       bossStompDamage: 9.0,        // HP dealt to ants on leg stomp (wounds, rarely one-shots full-HP ants)
@@ -2294,7 +2294,10 @@
         // Stomp shockwave ring VFX
         if (uBossStomp.x > 0.01) {
           float sFrac = uBossStomp.x;
-          float ringR = uBossStomp.y * mix(0.25, 1.08, sFrac);
+          // Gameplay stomp radius (~6*8*s px) is now far smaller than the 5x body (~130*s px core),
+          // so the ring is tied to the body scale: starts at the carapace edge (150 local units)
+          // and expands to 300, past the leg reach (~291) — reads as a shockwave from the body.
+          float ringR = mix(150.0, 300.0, sFrac) * max(uBossScale, 0.001);
           float ringW = mix(7.0, 3.0, sFrac);
           float dRing = abs(distRaw - ringR);
           if (dRing < ringW) {
@@ -2307,12 +2310,15 @@
         }
 
         // Arcing bite telegraph (windup = 1) or strike flash (strike = 2)
-        if (uBossStomp.z > 0.5 && distRaw <= uBossBite.y && distRaw >= 10.0) {
+        // Visual radius floored at the enlarged body's mouth (head front ~107.5 local units * scale),
+        // else the arc is buried inside the 5x body.
+        float biteArcR = max(uBossBite.y, 120.0 * max(uBossScale, 0.001));
+        if (uBossStomp.z > 0.5 && distRaw <= biteArcR * 1.2 && distRaw >= 10.0) {
           float angP = atan(dpRaw.y, dpRaw.x);
           float dAng = abs(atan(sin(angP - uBossBite.x), cos(angP - uBossBite.x)));
           if (dAng <= 0.96) {
             float edge = 1.0 - dAng / 0.96;
-            float rEdge = 1.0 - abs(distRaw - uBossBite.y * 0.78) / (uBossBite.y * 0.35);
+            float rEdge = 1.0 - abs(distRaw - biteArcR * 0.85) / (biteArcR * 0.35);
             if (uBossStomp.z < 1.5) {
               // Wind-up telegraph: pulsing red/magenta dithered warning arc
               float pulse = 0.5 + 0.5 * sin(uTime * 18.0);
@@ -2371,9 +2377,9 @@
           }
         }
 
-        // Boss HP bar floating above carapace
-        float hpBarY = -36.0;
-        float hpHalfW = 24.0;
+        // Boss HP bar floating above carapace, scaled with the 5x body (abdomen top is -72.5 local units; -90 clears it)
+        float hpBarY = -90.0 * bodyScale;
+        float hpHalfW = 24.0 * bodyScale;
         float hpHalfH = max(2.4, uCellCss * 0.45);
         if (abs(dpRaw.x) <= hpHalfW && abs(dpRaw.y - hpBarY) <= hpHalfH) {
           float frac = (dpRaw.x + hpHalfW) / (2.0 * hpHalfW);
