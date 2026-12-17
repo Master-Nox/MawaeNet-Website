@@ -113,6 +113,13 @@
     b.expansionDriveMult = S.clampNum(0.55 + 1.00 * g[5], 0.55, 1.55);       // expansionDrive
     b.repairUrgencyMult = S.clampNum(0.50 + 1.10 * g[7], 0.50, 1.60);        // repairUrgency
     b.riskToleranceMult = S.clampNum(1.45 - 0.75 * g[8], 0.70, 1.45);        // riskTolerance (high = fight longer = lower retreat HP threshold)
+    // SMOKE slice 2: genetic smoke preference (proj_smokegenes). Rides the
+    // frozen 9-lever genome — no 10th lever. Derived from riskTolerance (g[8]:
+    // high = bold = smoke-tolerant) blended with aggression (g[0]): colonies
+    // that fight hard AND don't retreat live in smoke and want to. Cached
+    // 0..1; read by getWarriorShare (spawn bias) and stepColonyAnts
+    // (movement preference: extra nav relaxation + smoke-seeking drift).
+    b.smokeAffinity = S.clampNum(0.5 * (1 - g[8]) + 0.5 * g[0], 0, 1);
   }
   // Discrete outcome hooks (reward sources): add a pulse to the current window's ΔF.
   function recordColonyOutcomePulse(col, reward, reason) {
@@ -403,8 +410,20 @@
 
   function techPrereqsMet(col, node) {
     if (!node || !node.prereq) return true;
+    // Phase 1 (maze fix): fort_maze is the one tech whose prereq must NOT carry a
+    // physical-presence requirement. isTechUnlocked() gates on a LIVE watchtower
+    // instance, but watchtowers are placed by a rare ~14% build roll — so an
+    // already-researched fort_watchtower tech could still block fort_maze research
+    // whenever no watchtower happens to be standing. For fort_maze we check the
+    // RESEARCH unlock flag only; every other node keeps the full gate.
+    const mazeRelax = (node.id === 'fort_maze');
     for (let i = 0; i < node.prereq.length; i++) {
-      if (!isTechUnlocked(col, node.prereq[i])) return false;
+      const pid = node.prereq[i];
+      if (mazeRelax) {
+        if (!col.tech.unlocked.has(pid)) return false;
+      } else {
+        if (!isTechUnlocked(col, pid)) return false;
+      }
     }
     return true;
   }

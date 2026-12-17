@@ -548,6 +548,22 @@
       col._baffleTimer = (col._baffleTimer || 0) + dt;
       if (col._baffleTimer < interval) continue;
       col._baffleTimer = 0;
+      // Phase 1: liveness-correct cap. baffleMaxPerColony means MAX LIVE baffle
+      // cells per colony (config.js comment). col._baffleIdx tracks placed cell
+      // indices; swept against the block grid here (set size <= cap, so O(cap)
+      // per attempt — no unbounded growth). A colony that loses baffles
+      // (chewed/decayed/demolished) may rebuild up to the cap, but can never
+      // exceed baffleMaxPerColony LIVE cells, so gate relaxation cannot cause
+      // runaway wall spam. col._baffleBuilt stays as a monotonic diagnostic.
+      const baffleIdx = col._baffleIdx || (col._baffleIdx = new Set());
+      const ownerVal = col.index + 1;
+      let liveCells = 0;
+      for (const bidx of Array.from(baffleIdx)) {
+        if (S.world.blockGrid[bidx] === ownerVal && S.world.blockKind[bidx] === 1) liveCells++;
+        else baffleIdx.delete(bidx);
+      }
+      const room = maxCells - liveCells;
+      if (room <= 0) continue;
       const bi = hottestThreatBin(col);
       if (bi < 0) continue;
       const anchors = baffleAnchorCells(col);
@@ -574,7 +590,7 @@
       const offset = offMin + Math.floor(Math.random() * (offMax - offMin + 1));
       const wingLen = minLen + Math.floor(Math.random() * (maxLen - minLen + 1));
       let placed = 0;
-      for (let s = 0; s < wingLen && placed < maxCells; s++) {
+      for (let s = 0; s < wingLen && placed < room; s++) {
         const t = s - ((wingLen - 1) / 2); // centered wing
         const cx = Math.round(axc + fx * offset + px * t);
         const cy = Math.round(ayc + fy * offset + py * t);
@@ -582,6 +598,7 @@
         if (S.placeBlockCell(col, cx, cy, false, 1)) {
           placed++;
           col._baffleBuilt = (col._baffleBuilt || 0) + 1;
+          baffleIdx.add(cy * cols + cx);
         }
       }
     }
@@ -1134,6 +1151,11 @@
           for (let b = a + 1; b < _foodDistinctCols.length; b++) {
             triggerAggro(_foodDistinctCols[a], _foodDistinctCols[b]);
             triggerAggro(_foodDistinctCols[b], _foodDistinctCols[a]);
+            // Phase 1: border-skirmish / food-contention contact populates the
+            // defender threat bearings too, so quiet colonies (never full-raided)
+            // still accumulate a hottest bearing for baffle placement.
+            threatBinUpdate(_foodDistinctCols[a], fd.x, fd.y);
+            threatBinUpdate(_foodDistinctCols[b], fd.x, fd.y);
           }
         }
         for (let a = 0; a < _foodDistinctCols.length; a++) {
@@ -1234,6 +1256,59 @@
     S._perf.warIntrusionMs += performance.now() - _tWi0;
   }
   S.stepWarIntrusionAndContention = stepWarIntrusionAndContention;
+
+  // --- SMOKE slice 2: Smoke Blight (proj_smokeblight) ---
+  // Enemy ants standing in dense smoke take damage over time. Colony-symmetric
+  // and cadenced: for every colony that researched the node, every non-allied
+  // enemy ant gets ONE smokeAt check per cadence window. Density scales the
+  // DPS; a pulse timestamp (_smokeBlightT) drives the mandatory visual.
+  // The ownerVal hook is NOT the nullification mechanism for raw smoke (the
+  // field has no owner — owner ruling #2), so blight applies to ANY ant in
+  // dense smoke, including the researcher's own ants. The mandatory visual
+  // (pulsing tint) makes the exposure legible.
+  S._smokeBlightT = 0;
+  function stepSmokeBlight(dt) {
+    const st = S.CFG.sim;
+    const cad = Math.max(0.1, st.smokeBlightCadence || 0.5);
+    S._smokeBlightT = (S._smokeBlightT || 0) + dt;
+    if (S._smokeBlightT < cad) return;
+    S._smokeBlightT = 0;
+    const tickDt = cad;
+    const dps = Math.max(0, st.smokeBlightDps || 0);
+    if (dps <= 0) return;
+    const thresh = st.obstacleThreshold;
+    const densGain = Math.max(0, st.smokeBlightDensityGain !== undefined ? st.smokeBlightDensityGain : 2.2);
+    const nCol = S.colonies.length;
+    if (nCol < 2) return;
+    for (let ci = 0; ci < nCol; ci++) {
+      const col = S.colonies[ci];
+      if (typeof S.isTechUnlocked !== 'function' || !S.isTechUnlocked(col, 'proj_smokeblight')) continue;
+      for (let cj = 0; cj < nCol; cj++) {
+        if (cj === ci) continue;
+        const ecol = S.colonies[cj];
+        if (S.areColoniesAllied(col, ecol)) continue;
+        const eAnts = ecol.ants;
+        for (let ai = 0; ai < eAnts.length; ai++) {
+          const a = eAnts[ai];
+          if (a._dead || a.hp <= 0) continue;
+          const dens = S.smokeAt(a.x, a.y);
+          if (dens <= thresh) continue;
+          const scale = 1 + densGain * Math.min(2.0, dens - thresh);
+          const dmg = dps * scale * tickDt;
+          a.hp -= dmg;
+          a.damageTaken = (a.damageTaken || 0) + dmg;
+          a._smokeBlightT = S.worldSimTime || 0;
+          if (a.hp <= 0) {
+            a.hp = 0;
+            a._dead = true;
+            // Dead-ant cleanup (sweep) attributes the kill and increments
+            // combatDeaths — do not double-count here.
+          }
+        }
+      }
+    }
+  }
+  S.stepSmokeBlight = stepSmokeBlight;
 
   function stepWarClusterAndCombat(dt, cols, rows, wi, maxAntHp, hpRegen, engR, engR2) {
     const _tWc0 = performance.now();
@@ -1534,6 +1609,9 @@
             if (targetCol) {
               triggerAggro(targetCol, col);
               targetCol.lastThreatAngle = Math.atan2(ay - targetCol.home.y, ax - targetCol.home.x);
+              // Phase 1: enemy chewing our structures is a threat contact even
+              // when it never escalates into a full raid.
+              threatBinUpdate(targetCol, ax, ay);
             }
           }
         }
@@ -1553,6 +1631,7 @@
               S.warAntRef[i].damageDealt = (S.warAntRef[i].damageDealt || 0) + structDmg;
               triggerAggro(ec, col);
               ec.lastThreatAngle = Math.atan2(ay - ec.home.y, ax - ec.home.x);
+              threatBinUpdate(ec, ax, ay); // Phase 1: nest-side contact = threat bearing
               hitNest = true;
             }
           }
@@ -1764,6 +1843,8 @@
               if (!col._defendEnemyStructs) col._defendEnemyStructs = [];
               col._defendEnemyStructs.push({ x: sx, y: sy, isGate: bk[idx] === 2 });
               col.lastThreatAngle = Math.atan2(dy, dx);
+              // Phase 1: enemy structures inside our defend zone = border contact.
+              threatBinUpdate(col, sx, sy);
             }
           }
         }
@@ -2181,6 +2262,10 @@
               let antNearOwnStruct = -1;
               let bestT = null, bestTCol = null, bestD2 = pStructLeashR2 + 1e-6;
               const retreating = ant.leashRetreatTimer > 0;
+              // SMOKE slice 2: Smoke-Search (proj_smokesearch) — soldiers of a
+              // colony with this node ignore smoke occlusion when acquiring
+              // targets: enemies inside dense smoke are detected as normal.
+              const smokeSearch = !!col._smokeSearchActive;
               for (let by = sy0; by <= sy1; by++) {
                 const rOff = by * gw;
                 for (let bx = sx0; bx <= sx1; bx++) {
@@ -2193,6 +2278,7 @@
                     if (d2 >= bestD2) continue;
                     const e = S.warAntRef[j];
                     if (e._dead || e.hp <= 0) continue;
+                    if (!smokeSearch && S.smokeAt(S.warX[j], S.warY[j]) > S.CFG.sim.obstacleThreshold) continue;
                     if (d2 > pAggroR2) {
                       if (antNearOwnStruct === -1) {
                         antNearOwnStruct = S.hasOwnStructureWithin(col, ant.x, ant.y, pAggroR) ? 1 : 0;

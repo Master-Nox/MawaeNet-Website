@@ -622,6 +622,8 @@
     // Workstream C tech-unit flags (>=512). Legacy layout tops out at 256
     // (carryBlackSeed), so these never collide. Extract + strip, leaving the
     // legacy low bits for the existing role cascade.
+    // SMOKE slice 2: smoke-blight flag (65536) sits above UF_IS_TECH; strip first.
+    float smokeBlight = step(65535.5, wInt); wInt -= smokeBlight * 65536.0;
     float isTechUnit = step(32767.5, wInt); wInt -= isTechUnit * 32768.0;
     float isSaboteur = step(16383.5, wInt); wInt -= isSaboteur * 16384.0;
     float isHatchery = step(8191.5, wInt);  wInt -= isHatchery * 8192.0;
@@ -704,6 +706,8 @@
     float dmg = clamp(vAnt.w - wInt, 0.0, 1.0);
     // Workstream C tech-unit flags (>=512). Legacy layout tops out at 256
     // (carryBlackSeed), so these never collide.
+    // SMOKE slice 2: smoke-blight flag (65536) sits above UF_IS_TECH; strip first.
+    float smokeBlight = step(65535.5, wInt); wInt -= smokeBlight * 65536.0;
     float isTechUnit = step(32767.5, wInt); wInt -= isTechUnit * 32768.0;
     float isSaboteur = step(16383.5, wInt); wInt -= isSaboteur * 16384.0;
     float isHatchery = step(8191.5, wInt);  wInt -= isHatchery * 8192.0;
@@ -728,6 +732,12 @@
     vec2 dp = cellPos - vAnt.xy;
     float t = threshold(cell);
     vec3 col = mix(uAntColors[colIdx], vec3(0.95, 0.08, 0.05), dmg * 0.85);
+    // SMOKE slice 2: smoke-blight pulse — gray tint pulsing while the ant is
+    // taking smoke damage (UF_SMOKE_BLIGHT bit packed by packAntW).
+    if (smokeBlight > 0.5) {
+      float bPulse = 0.55 + 0.45 * sin(uTime * 7.0 + ang * 2.0);
+      col = mix(col, vec3(0.52, 0.55, 0.62), bPulse * 0.75);
+    }
     vec2 fwd = vec2(cos(ang), sin(ang));
     vec2 rgt = vec2(-fwd.y, fwd.x);
     vec2 lp = vec2(dot(dp, fwd), dot(dp, rgt));

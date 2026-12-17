@@ -120,6 +120,7 @@
       const wi = S.stepWarHashAndMasks(cols, rows);
       S.stepWarIntrusionAndContention(dt, cols, rows, wi);
       structDmgMap = S.stepWarClusterAndCombat(dt, cols, rows, wi, maxAntHp, hpRegen, engR, engR2);
+      if (typeof S.stepSmokeBlight === 'function') S.stepSmokeBlight(dt);
     } else {
       S.stepWarSingleColonyRegen(dt, maxAntHp, hpRegen);
     }

@@ -54,6 +54,23 @@
       // stepColonyAnts — higher threshold + weaker repulsion = navigate smoke easier
       smokeNavThresholdMult: 1.5,
       smokeNavStrengthMult: 0.55,
+      // --- SMOKE slice 2 (read from CFG.sim.*) ---
+      // Smoke Blight (proj_smokeblight): enemy ants inside dense smoke lose HP.
+      // Colony-symmetric: only enemies of colonies that researched the node are
+      // checked (raw smoke density via smokeAt, no ownerVal wall exemption —
+      // blight applies to any ant in dense foreign smoke, visible via pulse).
+      smokeBlightDps: 3.0,         // HP/sec lost by blighted ants (scaled by density over threshold)
+      smokeBlightDensityGain: 2.2, // multiplier on (density - threshold) for damage scaling
+      smokeBlightCadence: 0.5,     // sim seconds between blight ticks (coarse cadence)
+      smokeBlightPulseHold: 0.9,   // seconds a blighted ant keeps its visual pulse after last tick
+      // Smoke Genes (proj_smokegenes): genetic smoke preference. Rides the frozen
+      // 9-lever genome via col.tactics.biases.smokeAffinity (derived in genome.js
+      // from the riskTolerance + aggression levers, no 10th lever). Spawn bias:
+      // colonies with affinity > 0 spawn extra smoke-tolerant warriors; movement:
+      // ants of such colonies turn toward denser smoke (repulsion flipped) and
+      // treat smoke as far more passable terrain.
+      smokeGeneAffinitySpawnBonus: 0.35, // max warrior-share boost at affinity 1
+      smokeGeneNavMult: 0.75,     // extra nav-threshold relaxation multiplier at affinity 1
       brushRadiusCells: 3,     // compact brush radius (~5 ants across)
       inkAdvection: 6,         // how strongly the flow field drags drawn smoke
       foodPerAnt: 10,          // food units a delivery must cover to spawn one ant
@@ -144,7 +161,7 @@
       wallDemolishChance: 0.75,    // probability to demolish own wall blocking a needed gate slot
       demolishTime: 2.0,           // sim seconds of builder work to demolish an own wall cell (no food cost)
       // --- Branch & hub fortifications (ample-food defense) ---
-      ampleFoodThreshold: 40,      // min foodBank to build satellite hub rings & branch walls
+      ampleFoodThreshold: 20,      // min foodBank to build satellite hub rings & branch walls (Phase 1: was 40, above the ~18 foodBank colonies actually reach — outer fortification never unlocked)
       hubWallRadius: 4,            // radius in sim cells of satellite hub wall circles (3-4)
       branchWallSpacing: 5,        // min spacing in sim cells between branch wall shelters along tendrils
       maxBranchWalls: 18,          // max branch-wall cells per colony
@@ -306,6 +323,8 @@
         proj_pillage: 14, proj_smoke: 18,
         // SMOKE feature-set slice 1 (proj branch)
         proj_smokestack: 20, proj_smoketrails: 16, proj_smokesight: 18,
+        // SMOKE feature-set slice 2 (proj branch)
+        proj_smokeblight: 18, proj_smokegenes: 14, proj_smokeover: 16, proj_smokesearch: 20,
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
@@ -414,6 +433,10 @@
         smokestackEmitGain: 0.35,      // ink density added per dab (scaled by CFG.drawSmokeGain)
         smokestackEmitRadiusCells: 2.5, // emission dab radius in sim cells
         maxSmokestacksPerColony: 3,
+        // --- SMOKE slice 2 (Chimney Overdrive multipliers; read from structs) ---
+        smokestackOverRateMult: 2.0,
+        smokestackOverGainMult: 1.6,
+        smokestackOverRadiusMult: 1.4,
         // Farm network (myco_farmnet): connected farms share storage & route food
         farmnetBalanceRate: 0.35,  // fraction of surplus pool moved per second between connected farms
         farmnetLinkRadius: 26.0,   // sim cells: farms within this distance of a colony hub are "connected"
@@ -559,6 +582,11 @@
     { id: 'proj_smokestack', name: 'Smokestack',        branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
     { id: 'proj_smoketrails', name: 'Smoke-Trail Adaptation', branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
     { id: 'proj_smokesight', name: 'Smoke-Sight',       branch: 'proj', depth: 5, prereq: ['proj_smoketrails'] },
+    // SMOKE feature-set slice 2 (proj branch)
+    { id: 'proj_smokeblight', name: 'Smoke Blight',      branch: 'proj', depth: 5, prereq: ['proj_smokestack'] },
+    { id: 'proj_smokegenes',  name: 'Smoke Genes',       branch: 'proj', depth: 5, prereq: ['proj_smoketrails'] },
+    { id: 'proj_smokeover',   name: 'Chimney Overdrive', branch: 'proj', depth: 5, prereq: ['proj_smokestack'] },
+    { id: 'proj_smokesearch', name: 'Smoke-Search',      branch: 'proj', depth: 6, prereq: ['proj_smokesight'] },
     // BROOD
     { id: 'brood_scout',     name: 'Scout',             branch: 'brood', depth: 1, prereq: [] },
     { id: 'brood_leader',    name: 'Leader',            branch: 'brood', depth: 2, prereq: ['brood_scout'] },

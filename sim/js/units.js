@@ -31,7 +31,15 @@
   function getWarriorShare(col) {
     const base = S.clampNum(S.CFG.sim.warriorShare, 0, 1);
     if (col && S.CFG.sim.tacticsEnabled && col.tactics) {
-      return S.clampNum(base * col.tactics.biases.warriorShareMult, 0, 0.75);
+      // SMOKE slice 2: Smoke Genes spawn bias (proj_smokegenes) — colonies with
+      // a genetic smoke preference (b.smokeAffinity, derived from the frozen
+      // riskTolerance+aggression levers) spawn more smoke-tolerant warriors.
+      let mult = col.tactics.biases.warriorShareMult;
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokegenes')) {
+        const aff = col.tactics.biases.smokeAffinity || 0;
+        mult *= 1 + (S.CFG.sim.smokeGeneAffinitySpawnBonus || 0.35) * aff;
+      }
+      return S.clampNum(base * mult, 0, 0.75);
     }
     return base;
   }
@@ -73,6 +81,9 @@
   // Each new role carries its own flag AND the shared UF_IS_TECH marker.
   const UF_SCOUT = 512, UF_LEADER = 1024, UF_GUARD = 2048, UF_BROOD = 4096, UF_HATCHERY = 8192, UF_SABOTEUR = 16384;
   const UF_IS_TECH = 32768;
+  // SMOKE slice 2: smoke-blight visual flag. Set while the ant is taking smoke
+  // damage (recent _smokeBlightT); decoded in ANT_VS/ANT_FS for the pulsing tint.
+  const UF_SMOKE_BLIGHT = 65536;
 
   function unitCfg() {
     const c = S.CFG.sim.units || {};
@@ -129,6 +140,12 @@
       if (isHealer) w += 4.0;
     }
     if (a.carrying) w += 2.0;
+    // SMOKE slice 2: smoke-blight pulse flag — ants recently damaged by enemy
+    // smoke get a visible tint (decoded in ANT_VS/ANT_FS as a pulsing gray ring).
+    const blT = a._smokeBlightT;
+    if (blT !== undefined && (S.worldSimTime - blT) < (S.CFG.sim.smokeBlightPulseHold || 0.9)) {
+      w += UF_SMOKE_BLIGHT;
+    }
     w += dmgFrac * 0.99;
     return w;
   }
@@ -1749,6 +1766,11 @@
                   const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
                   const d2 = dx * dx + dy * dy;
                   if (d2 <= aRange2 && d2 < bestD2) {
+                    // SMOKE slice 2: Smoke-Search (proj_smokesearch) — archers of a
+                    // colony with this node shoot enemies inside dense smoke;
+                    // without it, smoke-occluded targets are skipped.
+                    if (!col._smokeSearchActive &&
+                        S.smokeAt(S.warX[j], S.warY[j]) > S.CFG.sim.obstacleThreshold) continue;
                     bestD2 = d2;
                     tgtType = 'ant';
                     tgtRef = eAnt;
@@ -2548,7 +2570,16 @@
           if (exL > excess) excess = exL;
           if (exR > excess) excess = exR;
           if (excess > 3.0) excess = 3.0;
-          ant.a += turnDir * excess * obsStrength * subDt * 2.2;
+          // SMOKE slice 2: Smoke Genes movement preference — when the colony has
+          // a genetic smoke affinity, ants turn TOWARD the denser side instead of
+          // away (repulsion flipped), so they move/fight inside smoke. Zero extra
+          // smokeAt cost: reuses the already-computed L/R probes.
+          if (col && col._smokeGeneActive && Math.abs(diffLR) > 0.015) {
+            const aff = (col.tactics && col.tactics.biases.smokeAffinity) || 0;
+            ant.a -= turnDir * excess * obsStrength * subDt * 2.2 * aff;
+          } else {
+            ant.a += turnDir * excess * obsStrength * subDt * 2.2;
+          }
         }
       }
     }
@@ -2643,6 +2674,26 @@
       thresh = thresh * (S.CFG.sim.smokeNavThresholdMult || 1.5);
       obsStrength = obsStrength * (S.CFG.sim.smokeNavStrengthMult || 0.55);
     }
+    // SMOKE slice 2: Smoke Genes movement preference (proj_smokegenes) — the
+    // colony's genetic smoke affinity (b.smokeAffinity from the frozen levers)
+    // further relaxes the nav threshold and weakens repulsion, so smoke-preferring
+    // colonies move/fight INSIDE smoke instead of around it.
+    let smokeGeneActive = false;
+    if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokegenes')
+        && col.tactics && col.tactics.biases) {
+      const aff = col.tactics.biases.smokeAffinity || 0;
+      if (aff > 0) {
+        smokeGeneActive = true;
+        col._smokeGeneActive = true;
+        thresh *= 1 + (S.CFG.sim.smokeGeneNavMult || 0.75) * aff;
+        obsStrength *= 1 - 0.6 * aff;
+      } else {
+        col._smokeGeneActive = false;
+      }
+    } else {
+      col._smokeGeneActive = false;
+    }
+    col._smokeSearchActive = !!(typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokesearch'));
     const foods = S.world.foods;
     const pherCur = col.pher;
     const pherExitCur = col.pherExit;
