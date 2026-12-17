@@ -302,6 +302,48 @@
         // MYCO
         myco_lab: 0, myco_spores: 12, myco_farmnet: 16, myco_overclock: 24,
         myco_vault: 14, myco_traplab: 20
+      },
+      // --- Raid intelligence (workstream D): two-stage targeting, defense reward, baffle mazes ---
+      raidIntel: {
+        enabled: true,             // master switch for the raid-intel layer
+        // --- Stage 2 objective scoring (spec §6) ---
+        objValueFarm: 1.0,         // base value: outer_farm objective
+        objValueLab: 1.5,          // base value: research_lab objective
+        objValueCore: 2.2,         // base value: core_nest objective (deepest = most valuable)
+        objDepthBonusCore: 0.5,    // extra bonus applied scaled by confidence to deep objectives
+        objDepthBonusLab: 0.25,
+        objDepthBonusFarm: 0.0,
+        objExposurePerCell: 0.02,  // wall-and-turret exposure penalty per distance unit (cell->home)
+        objExposureMax: 1.2,       // clamp on total exposure penalty
+        objTurretExposure: 0.5,    // penalty when enemy turrets (future fort_turret cells) are near the objective
+        aggressionLeverMin: 0.6,   // clamp on col.tactics.biases.raidAggrMult
+        aggressionLeverMax: 1.5,
+        strengthMinRatio: 0.0,     // no-op guard: attacker strength floor for the log2 ratio
+        // --- Defense reward fix + scaling (spec §6) ---
+        pulseAttackSuccess: 0.55,  // single attacker success pulse (was double-pulsed 0.55+0.30)
+        pulseAttackFail: 0.40,     // single attacker failure pulse (NEGATIVE; was -0.40 + +0.25 double)
+        pulseSurviveBase: 0.20,    // survived_raid floor regardless of mobilized strength
+        pulseSurviveScale: 0.80,   // scaled by clamp(mobilizedHp/defenderStrengthAtStart, 0, 1.5)
+        pulseNestLoss: 0.55,       // NEGATIVE pulse when a raid costs the defender >15% nest HP (was +0.45/+0.35)
+        pulseNestHpFrac: 0.85,     // survived when nestHp >= maxNestHp * this (else nest-loss pulse)
+        pulseCap: 1.5,             // hard clamp inside recordColonyOutcomePulse too
+        // --- Proactive peacetime baffle mazes (spec §5) ---
+        baffleEnabled: true,
+        baffleMinLen: 3,           // shortest baffle wing length (cells)
+        baffleMaxLen: 5,           // longest baffle wing length (cells)
+        baffleOffsetMin: 2,        // cells in front of the anchor (turret/gate) where the wing starts
+        baffleOffsetMax: 4,
+        baffleBuildInterval: 20.0, // sim seconds between baffle placement attempts per colony
+        baffleMaxPerColony: 6,     // max live baffle cells placed per colony (O(1) tracked on col)
+        baffleTurretMuzzleR: 2.0,  // cells: wing cells must stay >= this from every own turret/gate anchor
+        baffleCorridorKeep: 2.0,   // cells: corridor in front of an anchor LOS cone kept clear of wings
+        // --- Wall-hugging raid steering (spec §5) ---
+        wallHugEnabled: true,
+        wallHugMaxTime: 3.5,       // sim seconds of tangent slide before a raider gives up and chews
+        wallHugProbeDist: 2.5,     // cells ahead per tangent probe
+        wallHugChewFrac: 0.85,     // high-HP wall threshold: fort_reinforced (kind 4/5) or block HP >= this * blockHp
+        // --- Own-wall tunnel ban (spec §5) ---
+        ownWallTunnelBan: true     // workers never tunnel their own colony's maze/reinforced walls
       }
     },
 
