@@ -776,7 +776,7 @@
   uniform int   uHubCount;
   uniform vec4  uHubs[${S.MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
   uniform vec3  uAntColors[${S.MAX_COLONIES}];
-  uniform sampler2D uBlockTex;         // RG8 sim-grid: R = owner+1 (0 = empty), G = kind (0=tendril, 1=wall, 2=gate, 3=hub)
+  uniform sampler2D uBlockTex;         // RG8 sim-grid: R = owner+1 (0 = empty), G = kind (0=tendril, 1=wall, 2=gate, 3=hub, 4=reinf_wall, 5=trap, 6=turret, 7=watchtower, 8=oneway_gate, 9=decoy)
   uniform sampler2D uPherVis;          // RGBA8 sim-grid: RGB = colony-tinted exit/return trail, A = alarm intensity
   uniform vec2  uWorldSpan;            // (world.cols * cellSize, world.rows * cellSize) in CSS px
   uniform float uTime;                 // animation time for subtle alarm pulse
@@ -843,8 +843,9 @@
         int colIdx = clamp(owner - 1, 0, ${S.MAX_COLONIES - 1});
         vec3 col = uAntColors[colIdx];
         vec2 localUv = fract(simPos);
-        if (kind == 1) {
-          // Ant-built wall: dark fortified ridge tinted ~38% toward owning colony color (still darker than blocks)
+        if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 9) {
+          // Ant-built wall (and wall-like tech: reinforced/turret/watchtower/decoy): dark
+          // fortified ridge tinted ~38% toward owning colony color (still darker than blocks).
           float edge = min(min(localUv.x, 1.0 - localUv.x), min(localUv.y, 1.0 - localUv.y));
           vec3 baseWall = mix(vec3(0.10, 0.105, 0.115), vec3(0.19, 0.20, 0.22), step(0.5, t));
           if (edge < 0.22) baseWall = vec3(0.26, 0.275, 0.295);
@@ -852,7 +853,7 @@
           vec3 wTint = mix(vec3(wlum), col, 0.80) * 0.48;
           outLinear = mix(baseWall, wTint, 0.38);
           alpha = 1.0;
-        } else if (kind == 2) {
+        } else if (kind == 2 || kind == 8) {
           // Colony-exclusive gate: bright colony-colored ring/arch glyph (readable at pixelSize 6)
           float r = length(localUv - 0.5);
           if (r >= 0.21) {
@@ -868,6 +869,13 @@
           float r = length(localUv - 0.5);
           outLinear = (r < 0.28) ? (col * 1.25 + vec3(0.08)) : (col * ((t < 0.65) ? 1.05 : 0.85));
           alpha = 1.0;
+        } else if (kind == 5) {
+          // Trap tile (fort_traps): floor overlay — faint acid-green cross glyph over the tendril
+          float r = length(localUv - 0.5);
+          vec3 trapBase = mix(vec3(0.10, 0.16, 0.09), vec3(0.16, 0.24, 0.13), step(0.5, t));
+          if (r < 0.30) trapBase = vec3(0.30, 0.52, 0.22);
+          outLinear = trapBase;
+          alpha = 1.0;
         } else {
           // Normal colony tendril/block: slight desaturation & darkening so bright ants and hubs read clearly
           float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -876,10 +884,10 @@
           outLinear = dull * shade;
           alpha = 1.0;
         }
-      } else if (kind == 1 || kind == 2) {
+      } else if (kind == 1 || kind == 2 || kind == 4 || kind == 6 || kind == 7 || kind == 8 || kind == 9) {
         // Neutral/abandoned wall or gate (owner 0): weathered desaturated gray-brown, distinct from colony & user walls
         vec2 localUv = fract(simPos);
-        if (kind == 1) {
+        if (kind == 1 || kind == 4 || kind == 6 || kind == 7 || kind == 9) {
           float edge = min(min(localUv.x, 1.0 - localUv.x), min(localUv.y, 1.0 - localUv.y));
           vec3 baseN = mix(vec3(0.18, 0.16, 0.135), vec3(0.28, 0.25, 0.21), step(0.5, t));
           if (edge < 0.22) baseN = vec3(0.35, 0.31, 0.26);

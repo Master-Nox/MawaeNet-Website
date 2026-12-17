@@ -8,12 +8,179 @@
   if (!S || !S.glOk) return;
   let _unclaimedWallTotal = 0;
 
+  // === HOOK: WORKSTREAM B — TECH STRUCTURES (structures workstream) ===
+  // New block kinds (blockKind table; existing kinds 0-3 unchanged):
+  //   4 = reinforced wall (fort_reinforced): kind 1 + 3x HP + anti-tunnel cost
+  //   5 = trap tile (fort_traps): floor tile; damage+slow enemy ants crossing; chewable
+  //   6 = turret cell (fort_turret): LOS-gated auto-attack (own-colony solid like a wall)
+  //   7 = watchtower cell (fort_watchtower): own-colony solid + wide alarm relay
+  //   8 = one-way gate (fort_oneway): like a gate but foreign ants pass OUTWARD only
+  //   9 = decoy beacon cell (fort_decoy): own-colony solid + pheromone lure
+  const K_WALL = 1, K_GATE = 2, K_HUB = 3;
+  const K_REINF_WALL = 4, K_TRAP = 5, K_TURRET = 6, K_WATCH = 7, K_ONEWAY = 8, K_DECOY = 9;
+  const _techOn = (col, node) => !!(col && S.isTechUnlocked && S.isTechUnlocked(col, node));
+  function isWallKind(k) { return k === K_WALL || k === K_REINF_WALL || k === K_TURRET || k === K_WATCH || k === K_DECOY; }
+  function isGateKind(k) { return k === K_GATE || k === K_ONEWAY; }
+  function isSolidStructKind(k) { return isWallKind(k) || isGateKind(k); }
+  S.isWallKind = isWallKind;
+  S.isGateKind = isGateKind;
+  S.isSolidStructKind = isSolidStructKind;
+  S.BLOCK_KINDS = { WALL: K_WALL, GATE: K_GATE, HUB: K_HUB, REINF_WALL: K_REINF_WALL, TRAP: K_TRAP, TURRET: K_TURRET, WATCHTOWER: K_WATCH, ONEWAY: K_ONEWAY, DECOY: K_DECOY };
+
+  // Structure placement costs by block kind (tech kinds gated by their node IDs).
   function structureCost(kind) {
-    if (kind === 1) return S.CFG.sim.wallCostFood;
-    if (kind === 2) return S.CFG.sim.gateCostFood;
+    const st = S.CFG.sim.structs;
+    if (kind === K_WALL) return S.CFG.sim.wallCostFood;
+    if (kind === K_GATE) return S.CFG.sim.gateCostFood;
+    if (kind === K_REINF_WALL) return S.CFG.sim.wallCostFood;
+    if (kind === K_TRAP) return Math.max(4, Math.round((S.CFG.sim.blockCostFood || 8) * 0.75));
+    if (kind === K_TURRET) return st.turretCostFood;
+    if (kind === K_WATCH) return st.watchtowerCostFood;
+    if (kind === K_ONEWAY) return st.onewayCostFood;
+    if (kind === K_DECOY) return st.decoyCostFood;
     return S.CFG.sim.blockCostFood;
   }
   S.structureCost = structureCost;
+
+  function structureHpForKind(kind) {
+    const st = S.CFG.sim.structs;
+    if (kind === K_REINF_WALL) return Math.max(1, Math.round((S.CFG.sim.blockHp || 40) * st.reinforcedHpMult));
+    if (kind === K_TRAP) return Math.max(1, st.trapHp);
+    if (kind === K_TURRET) return Math.max(1, st.turretHp);
+    if (kind === K_WATCH) return Math.max(1, st.watchtowerHp);
+    if (kind === K_ONEWAY) return Math.max(1, st.onewayHp);
+    if (kind === K_DECOY) return Math.max(1, st.decoyHp);
+    return -1; // fall through to existing per-kind HP logic
+  }
+
+  // Per-colony tech structure registry (field structures, clouds, counters). Lazily created.
+  function getTechState(col) {
+    if (!col) return null;
+    if (!col._tech) {
+      col._tech = {
+        turrets: [],        // {idx,x,y,cd,scanT,targetIdx}
+        watchtowers: [],    // {idx,x,y,pulseT}
+        decoys: [],         // {idx,x,y,pulseT}
+        oneways: [],        // {idx,x,y,ux,uy} (ux,uy = outward unit vector)
+        traps: [],          // {idx,x,y,hp}
+        mortars: [],        // field mortars owned by this colony
+        clouds: [],         // spore clouds (owner = this colony)
+        labCells: [],       // vaulted-lab cell indices (myco_vault)
+        raidEndedAt: -1,    // sim time when this colony's raid ended (mortar decay anchor)
+        counters: { reinf: 0, trap: 0, turret: 0, watch: 0, oneway: 0, decoy: 0 }
+      };
+    }
+    return col._tech;
+  }
+  S.getTechState = getTechState;
+
+  // Field structures (acid mortars): NOT block-grid cells. world.fieldStructs[] is the source of truth.
+  if (!S.world.fieldStructs) S.world.fieldStructs = [];
+  S.fieldStructs = S.world.fieldStructs;
+  // Spore clouds: lightweight per-cloud circle records (NOT user ink).
+  if (!S.world.sporeClouds) S.world.sporeClouds = [];
+  S.sporeClouds = S.world.sporeClouds;
+
+  let _globalMortarCount = 0;
+  function recountFieldStructs() {
+    _globalMortarCount = 0;
+    const fs = S.world.fieldStructs;
+    for (let i = 0; i < fs.length; i++) if (fs[i].kind === 'mortar') _globalMortarCount++;
+    return _globalMortarCount;
+  }
+  S.recountFieldStructs = recountFieldStructs;
+
+  // Count own tech structures of a given kind within a colony (cheap scan; capped lists).
+  function countTechKind(col, kind) {
+    const ts = getTechState(col);
+    if (!ts || !S.world.blockKind) return 0;
+    const bk = S.world.blockKind;
+    let n = 0;
+    for (const idx of col.blockCells) if (bk[idx] === kind) n++;
+    return n;
+  }
+  S.countTechKind = countTechKind;
+
+  function techCapForKind(col, kind) {
+    const st = S.CFG.sim.structs;
+    if (kind === K_REINF_WALL) return 999; // wall tier upgrade: no separate cap
+    if (kind === K_TRAP) return st.maxTrapsPerColony;
+    if (kind === K_TURRET) return st.maxTurretsPerColony;
+    if (kind === K_WATCH) return st.maxWatchtowersPerColony;
+    if (kind === K_ONEWAY) return st.maxOnewaysPerColony;
+    if (kind === K_DECOY) return st.maxDecoysPerColony;
+    return 0;
+  }
+
+  // True if the given colony may build this tech kind right now (node unlocked + cap not reached).
+  function canBuildTechKind(col, kind) {
+    if (!col) return false;
+    if (kind === K_REINF_WALL && !_techOn(col, 'fort_reinforced')) return false;
+    if (kind === K_TRAP && !_techOn(col, 'fort_traps')) return false;
+    if (kind === K_TURRET && !_techOn(col, 'fort_turret')) return false;
+    if (kind === K_WATCH && !_techOn(col, 'fort_watchtower')) return false;
+    if (kind === K_ONEWAY && !_techOn(col, 'fort_oneway')) return false;
+    if (kind === K_DECOY && !_techOn(col, 'fort_decoy')) return false;
+    const cap = techCapForKind(col, kind);
+    if (cap <= 0) return false;
+    return countTechKind(col, kind) < cap;
+  }
+  S.canBuildTechKind = canBuildTechKind;
+
+  // Traps only seed on colony FLOOR cells (owned tendril/hub cells), never on walls/gates.
+  function isFloorCellForTrap(col, idx) {
+    const bk = S.world.blockKind;
+    const k = bk[idx];
+    return k === 0 || k === K_HUB;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Spore clouds (proj_smoke): temporary LOCAL circles breaking turret LOS for cloudLifeSec.
+  // NOT user ink — ink is the persistent GPU fluid canvas. Lightweight per-cloud circle array.
+  // ---------------------------------------------------------------------------
+  function spawnSporeCloud(col, x, y, radiusOverride) {
+    if (!col || !S.CFG.sim.structs) return null;
+    const st = S.CFG.sim.structs;
+    let mine = 0;
+    for (let i = 0; i < S.world.sporeClouds.length; i++) {
+      const c = S.world.sporeClouds[i];
+      if (c.ownerColId === col.id) mine++;
+    }
+    if (mine >= st.maxClouds) return null;
+    const cl = {
+      x: S.clampNum(x, 1, Math.max(1, S.world.cols - 1)),
+      y: S.clampNum(y, 1, Math.max(1, S.world.rows - 1)),
+      r: radiusOverride || st.cloudRadius,
+      life: st.cloudLifeSec,
+      maxLife: st.cloudLifeSec,
+      ownerColId: col.id,
+      seed: Math.random() * Math.PI * 2
+    };
+    S.world.sporeClouds.push(cl);
+    return cl;
+  }
+  S.spawnSporeCloud = spawnSporeCloud;
+
+  // True if (x,y) lies inside any live spore cloud (turret LOS blocker + vision blocker).
+  function sporeCloudAt(x, y) {
+    const cls = S.world.sporeClouds;
+    for (let i = 0; i < cls.length; i++) {
+      const c = cls[i];
+      const dx = x - c.x, dy = y - c.y;
+      if (dx * dx + dy * dy <= c.r * c.r) return c;
+    }
+    return null;
+  }
+  S.sporeCloudAt = sporeCloudAt;
+
+  function stepSporeClouds(dt) {
+    const cls = S.world.sporeClouds;
+    for (let i = cls.length - 1; i >= 0; i--) {
+      cls[i].life -= dt;
+      if (cls[i].life <= 0) cls.splice(i, 1);
+    }
+  }
+  S.stepSporeClouds = stepSporeClouds;
 
   // Padded 4x4 coarse solid-presence acceleration grid (~920 bytes, L1-resident):
   // Marks any 4x4 sim-cell block within 2 sim cells of a user wall, ant wall (kind 1), or gate (kind 2).
@@ -46,9 +213,10 @@
       for (let ci = 0; ci < S.colonies.length; ci++) {
         for (const idx of S.colonies[ci].blockCells) {
           const k = bk[idx];
-          if (k !== 1 && k !== 2) continue;
+          // HOOK workstream B: wall-like tech kinds (4,6,7,9) join kinds 1/2 in the coarse solid grid.
+          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
-          if (k === 1) {
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) {
             if (bx < _antWallMinX) _antWallMinX = bx;
             if (bx > _antWallMaxX) _antWallMaxX = bx;
             if (by < _antWallMinY) _antWallMinY = by;
@@ -67,9 +235,9 @@
       if (S.world.neutralCells && S.world.neutralCells.size > 0) {
         for (const idx of S.world.neutralCells) {
           const k = bk[idx];
-          if (k !== 1 && k !== 2) continue;
+          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
-          if (k === 1) {
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) {
             if (bx < _antWallMinX) _antWallMinX = bx;
             if (bx > _antWallMaxX) _antWallMaxX = bx;
             if (by < _antWallMinY) _antWallMinY = by;
@@ -123,8 +291,13 @@
       if (xi >= 0 && yi >= 0 && xi < S.world.cols && yi < S.world.rows) {
         const idx = yi * S.world.cols + xi;
         const kind = S.world.blockKind[idx];
-        if (kind === 1) return true;
-        if (kind === 2 && ownerVal > 0 && S.world.blockGrid[idx] !== ownerVal) return true;
+        // HOOK workstream B: tech structures. Walls-like kinds (1,4,6,7,9) block all ants;
+        // gates (2) block foreign ants; one-way gates (8) block foreign INBOUND ants only
+        // (friendlies pass both ways, enemies are trapped inside — outward escape stays open).
+        if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9) return true;
+        // One-way gate (8): same solidity as a normal gate for foreign ants (they cannot enter OR
+        // exit — friendlies pass both ways, so friendlies exit freely and enemies get trapped).
+        if ((kind === 2 || kind === 8) && ownerVal > 0 && S.world.blockGrid[idx] !== ownerVal) return true;
       }
     }
     return false;
@@ -153,21 +326,23 @@
     if (S.antWallCount === 0 || !S.world.blockGrid) return false;
     const cols = S.world.cols, rows = S.world.rows;
     const bg = S.world.blockGrid, bk = S.world.blockKind;
+    // HOOK workstream B: wall-like tech kinds (1/4/6/7/9) count as walls for smoke shielding.
+    const isW = (k) => k === 1 || k === 4 || k === 6 || k === 7 || k === 9;
     if (x > 0) {
       const i = y * cols + (x - 1);
-      if (bg[i] === ownerVal && bk[i] === 1) return true;
+      if (bg[i] === ownerVal && isW(bk[i])) return true;
     }
     if (x < cols - 1) {
       const i = y * cols + (x + 1);
-      if (bg[i] === ownerVal && bk[i] === 1) return true;
+      if (bg[i] === ownerVal && isW(bk[i])) return true;
     }
     if (y > 0) {
       const i = (y - 1) * cols + x;
-      if (bg[i] === ownerVal && bk[i] === 1) return true;
+      if (bg[i] === ownerVal && isW(bk[i])) return true;
     }
     if (y < rows - 1) {
       const i = (y + 1) * cols + x;
-      if (bg[i] === ownerVal && bk[i] === 1) return true;
+      if (bg[i] === ownerVal && isW(bk[i])) return true;
     }
     return false;
   }
@@ -176,6 +351,8 @@
     if (S.antWallCount === 0 || !S.world.blockGrid) return 0;
     const cols = S.world.cols, rows = S.world.rows;
     const bg = S.world.blockGrid, bk = S.world.blockKind;
+    // HOOK workstream B: wall-like tech kinds + gates count for ring adjacency.
+    const isW = (k) => k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 2 || k === 8;
     let n = 0;
     for (let dy = -1; dy <= 1; dy++) {
       const ny = y + dy;
@@ -185,7 +362,7 @@
         const nx = x + dx;
         if (nx < 0 || nx >= cols) continue;
         const i = ny * cols + nx;
-        if (bg[i] === ownerVal && (bk[i] === 1 || bk[i] === 2)) n++;
+        if (bg[i] === ownerVal && isW(bk[i])) n++;
       }
     }
     return n;
@@ -198,15 +375,15 @@
       for (const col of S.colonies) {
         for (const idx of col.blockCells) {
           const k = bk[idx];
-          if (k === 1) w++;
-          else if (k === 2) g++;
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) w++;
+          else if (k === 2 || k === 8) g++;
         }
       }
       if (S.world.neutralCells && S.world.neutralCells.size > 0) {
         for (const idx of S.world.neutralCells) {
           const k = bk[idx];
-          if (k === 1) w++;
-          else if (k === 2) g++;
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) w++;
+          else if (k === 2 || k === 8) g++;
         }
       }
     }
@@ -622,7 +799,8 @@
     if (bg && bk) {
       for (let i = 0; i < ringLen; i++) {
         const c = ring[i];
-        if (bg[c.idx] === ownerVal && (bk[c.idx] === 1 || bk[c.idx] === 2)) {
+        // HOOK workstream B: wall-like tech kinds count as ring occupancy (no re-wall over them).
+        if (bg[c.idx] === ownerVal && (bk[c.idx] === 1 || bk[c.idx] === 2 || bk[c.idx] === 4 || bk[c.idx] === 6 || bk[c.idx] === 7 || bk[c.idx] === 8 || bk[c.idx] === 9)) {
           ringOwn++;
         } else if (canPlaceBlock(col, c.x, c.y, 1)) {
           ringOpenPlaceable++;
@@ -1051,8 +1229,38 @@
     const idx = y * cols + x;
     const ownerVal = col.index + 1;
     const curOwner = S.world.blockGrid[idx];
-    const isWallToGate = (kind === 2 && curOwner === ownerVal && S.world.blockKind[idx] === 1);
     const distHome = Math.hypot(x + 0.5 - col.home.x, y + 0.5 - col.home.y);
+    // HOOK workstream B: tech-kind placement rules.
+    // Trap (5): replaces an OWNED floor cell (tendril/hub) — it is a floor overlay, not a blocker.
+    if (kind === K_TRAP) {
+      if (curOwner !== ownerVal) return false;
+      const ck = S.world.blockKind[idx];
+      if (ck !== 0 && ck !== K_HUB) return false;
+      if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
+      if (hasFoodAtCell(x, y)) return false;
+      return true;
+    }
+    // Wall-like tech kinds (4,6,7,9) follow wall rules (exempt from adjacency, wall maxDist).
+    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY) {
+      if (curOwner !== 0 && !(curOwner === ownerVal && S.world.blockKind[idx] === K_WALL)) return false;
+      if (curOwner === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
+      const maxDist = Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5, (S.CFG.sim.networkMaxDist || 65) + 6);
+      if (distHome > maxDist) return false;
+      if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
+      if (hasFoodAtCell(x, y)) return false;
+      return true;
+    }
+    // One-way gate (8): like a gate — 2-adjacency on the perimeter, blockMaxDist.
+    if (kind === K_ONEWAY) {
+      if (curOwner !== 0 && !(curOwner === ownerVal && (S.world.blockKind[idx] === K_WALL || S.world.blockKind[idx] === K_GATE))) return false;
+      if (curOwner === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
+      const maxDist = Math.max(S.CFG.sim.blockMaxDist, S.CFG.sim.wallRingRadius + 1.5);
+      if (distHome > maxDist) return false;
+      if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
+      if (hasFoodAtCell(x, y)) return false;
+      return countSameColonyNeighbors(x, y, ownerVal, false) >= 2;
+    }
+    const isWallToGate = ((kind === 2 || kind === K_ONEWAY) && curOwner === ownerVal && S.world.blockKind[idx] === 1);
     const isWallToTendril = (
       kind === 0 &&
       curOwner === ownerVal &&
@@ -1063,11 +1271,11 @@
     );
     if (curOwner !== 0 && !isWallToGate && !isWallToTendril) return false;
     if (curOwner === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
-    const maxDist = (kind === 1)
+    const maxDist = (kind === 1 || kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY)
       ? Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5, (S.CFG.sim.networkMaxDist || 65) + 6)
-      : (kind === 2
+      : (kind === 2 || kind === K_ONEWAY)
           ? Math.max(S.CFG.sim.blockMaxDist, S.CFG.sim.wallRingRadius + 1.5)
-          : Math.max(S.CFG.sim.networkMaxDist || 65, S.CFG.sim.blockMaxDist));
+          : Math.max(S.CFG.sim.networkMaxDist || 65, S.CFG.sim.blockMaxDist);
     if (distHome > maxDist) return false;
     if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
     if (!isWallToGate && !isWallToTendril && hasFoodAtCell(x, y)) return false;
@@ -1091,10 +1299,15 @@
     if (x < 0 || x >= cols || y < 0 || y >= rows) return false;
     const idx = y * cols + x;
     const ownerVal = col.index + 1;
-    const k = (kind === 1 || kind === 2 || kind === 3) ? kind : 0;
+    // HOOK workstream B: accept the tech kinds through the same placement path.
+    const k = (kind === 1 || kind === 2 || kind === 3 || kind === 4 || kind === 5 || kind === 6 || kind === 7 || kind === 8 || kind === 9) ? kind : 0;
     const isWallToGate = (k === 2 && S.world.blockGrid[idx] === ownerVal && S.world.blockKind[idx] === 1);
     const isWallToTendril = (k === 0 && S.world.blockGrid[idx] === ownerVal && S.world.blockKind[idx] === 1);
-    if (S.world.blockGrid[idx] !== 0 && !isWallToGate && !isWallToTendril) return false;
+    // HOOK workstream B: trap (5) is a FLOOR OVERLAY — it replaces an owned tendril/hub cell
+    // (keeps ownership, becomes a trap-kind cell that ants walk on). Handled as its own branch.
+    const isTrapOverlay = (k === K_TRAP && S.world.blockGrid[idx] === ownerVal &&
+      (S.world.blockKind[idx] === 0 || S.world.blockKind[idx] === K_HUB));
+    if (S.world.blockGrid[idx] !== 0 && !isWallToGate && !isWallToTendril && !isTrapOverlay) return false;
     if (S.world.blockGrid[idx] === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
     const neighbors = (k === 0 || k === 3)
       ? countSameColonyStructureNeighbors(x, y, ownerVal)
@@ -1104,7 +1317,9 @@
       const isHomeHubReseed = (k === 3 && Math.hypot(x + 0.5 - col.home.x, y + 0.5 - col.home.y) <= 2.5 && countColonyStructureCells(col) === 0);
       if ((k === 0 || k === 3) && neighbors < 1 && !isHomeHubReseed) return false;
     }
-    const hp = (k === 3) ? Math.max(1, S.CFG.sim.hubHp || 80)
+    const techHp = structureHpForKind(k);
+    const hp = techHp >= 0 ? techHp
+      : (k === 3) ? Math.max(1, S.CFG.sim.hubHp || 80)
       : (k === 2) ? Math.max(1, S.CFG.sim.gateHp || 90)
       : Math.max(1, S.CFG.sim.blockHp);
     if (isWallToGate || isWallToTendril) {
@@ -1119,15 +1334,35 @@
     S.world.blockHp[idx] = hp;
     S.world.blockSmokeTime[idx] = 0;
     col.health += hp;
-    if (k === 1) {
+    // HOOK workstream B: trap overlay keeps the cell walkable (no antWallCount/gate increment).
+    if (k === K_TRAP) {
+      S._solidCoarseDirty = true;
+    } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) {
       S.antWallCount++;
       S.wallFlowDirty = true;
       S._solidCoarseDirty = true;
       if (col.wallDeficit > 0) col.wallDeficit--;
-    } else if (k === 2) {
+    } else if (k === 2 || k === 8) {
       S.antGateCount++;
       S._solidCoarseDirty = true;
       if (col.gateDeficit > 0) col.gateDeficit--;
+    }
+    // HOOK workstream B: register the placed tech structure in the colony registry.
+    if (k === 4 || k === 5 || k === 6 || k === 7 || k === 8 || k === 9) {
+      const ts = getTechState(col);
+      if (ts) {
+        if (k === 4) ts.counters.reinf++;
+        else if (k === 5) ts.traps.push({ idx, x: x + 0.5, y: y + 0.5, hp });
+        else if (k === 6) ts.turrets.push({ idx, x: x + 0.5, y: y + 0.5, cd: 0, scanT: Math.random() * 0.35, targetIdx: -1 });
+        else if (k === 7) ts.watchtowers.push({ idx, x: x + 0.5, y: y + 0.5, pulseT: 0 });
+        else if (k === 8) {
+          const ownCol = col;
+          const ox = x + 0.5 - ownCol.home.x, oy = y + 0.5 - ownCol.home.y;
+          const od = Math.hypot(ox, oy) || 1;
+          ts.oneways.push({ idx, x: x + 0.5, y: y + 0.5, ux: ox / od, uy: oy / od });
+        }
+        else if (k === 9) ts.decoys.push({ idx, x: x + 0.5, y: y + 0.5, pulseT: 0 });
+      }
     }
     if (isWallToGate || isWallToTendril) S._solidCoarseDirty = true;
     S.markBlockGridDirty();
@@ -1148,7 +1383,8 @@
     if (xi < 0 || xi >= cols || yi < 0 || yi >= rows) return false;
     const idx = yi * cols + xi;
     const ownerVal = col.index + 1;
-    if (S.world.blockGrid[idx] !== ownerVal || S.world.blockKind[idx] !== 1) return false;
+    // HOOK workstream B: reinforce/turret/watch/decoy walls are own-wall variants; plain walls remain kind 1 only.
+    if (S.world.blockGrid[idx] !== ownerVal || !isWallKind(S.world.blockKind[idx])) return false;
     col.health = Math.max(0, col.health - S.world.blockHp[idx]);
     col.blockCells.delete(idx);
     S.world.blockGrid[idx] = 0;
@@ -1261,7 +1497,8 @@
     if (bg && bk) {
       for (let i = 0; i < ring.length; i++) {
         const idx = ring[i].idx;
-        if (bg[idx] === ownerVal && (bk[idx] === 1 || bk[idx] === 2)) ringOwn++;
+        // HOOK workstream B: wall-like tech kinds count as ring occupancy.
+        if (bg[idx] === ownerVal && (bk[idx] === 1 || bk[idx] === 2 || bk[idx] === 4 || bk[idx] === 6 || bk[idx] === 7 || bk[idx] === 8 || bk[idx] === 9)) ringOwn++;
       }
     }
     // Prefer primary food bearing first when no gate exists; once ring has >= 16 cells, allow fallback compass arcs
@@ -1281,7 +1518,7 @@
     return false;
   }
 
-  // Need-based weighting for next structure kind (0=block, 1=wall, 2=gate).
+  // Need-based weighting for next structure kind (0=block, 1=wall, 2=gate, 4-9=tech structures).
   function chooseBuildKind(col) {
     const bk = S.world.blockKind;
     const bg = S.world.blockGrid;
@@ -1291,6 +1528,23 @@
       for (const idx of col.blockCells) {
         if (bk[idx] === 2) gateCount++;
       }
+    }
+
+    // === HOOK workstream B: tech structures — gated, capped, opportunistic picks.
+    // Only when the core tech engine exists (S.isTechUnlocked) and the colony is established.
+    if (S.isTechUnlocked && col.ants.length >= 60) {
+      const techRoll = Math.random();
+      // Turret: defensive core.
+      if (canBuildTechKind(col, K_TURRET) && techRoll < 0.08) return K_TURRET;
+      // Watchtower: early vision, cheap, place early.
+      if (canBuildTechKind(col, K_WATCH) && techRoll < 0.14) return K_WATCH;
+      // Traps: floor tiles on owned floor cells, cheap-ish.
+      if (canBuildTechKind(col, K_TRAP) && techRoll < 0.20) return K_TRAP;
+      // Reinforced wall: upgrade-tier wall when ring is incomplete (builds stronger perimeter).
+      if (canBuildTechKind(col, K_REINF_WALL) && techRoll < 0.26) return K_REINF_WALL;
+      // One-way gate + decoy: situational, rare.
+      if (canBuildTechKind(col, K_ONEWAY) && techRoll < 0.29) return K_ONEWAY;
+      if (canBuildTechKind(col, K_DECOY) && techRoll < 0.31) return K_DECOY;
     }
     const hasGate = gateCount > 0;
     const maxGates = Math.max(1, S.CFG.sim.maxGatesPerColony || 4);
@@ -1537,7 +1791,8 @@
         let ringOpen = 0;
         for (let i = 0; i < ring.length; i++) {
           const ri = ring[i].idx;
-          if (bg[ri] === ownerVal && bk[ri] === 1) ringWallsPresent++;
+          // HOOK workstream B: wall-like tech kinds count as present walls.
+          if (bg[ri] === ownerVal && (bk[ri] === 1 || bk[ri] === 4 || bk[ri] === 6 || bk[ri] === 7 || bk[ri] === 9)) ringWallsPresent++;
           else if (bg[ri] === 0) ringOpen++;
         }
         const targets = getTargetGateBearings(col, foodAng);
@@ -1575,6 +1830,76 @@
         // If ring walls exist but haven't reached the target bearing yet, wait rather than placing on mound
         if (ringWallsPresent > 0) return null;
       }
+    }
+
+    // === HOOK workstream B: tech structure placement.
+    // Wall-like tech kinds (4/6/7/9): score open ring cells (prefer gaps + own-adjacency), else detached near home.
+    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY) {
+      const ring = getColonyWallRing(col);
+      for (let i = 0; i < ring.length; i++) {
+        const c = ring[i];
+        if (c.idx === busyA || c.idx === busyW) continue;
+        if (!canPlaceBlock(col, c.x, c.y, kind)) continue;
+        const [iu, iv] = S.simToInkUv(c.x + 0.5, c.y + 0.5);
+        if (S.sampleInkUv(iu, iv) > inkThresh) continue;
+        const prev = ring[(i - 1 + ring.length) % ring.length];
+        const next = ring[(i + 1) % ring.length];
+        const prevOwn = (bg[prev.idx] === ownerVal && isWallKind(bk[prev.idx])) ? 1 : 0;
+        const nextOwn = (bg[next.idx] === ownerVal && isWallKind(bk[next.idx])) ? 1 : 0;
+        const ringAdj = prevOwn + nextOwn;
+        const arcBonus = ringAdj === 2 ? -5.0 : (ringAdj === 1 ? -1.8 : 0);
+        const score = arcBonus + Math.random() * 0.2;
+        if (score < bestScore) { bestScore = score; best = { x: c.x, y: c.y, kind }; }
+      }
+      if (best) return best;
+      // Detached fallback near home (outpost-style, like wall fallback).
+      const maxR = Math.max(4, S.CFG.sim.wallMaxDist);
+      for (let ri = 0; ri < 3 && !best; ri++) {
+        const r = Math.max(4, maxR * (0.45 + ri * 0.25));
+        for (let ai = 0; ai < 12 && !best; ai++) {
+          const ang = Math.random() * Math.PI * 2;
+          const nx = Math.round(col.home.x + Math.cos(ang) * r);
+          const ny = Math.round(col.home.y + Math.sin(ang) * r);
+          if (nx < 1 || nx >= cols - 1 || ny < 1 || ny >= rows - 1) continue;
+          if (!canPlaceBlock(col, nx, ny, kind)) continue;
+          const [iu, iv] = S.simToInkUv(nx + 0.5, ny + 0.5);
+          if (S.sampleInkUv(iu, iv) > inkThresh) continue;
+          best = { x: nx, y: ny, kind };
+        }
+      }
+      return best;
+    }
+    // One-way gate (8): ring cell near food bearing, or any open ring cell; needs 2 neighbors.
+    if (kind === K_ONEWAY) {
+      const ring = getColonyWallRing(col);
+      const foodAng = getColonyFoodBearing(col);
+      for (let i = 0; i < ring.length; i++) {
+        const c = ring[i];
+        if (c.idx === busyA || c.idx === busyW) continue;
+        if (!canPlaceBlock(col, c.x, c.y, kind)) continue;
+        const [iu, iv] = S.simToInkUv(c.x + 0.5, c.y + 0.5);
+        if (S.sampleInkUv(iu, iv) > inkThresh) continue;
+        const angDiff = foodAng !== null ? Math.abs(S.wrapAngle(c.ang - foodAng)) : 0;
+        const score = angDiff * 4.0 + Math.random() * 0.3;
+        if (score < bestScore) { bestScore = score; best = { x: c.x, y: c.y, kind }; }
+      }
+      return best;
+    }
+    // Trap (5): owned floor cells (tendril/hub) near home, prefer low traffic (fewer structure neighbors).
+    if (kind === K_TRAP) {
+      for (const idx of col.blockCells) {
+        if (bk[idx] !== 0 && bk[idx] !== K_HUB) continue;
+        const bx = idx % cols;
+        const by = (idx / cols) | 0;
+        if (bx < 1 || bx >= cols - 1 || by < 1 || by >= rows - 1) continue;
+        if (!canPlaceBlock(col, bx, by, kind)) continue;
+        const dist = Math.hypot(bx + 0.5 - col.home.x, by + 0.5 - col.home.y);
+        if (dist > S.CFG.sim.wallRingRadius + 4) continue;
+        const nbrs = countSameColonyNeighbors(bx, by, ownerVal, false);
+        const score = dist * 0.2 + nbrs * 0.35 + Math.random() * 0.3;
+        if (score < bestScore) { bestScore = score; best = { x: bx, y: by, kind }; }
+      }
+      return best;
     }
 
     // For slime-mold network growth (kind 0 tendril or kind 3 hub): grow thin 1-cell branches from active tips
@@ -1630,19 +1955,33 @@
     let removedWall = false;
     for (const idx of col.blockCells) {
       const k = S.world.blockKind[idx];
-      if (preserveNeutral && (k === 1 || k === 2)) {
-        // Colony death: walls (kind 1) and gates (kind 2) remain as neutral/abandoned structures (owner 0).
-        // Tendrils (kind 0) and hubs (kind 3) are cleared as before.
+      if (preserveNeutral && (k === 1 || k === 2 || k === 4 || k === 6 || k === 7 || k === 8 || k === 9)) {
+        // Colony death: walls (kind 1/4/6/7/9) and gates (kind 2/8) remain as neutral/abandoned
+        // structures (owner 0). Tendrils (kind 0), hubs (kind 3) and traps (kind 5) are cleared.
         S.world.blockGrid[idx] = 0;
         if (S.world.neutralCells) S.world.neutralCells.add(idx);
         continue;
       }
-      if (k === 1) { S.antWallCount = Math.max(0, S.antWallCount - 1); removedWall = true; }
-      else if (k === 2) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
+      if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) { S.antWallCount = Math.max(0, S.antWallCount - 1); removedWall = true; }
+      else if (k === 2 || k === 8) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
       S.world.blockGrid[idx] = 0;
       S.world.blockKind[idx] = 0;
       S.world.blockHp[idx] = 0;
       S.world.blockSmokeTime[idx] = 0;
+    }
+    // HOOK workstream B: clear the colony's tech structure registry on death/reset.
+    if (col._tech) {
+      const ts = col._tech;
+      ts.traps.length = 0; ts.turrets.length = 0; ts.watchtowers.length = 0;
+      ts.oneways.length = 0; ts.decoys.length = 0; ts.labCells.length = 0;
+      // Field mortars owned by this colony decay with it.
+      const fs = S.world.fieldStructs;
+      for (let i = fs.length - 1; i >= 0; i--) {
+        if (fs[i].ownerColId === col.id) {
+          fs.splice(i, 1);
+          _globalMortarCount = Math.max(0, _globalMortarCount - 1);
+        }
+      }
     }
     col.blockCells.clear();
     if (col.tendrilTips) col.tendrilTips.length = 0;
@@ -2044,7 +2383,8 @@
       const bg = S.world.blockGrid;
       for (let i = 0; i < ring.length; i++) {
         const idx = ring[i].idx;
-        if (bg[idx] === ownerVal && (bk[idx] === 1 || bk[idx] === 2)) ringOwnCount++;
+        // HOOK workstream B: wall-like tech kinds count as ring occupancy.
+        if (bg[idx] === ownerVal && (bk[idx] === 1 || bk[idx] === 2 || bk[idx] === 4 || bk[idx] === 6 || bk[idx] === 7 || bk[idx] === 8 || bk[idx] === 9)) ringOwnCount++;
       }
       if (!colGates && ringOwnCount >= 12 && ringOwnCount < ring.length) {
         for (let i = 0; i < ring.length; i++) {
@@ -2114,8 +2454,12 @@
     if (!S.world.blockGrid || !S.world.blockKind) return -1;
     if (x < 0 || y < 0 || x >= cols || y >= rows) return -1;
     const idx = y * cols + x;
-    // kind 1 = ant-built wall (tunnelable); gates (2) and structures (0/3) are not.
-    if (S.world.blockKind[idx] !== 1) return -1;
+    // kind 1 = ant-built wall (tunnelable); gates (2), structures (0/3) and the wall-like
+    // tech kinds (4/6/7/9 — reinforced walls, turrets, watchtowers, decoys) are not tunnelable.
+    const k = S.world.blockKind[idx];
+    if (k !== 1 && k !== 4 && k !== 6 && k !== 7 && k !== 9) return -1;
+    // HOOK workstream B: anti-tunnel — raiders strongly prefer walking around a reinforced wall.
+    if (k === 4) return -1;
     if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return -1; // user-drawn walls: never tunnel
     return idx;
   }
@@ -3000,6 +3344,469 @@
     }
   }
 
+  // === HOOK workstream B: TECH STRUCTURE RUNTIME (turret, traps, watchtower, decoy, mortar, cloud) ===
+  // Coarse-cadence updates, O(1)-cached reads, capped counts. Inert until S.isTechUnlocked lands.
+
+  function stepTechStructures(dt, cols, rows) {
+    if (!S.isTechUnlocked) return; // core engine not landed: stay completely inert
+    syncLabCells();
+    stepSporeClouds(dt);
+    stepTrapField(dt);
+    stepWatchtowersAndDecoys(dt);
+    stepTurrets(dt, cols, rows);
+    stepFieldMortars(dt, cols, rows);
+    stepFarmNetwork(dt);
+    stepLabDefenses(dt, cols, rows);
+  }
+  S.stepTechStructures = stepTechStructures;
+
+  // HOOK workstream B: auto-populate ts.labCells when a colony holds the vault tech.
+  // The core engine owns col.tech; we only READ isTechUnlocked and register the colony's
+  // hub cells as "lab" cells for myco_vault / myco_traplab defenses. Cheap: only runs when
+  // the tech is unlocked and the block grid changed since the last scan.
+  function syncLabCells() {
+    const wantsLab = (col) =>
+      _techOn(col, 'myco_vault') || _techOn(col, 'myco_overclock') || _techOn(col, 'myco_traplab');
+    for (const col of S.colonies) {
+      if (!wantsLab(col)) continue;
+      const ts = getTechState(col);
+      if (!ts) continue;
+      if (ts._labVer === S._blockGridVer) continue;
+      ts._labVer = S._blockGridVer;
+      ts.labCells.length = 0;
+      const bg = S.world.blockGrid, bk = S.world.blockKind;
+      if (!bg) continue;
+      for (const idx of col.blockCells) {
+        if (bk[idx] === K_HUB && bg[idx] === col.index + 1) ts.labCells.push(idx);
+      }
+    }
+  }
+
+  // --- Traps (fort_traps): damage + slow enemy ants crossing owned floor tiles ---
+  // Slow contract: this step stamps ant._trapSlowUntil (a sim-time deadline). The movement
+  // owner (units.js, workstream C) should multiply its per-ant step by S.trapSlowMult(col, ant)
+  // when that stamp is live. The helper below is the single source of truth for the factor; it
+  // is inert (returns 1) until a stamp is live, so wiring it is a one-line, crash-safe change.
+  function stepTrapField(dt) {
+    const st = S.CFG.sim.structs;
+    const touchR2 = st.trapTouchRadius * st.trapTouchRadius;
+    const dmg = st.trapDamagePerSec;
+    const now = S.windowSimTime();
+    for (const col of S.colonies) {
+      const ts = col._tech;
+      if (!ts || ts.traps.length === 0) continue;
+      // Enemies = ants of other colonies (raiders/visitors) crossing the colony's floor.
+      for (const other of S.colonies) {
+        if (other.id === col.id) continue;
+        for (let ai = 0; ai < other.ants.length; ai++) {
+          const a = other.ants[ai];
+          if (a._dead || a.hp <= 0) continue;
+          for (let ti = 0; ti < ts.traps.length; ti++) {
+            const t = ts.traps[ti];
+            const dx = a.x - t.x, dy = a.y - t.y;
+            if (dx * dx + dy * dy > touchR2) continue;
+            a.hp -= dmg * dt;
+            if (a.hp <= 0) { a.hp = 0; a._dead = true; }
+            a._trapSlowUntil = now + 0.5; // slow stamp; read via S.trapSlowMult by the movement owner
+            break; // one trap per ant per tick is enough
+          }
+        }
+      }
+    }
+  }
+  // Single source of truth for the trap slow factor. Inert (returns 1) until a stamp is live.
+  S.trapSlowMult = function (col, ant) {
+    return (ant && ant._trapSlowUntil && S.windowSimTime() < ant._trapSlowUntil)
+      ? S.CFG.sim.structs.trapSlowFactor : 1;
+  };
+
+  // --- Watchtower (fort_watchtower): early vision + wide alarm relay ---
+  function stepWatchtowersAndDecoys(dt) {
+    const st = S.CFG.sim.structs;
+    const alarmDeposit = st.watchtowerAlarmDeposit;
+    const alarmInterval = st.watchtowerAlarmInterval;
+    const decoyDeposit = st.decoyLureDeposit;
+    const decoyInterval = st.decoyDepositInterval;
+    for (const col of S.colonies) {
+      const ts = col._tech;
+      if (!ts) continue;
+      const now = S.windowSimTime();
+      // Watchtowers: relay alarm when enemies are visible in vision radius.
+      for (const w of ts.watchtowers) {
+        w.pulseT -= dt;
+        if (w.pulseT > 0) continue;
+        w.pulseT = alarmInterval;
+        let enemiesNear = false;
+        for (const other of S.colonies) {
+          if (other.id === col.id || other.ants.length === 0) continue;
+          for (let ai = 0; ai < other.ants.length; ai++) {
+            const a = other.ants[ai];
+            if (a._dead || a.hp <= 0) continue;
+            const dx = a.x - w.x, dy = a.y - w.y;
+            if (dx * dx + dy * dy <= st.watchtowerVisionRadius * st.watchtowerVisionRadius) { enemiesNear = true; break; }
+          }
+          if (enemiesNear) break;
+        }
+        if (enemiesNear) {
+          // Relay: deposit alarm at the tower so the colony's alarm field spreads outward.
+          if (S.depositAlarmPulse) S.depositAlarmPulse(col, w.x | 0, w.y | 0, alarmDeposit);
+        }
+      }
+      // Decoy beacons: pull raiders by depositing a strong lure into the colony's RETURN pheromone
+      // (raiders follow food/return trails toward the beacon), plus an alarm pulse so the colony
+      // reacts. The lure decays with the normal pheromone evaporation.
+      for (const d of ts.decoys) {
+        d.pulseT -= dt;
+        if (d.pulseT > 0) continue;
+        d.pulseT = decoyInterval;
+        if (col.pher) {
+          const xi = d.x | 0, yi = d.y | 0;
+          const gi = yi * S.world.cols + xi;
+          if (col.pher[gi] !== undefined) {
+            col.pher[gi] = Math.min(255, col.pher[gi] + decoyDeposit);
+            // Expand the active box so the deposit survives the next diffusion pass.
+            if (!col._retBox) col._retBox = new Int32Array([S.world.cols, -1, S.world.rows, -1]);
+            const rb = col._retBox;
+            if (rb[1] < rb[0]) { rb[0] = xi; rb[1] = xi; rb[2] = yi; rb[3] = yi; }
+            else {
+              if (xi < rb[0]) rb[0] = xi;
+              if (xi > rb[1]) rb[1] = xi;
+              if (yi < rb[2]) rb[2] = yi;
+              if (yi > rb[3]) rb[3] = yi;
+            }
+          }
+        }
+      }
+      void now;
+    }
+  }
+
+  // --- Turret (fort_turret): LOS-gated auto-attack, coarse tick, spatial-hash pre-filter ---
+  function stepTurrets(dt, cols, rows) {
+    const st = S.CFG.sim.structs;
+    const range = st.turretRange;
+    const range2 = range * range;
+    const dmg = st.turretDamagePerShot;
+    const tick = st.turretTickInterval;
+    for (const col of S.colonies) {
+      const ts = col._tech;
+      if (!ts || ts.turrets.length === 0) continue;
+      const ownerVal = col.index + 1;
+      for (const t of ts.turrets) {
+        t.cd -= dt;
+        t.scanT -= dt;
+        if (t.scanT > 0) continue;
+        t.scanT = tick;
+        // Coarse enemy pre-filter via the war spatial hash when available.
+        let enemyFound = null;
+        if (S.warHead && S.warBucketColMask && S.colonies.length >= 2) {
+          const gw = S.warGridW, gh = S.warGridH;
+          const searchCells = Math.max(1, Math.ceil(range / S.WAR_CELL));
+          const cx = Math.max(0, Math.min(gw - 1, (t.x / S.WAR_CELL) | 0));
+          const cy = Math.max(0, Math.min(gh - 1, (t.y / S.WAR_CELL) | 0));
+          const colBit = col.index < 31 ? (1 << col.index) : 0;
+          const enemyMask = col.index < 31 ? ~colBit : -1;
+          const x0 = Math.max(0, cx - searchCells), x1 = Math.min(gw - 1, cx + searchCells);
+          const y0 = Math.max(0, cy - searchCells), y1 = Math.min(gh - 1, cy + searchCells);
+          for (let by = y0; by <= y1 && !enemyFound; by++) {
+            const rowOff = by * gw;
+            for (let bx = x0; bx <= x1 && !enemyFound; bx++) {
+              if ((S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
+              for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
+                const eci = S.warCol[j];
+                if (eci === col.index) continue;
+                const ecol = S.colonies[eci];
+                if (!ecol || S.areColoniesAllied(col, ecol)) continue;
+                const eAnt = S.warAntRef[j];
+                if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
+                const dx = S.warX[j] - t.x, dy = S.warY[j] - t.y;
+                if (dx * dx + dy * dy <= range2) { enemyFound = eAnt; break; }
+              }
+            }
+          }
+        }
+        if (!enemyFound) {
+          // Direct scan fallback (no war hash yet / small colony counts).
+          for (const other of S.colonies) {
+            if (other.id === col.id) continue;
+            if (S.areColoniesAllied(col, other)) continue;
+            for (let ai = 0; ai < other.ants.length; ai++) {
+              const a = other.ants[ai];
+              if (a._dead || a.hp <= 0) continue;
+              const dx = a.x - t.x, dy = a.y - t.y;
+              if (dx * dx + dy * dy <= range2) { enemyFound = a; break; }
+            }
+            if (enemyFound) break;
+          }
+        }
+        if (!enemyFound) continue;
+        if (t.cd > 0) continue;
+        // LOS: cannot shoot through walls (user wallGrid OR ant walls) or spore clouds.
+        if (turretLosBlocked(t.x, t.y, enemyFound.x, enemyFound.y, ownerVal)) continue;
+        t.cd = st.turretCooldown;
+        enemyFound.hp -= dmg;
+        if (enemyFound.hp <= 0) { enemyFound.hp = 0; enemyFound._dead = true; }
+        // VFX: reuse the acid-projection visual (uAcidProjs). Spawn a short-lived projectile that
+        // renders on its way to the target; the archer system removes it at maxAge without
+        // applying damage (damage is applied directly above).
+        if (S.acidProjectiles && S.acidProjectiles.length < S.MAX_ACID_PROJS) {
+          const dx = enemyFound.x - t.x, dy = enemyFound.y - t.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          S.acidProjectiles.push({
+            x: t.x, y: t.y,
+            vx: (dx / dist) * 18, vy: (dy / dist) * 18,
+            tx: enemyFound.x, ty: enemyFound.y,
+            colId: col.id, colIdx: col.index,
+            shooter: null,
+            targetType: 'vfx', targetRef: null, targetIdx: -1, targetColId: null,
+            age: 0, maxAge: 0.14
+          });
+        }
+      }
+    }
+  }
+
+  function turretLosBlocked(x0, y0, x1, y1, ownerVal) {
+    // Spore clouds break LOS.
+    if (sporeCloudAt((x0 + x1) * 0.5, (y0 + y1) * 0.5)) return true;
+    if (sporeCloudAt(x0, y0)) return true;
+    if (sporeCloudAt(x1, y1)) return true;
+    // User-drawn walls.
+    if (S.hasWalls) {
+      const steps = 6;
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        if (S.wallAtSim(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) return true;
+      }
+    }
+    // Ant-built walls/gates along the path.
+    if (S.world.blockGrid && S.antWallCount > 0) {
+      const bg = S.world.blockGrid;
+      const steps = 6;
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const px = (x0 + (x1 - x0) * t) | 0;
+        const py = (y0 + (y1 - y0) * t) | 0;
+        if (px < 0 || py < 0 || px >= S.world.cols || py >= S.world.rows) continue;
+        const idx = py * S.world.cols + px;
+        if (bg[idx] !== 0 && isSolidStructKind(S.world.blockKind[idx])) return true;
+      }
+    }
+    return false;
+  }
+
+  // --- Acid mortar (proj_mortar): FORWARD-deployed field structure, high-arc shells ---
+  function deployMortar(col, x, y) {
+    if (!col || !S.CFG.sim.structs) return false;
+    const st = S.CFG.sim.structs;
+    recountFieldStructs();
+    if (_globalMortarCount >= st.maxMortarsGlobal) return false;
+    let mine = 0;
+    for (const m of S.world.fieldStructs) if (m.kind === 'mortar' && m.ownerColId === col.id) mine++;
+    if (mine >= st.maxMortarsPerColony) return false;
+    if (col.foodBank < (st.mortarCostFood || 0)) return false;
+    col.foodBank -= (st.mortarCostFood || 0);
+    const m = {
+      kind: 'mortar',
+      ownerColId: col.id,
+      ownerColIdx: col.index,
+      x: S.clampNum(x, 1, Math.max(1, S.world.cols - 1)),
+      y: S.clampNum(y, 1, Math.max(1, S.world.rows - 1)),
+      hp: st.mortarHp,
+      maxHp: st.mortarHp,
+      cd: 0.6,
+      deployT: S.windowSimTime()
+    };
+    S.world.fieldStructs.push(m);
+    _globalMortarCount++;
+    const ts = getTechState(col);
+    if (ts) ts.mortars.push(m);
+    return true;
+  }
+  S.deployMortar = deployMortar;
+
+  function stepFieldMortars(dt, cols, rows) {
+    const st = S.CFG.sim.structs;
+    const fs = S.world.fieldStructs;
+    for (let i = fs.length - 1; i >= 0; i--) {
+      const m = fs[i];
+      if (m.hp <= 0) {
+        const owner = S.findLivingColonyById(m.ownerColId);
+        if (owner) {
+          const ts = owner._tech;
+          if (ts) { const mi = ts.mortars.indexOf(m); if (mi >= 0) ts.mortars.splice(mi, 1); }
+        }
+        fs.splice(i, 1);
+        _globalMortarCount = Math.max(0, _globalMortarCount - 1);
+        continue;
+      }
+      // Auto-decay: owner's raid ended + delay, or owner dead.
+      const owner = S.findLivingColonyById(m.ownerColId);
+      if (!owner || owner.ants.length === 0) {
+        m.hp -= 40 * dt; // decays fast once the owner is gone
+        if (m.hp <= 0) continue;
+      } else {
+        const ts = getTechState(owner);
+        const now = S.windowSimTime();
+        if (owner.raidState) {
+          // Raid active: reset the decay anchor.
+          ts.raidEndedAt = -1;
+        } else {
+          // No raid: stamp the end time once, then decay after the delay.
+          if (ts.raidEndedAt < 0) ts.raidEndedAt = now;
+          if ((now - ts.raidEndedAt) > st.mortarDecayDelay) {
+            m.hp -= 25 * dt;
+            if (m.hp <= 0) continue;
+          }
+        }
+      }
+      m.cd -= dt;
+      if (m.cd > 0) continue;
+      m.cd = st.mortarCooldown;
+      // Find nearest enemy in range (ignores walls — high arc).
+      let best = null, bestD2 = st.mortarRange * st.mortarRange;
+      for (const other of S.colonies) {
+        if (other.id === m.ownerColId) continue;
+        if (other.ants.length === 0) continue;
+        for (let ai = 0; ai < other.ants.length; ai++) {
+          const a = other.ants[ai];
+          if (a._dead || a.hp <= 0) continue;
+          const dx = a.x - m.x, dy = a.y - m.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= bestD2) { bestD2 = d2; best = a; }
+        }
+      }
+      if (!best) continue;
+      // High-arc shell: register a tracer that ignores LOS (uAcidProjs VFX). Splash on impact.
+      const ix = best.x, iy = best.y;
+      if (S.acidProjectiles && S.acidProjectiles.length < S.MAX_ACID_PROJS) {
+        const dx = ix - m.x, dy = iy - m.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        S.acidProjectiles.push({
+          x: m.x, y: m.y,
+          vx: (dx / dist) * 12, vy: (dy / dist) * 12,
+          tx: ix, ty: iy,
+          colId: m.ownerColId, colIdx: m.ownerColIdx,
+          shooter: null,
+          targetType: 'vfx', targetRef: null, targetIdx: -1, targetColId: null,
+          age: 0, maxAge: 0.4
+        });
+      }
+      // Splash damage.
+      const sr2 = st.mortarSplashRadius * st.mortarSplashRadius;
+      for (const other of S.colonies) {
+        if (other.id === m.ownerColId) continue;
+        for (let ai = 0; ai < other.ants.length; ai++) {
+          const a = other.ants[ai];
+          if (a._dead || a.hp <= 0) continue;
+          const dx = a.x - ix, dy = a.y - iy;
+          if (dx * dx + dy * dy <= sr2) {
+            a.hp -= st.mortarDamage;
+            if (a.hp <= 0) { a.hp = 0; a._dead = true; }
+          }
+        }
+      }
+    }
+  }
+
+  // Damage to field structures (called from combat when a raider hits the mortar cell).
+  function damageFieldStruct(x, y, dmg, hitColId) {
+    const fs = S.world.fieldStructs;
+    for (const m of fs) {
+      if (m.kind !== 'mortar') continue;
+      const dx = x - m.x, dy = y - m.y;
+      if (dx * dx + dy * dy > 1.44) continue; // ~1.2 cell radius
+      m.hp -= dmg;
+      if (m.hp <= 0) {
+        m.hp = 0;
+        S.pushLiveEvent('acid mortar destroyed', null, 'war');
+      }
+      return true;
+    }
+    return false;
+  }
+  S.damageFieldStruct = damageFieldStruct;
+
+  // --- Farm network (myco_farmnet): connected farms share storage ---
+  function stepFarmNetwork(dt) {
+    if (!_techOnAny(S.colonies, 'myco_farmnet')) return;
+    const st = S.CFG.sim.structs;
+    const rate = st.farmnetBalanceRate;
+    const linkR2 = st.farmnetLinkRadius * st.farmnetLinkRadius;
+    const farms = S.world.farms;
+    if (farms.length < 2) return;
+    // Group farms by owning colony; within a colony, farms within linkR of any hub are "connected".
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (f.hp <= 0) continue;
+      const owner = S.findLivingColonyById(f.ownerColId);
+      if (!owner) continue;
+      // Find connected partner farms (same colony, near a shared hub).
+      let bestPartner = null, bestD2 = Infinity;
+      for (let j = 0; j < farms.length; j++) {
+        if (i === j) continue;
+        const g = farms[j];
+        if (g.hp <= 0 || g.ownerColId !== f.ownerColId) continue;
+        const dx = f.x - g.x, dy = f.y - g.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= linkR2 && d2 < bestD2) { bestD2 = d2; bestPartner = g; }
+      }
+      if (!bestPartner) continue;
+      // Balance pools toward equality.
+      const diff = f.pool - bestPartner.pool;
+      if (diff > 1) {
+        const move = Math.min(diff * rate * dt, diff * 0.5);
+        f.pool -= move;
+        bestPartner.pool += move;
+      }
+    }
+  }
+  function _techOnAny(cols, node) {
+    if (!S.isTechUnlocked) return false;
+    for (const col of cols) if (S.isTechUnlocked(col, node)) return true;
+    return false;
+  }
+
+  // --- Lab defenses (myco_vault / myco_overclock / myco_traplab) ---
+  function stepLabDefenses(dt, cols, rows) {
+    // Volatile spores (myco_traplab): burst when raiders hit a vaulted lab cell.
+    const st = S.CFG.sim.structs;
+    if (!_techOnAny(S.colonies, 'myco_traplab')) return;
+    for (const col of S.colonies) {
+      const ts = col._tech;
+      if (!ts || ts.labCells.length === 0) continue;
+      for (const other of S.colonies) {
+        if (other.id === col.id) continue;
+        for (let ai = 0; ai < other.ants.length; ai++) {
+          const a = other.ants[ai];
+          if (a._dead || a.hp <= 0) continue;
+          for (const idx of ts.labCells) {
+            const lx = (idx % cols) + 0.5, ly = ((idx / cols) | 0) + 0.5;
+            const dx = a.x - lx, dy = a.y - ly;
+            if (dx * dx + dy * dy > st.volatileBurstRadius * st.volatileBurstRadius) continue;
+            if (!a._volatileCd || (S.windowSimTime() - a._volatileCd) > st.volatileBurstCooldown) {
+              a._volatileCd = S.windowSimTime();
+              // Burst: damage all raiders in radius.
+              for (const o2 of S.colonies) {
+                if (o2.id === col.id) continue;
+                for (let bj = 0; bj < o2.ants.length; bj++) {
+                  const b = o2.ants[bj];
+                  if (b._dead || b.hp <= 0) continue;
+                  const bdx = b.x - lx, bdy = b.y - ly;
+                  if (bdx * bdx + bdy * bdy <= st.volatileBurstRadius * st.volatileBurstRadius) {
+                    b.hp -= st.volatileBurstDamage;
+                    if (b.hp <= 0) { b.hp = 0; b._dead = true; }
+                  }
+                }
+              }
+              spawnSporeCloud(col, lx, ly, st.volatileBurstRadius);
+            }
+          }
+        }
+      }
+    }
+  }
+
   function stepBlockDamageAndDecay(dt, cols, rows, structDmgMap) {
     const _tBlk0 = performance.now();
     stepWallClaims(dt);   // colony wall claiming + healing on user-drawn walls (wallGrid space)
@@ -3022,8 +3829,10 @@
         for (const idx of col.blockCells) {
           const kind = bk[idx];
           let loss = structDmgMap ? (structDmgMap.get(idx) || 0) : 0;
-          if (kind === 1) loss += wallDecay * dt;
-          else if (kind === 2) loss += gateDecay * dt;
+          // HOOK workstream B: wall-like tech kinds decay like walls; traps decay slowly; others unchanged.
+          if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9) loss += wallDecay * dt;
+          else if (kind === 2 || kind === 8) loss += gateDecay * dt;
+          else if (kind === 5) loss += wallDecay * 0.5 * dt;
 
           const bx = idx % cols;
           const by = (idx / cols) | 0;
@@ -3039,7 +3848,7 @@
             S.world.blockSmokeTime[idx] = st;
             if (st > smokeDelay) {
               const onRing = Math.abs(Math.sqrt((bx - col.home.x) * (bx - col.home.x) + (by - col.home.y) * (by - col.home.y)) - S.CFG.sim.wallRingRadius) <= 1.5;
-              const shielded = (kind === 1)
+              const shielded = (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9)
                 ? (countAdjacentSameColonyRingWalls(bx, by, ownerVal) >= (onRing ? 1 : 2))
                 : hasAdjacentSameColonyWall(bx, by, ownerVal);
               loss += hpDecay * (shielded ? wallShield : 1.0) * dt;
@@ -3057,6 +3866,11 @@
               deadCells.push(idx);
             } else {
               S.world.blockHp[idx] = nhp;
+              // HOOK workstream B: keep trap registry HP in sync (traps are chewable by enemies standing on them).
+              if (kind === 5) {
+                const ts = col._tech;
+                if (ts) for (const t of ts.traps) if (t.idx === idx) t.hp = nhp;
+              }
             }
           }
         }
@@ -3068,15 +3882,24 @@
             const k = bk[idx];
             if (k === 0 || k === 3) {
               structureBlockDied = true;
-            } else if (k === 1) {
+            } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) {
               S.antWallCount = Math.max(0, S.antWallCount - 1);
               col.wallDeficit = Math.min(3, (col.wallDeficit || 0) + 1);
               wallDied = true;
-            } else if (k === 2) {
+            } else if (k === 2 || k === 8) {
               S.antGateCount = Math.max(0, S.antGateCount - 1);
               col.gateDeficit = Math.min(2, (col.gateDeficit || 0) + 1);
               col.buildCooldown = Math.min(col.buildCooldown, S.CFG.sim.wallBuildCooldown);
               col.nextBuildKind = 2;
+            }
+            // HOOK workstream B: remove the dead cell from the colony's tech registry.
+            const ts = col._tech;
+            if (ts) {
+              for (let ti = ts.traps.length - 1; ti >= 0; ti--) if (ts.traps[ti].idx === idx) ts.traps.splice(ti, 1);
+              for (let ti = ts.turrets.length - 1; ti >= 0; ti--) if (ts.turrets[ti].idx === idx) ts.turrets.splice(ti, 1);
+              for (let ti = ts.watchtowers.length - 1; ti >= 0; ti--) if (ts.watchtowers[ti].idx === idx) ts.watchtowers.splice(ti, 1);
+              for (let ti = ts.oneways.length - 1; ti >= 0; ti--) if (ts.oneways[ti].idx === idx) ts.oneways.splice(ti, 1);
+              for (let ti = ts.decoys.length - 1; ti >= 0; ti--) if (ts.decoys[ti].idx === idx) ts.decoys.splice(ti, 1);
             }
             col.blockCells.delete(idx);
             S.world.blockGrid[idx] = 0;
@@ -3100,7 +3923,8 @@
         let deadNeutral = null;
         for (const idx of S.world.neutralCells) {
           const kind = bk[idx];
-          if (S.world.blockGrid[idx] !== 0 || (kind !== 1 && kind !== 2)) {
+          // HOOK workstream B: neutral wall-like/gate-like tech kinds decay like their base kinds.
+          if (S.world.blockGrid[idx] !== 0 || (kind !== 1 && kind !== 2 && kind !== 4 && kind !== 6 && kind !== 7 && kind !== 8 && kind !== 9)) {
             if (!deadNeutral) deadNeutral = [];
             deadNeutral.push(idx);
             continue;
@@ -3141,8 +3965,8 @@
             S.world.neutralCells.delete(idx);
             if (S.world.blockGrid[idx] === 0) {
               const k = bk[idx];
-              if (k === 1) { S.antWallCount = Math.max(0, S.antWallCount - 1); neutralWallDied = true; }
-              else if (k === 2) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
+              if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9) { S.antWallCount = Math.max(0, S.antWallCount - 1); neutralWallDied = true; }
+              else if (k === 2 || k === 8) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
               bk[idx] = 0;
               S.world.blockHp[idx] = 0;
               S.world.blockSmokeTime[idx] = 0;
@@ -3157,6 +3981,10 @@
     }
     S._perf.blockDamageMs += performance.now() - _tBlk0;
     S._perf.blockCount = _totalBlocks;
+    // HOOK workstream B: drive the tech-structure runtime from this existing per-frame call
+    // (main.js is owned by another workstream and must not be edited). Inert until the core
+    // tech engine lands — stepTechStructures early-returns when S.isTechUnlocked is absent.
+    stepTechStructures(dt, cols, rows);
   }
   S.stepBlockDamageAndDecay = stepBlockDamageAndDecay;
 })();
