@@ -1081,12 +1081,13 @@
 
   // ---------------------------------------------------------------- shaders
   const VS = `#version 300 es
+  precision mediump float;
   in vec2 aPos;
   void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
   // Pass 1: domain-warped fBm smoke field (pheromones rendered via unified map in Pass 3a, never injected into razzmatazz smoke)
   const FIELD_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
 
   uniform vec2  uResolution;   // CSS pixels of viewport
   uniform float uCell;         // dither cell size in CSS pixels
@@ -1259,7 +1260,7 @@
 
   // Pass 2: Bayer-dithered palette / linear-space scalar ramp quantization
   const DITHER_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
   precision highp int;
 
   uniform sampler2D uField;
@@ -1322,7 +1323,7 @@
 
   // Pass 3b: dither-grid-aligned food overlay (dull-green food blobs)
   const OVERLAY_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
   precision highp int;
 
   uniform vec2  uResolution;           // CSS pixels
@@ -1592,6 +1593,7 @@
   //        - worker: 0
   //   w  = isRaider*32 + isGuard*16 + isSoldier*8 + isHealer*4 + carry*2 + dmgFrac*0.99
   const ANT_VS = `#version 300 es
+  precision mediump float;
   in vec2 aCorner;
   in vec4 aAnt;
   uniform vec2  uResolution;           // CSS pixels
@@ -1623,7 +1625,7 @@
   }`;
 
   const ANT_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
   precision highp int;
 
   uniform vec2  uResolution;           // CSS pixels
@@ -1795,7 +1797,7 @@
 
   // Pass 3a: colony blocks + nest mounds — drawn UNDER ants/food so traffic visibly converges on them.
   const NEST_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
 
   uniform vec2  uResolution;           // CSS pixels
   uniform float uCellDevice;
@@ -2048,7 +2050,7 @@
 
   // Pass 2b: solid user-drawn walls (neutral gray ridges, never drift)
   const WALL_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
 
   uniform vec2      uResolution;
   uniform float     uCellDevice;
@@ -2118,7 +2120,7 @@
 
   // Pass 3b3: giant black glitch-effect boss spider + mini-bosses (only runs when spider event is active)
   const SPIDER_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
   precision highp int;
 
   uniform vec2  uResolution;
@@ -2361,7 +2363,7 @@
 
   // Pass 3c: lightweight fullscreen blit for low-res dither-cell overlay FBO
   const BLIT_FS = `#version 300 es
-  precision highp float;
+  precision mediump float;
   uniform sampler2D uOverlay;
   uniform ivec2 uFieldSize;
   uniform float uCellDevice;
