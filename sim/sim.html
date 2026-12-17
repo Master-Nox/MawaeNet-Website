@@ -2565,6 +2565,26 @@
   const liveEvents = [];
   let liveEventSeq = 0;
   const LIVE_EVENT_CAP = 50;
+  // DIAG: self-capture harness — records render-path state + errors so a black
+  // canvas can be diagnosed from a screenshot of the events panel.
+  window.__mawaeDiag = { errs: [], lost: 0, restored: 0, shaderFail: null };
+  window.addEventListener('error', (e) => {
+    try {
+      window.__mawaeDiag.errs.push('ERR: ' + (e.message || '?') + ' @' + (e.filename || '?').split('/').pop() + ':' + (e.lineno || '?'));
+      // Self-heal + report immediately: if the exception killed the rAF chain,
+      // wake() restarts it; refreshEventsDom surfaces the error without waiting
+      // for the next 4s diag tick. Both are TDZ-safe (caught).
+      try { refreshEventsDom(true); } catch (_) {}
+      try { wake(); } catch (_) {}
+    } catch (_) {}
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    try {
+      window.__mawaeDiag.errs.push('REJ: ' + String((e.reason && e.reason.message) || e.reason).slice(0, 140));
+      try { refreshEventsDom(true); } catch (_) {}
+      try { wake(); } catch (_) {}
+    } catch (_) {}
+  });
   function windowSimTime() {
     try { return worldSimTime; } catch (e) { return 0; }
   }
@@ -2791,8 +2811,12 @@
   // fallback and stop hammering rAF instead of leaving a black screen.
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
+    try { window.__mawaeDiag.lost++; } catch (_) {}
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     host.style.background = CFG.waveColor;
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    try { window.__mawaeDiag.restored++; } catch (_) {}
   }, false);
 
   const fieldProg = buildProgram(gl, FIELD_FS);
@@ -2805,6 +2829,7 @@
   const blitProg = buildProgram(gl, BLIT_FS);
   if (!fieldProg || !ditherProg || !overlayProg || !antProg || !wallProg || !blitProg) {
     window.__noGl = true;
+    try { window.__mawaeDiag.shaderFail = 'shader-compile/link failed'; } catch (_) {}
     console.warn('MawaeNet sim: WebGL2 shaders failed, falling back to canvas-2D');
     var _oldC = canvas;
     var _newC = document.createElement('canvas');
@@ -15639,6 +15664,28 @@
       }
     }
 
+    // DIAG: surface render-path state in the events panel so a black canvas can
+    // be diagnosed from a screenshot (no devtools needed).
+    if (window.__mawaeDiag && nowMs - (window.__mawaeDiag._lastReport || 0) >= 4000) {
+      window.__mawaeDiag._lastReport = nowMs;
+      const d = window.__mawaeDiag;
+      let glOk = false;
+      try { glOk = !!(canvas.getContext('webgl2') && !canvas.getContext('webgl2').isContextLost()); } catch (_) {}
+      const line = 'DIAG gl:' + (glOk ? 'ok' : 'DEAD') +
+        ' lost:' + d.lost + ' restored:' + d.restored +
+        (d.shaderFail ? ' shaderFail' : '') +
+        ' paused:' + simPaused;
+      if (d._line !== line) {
+        d._line = line;
+        liveEvents.push({ seq: ++liveEventSeq, t: +windowSimTime().toFixed(1), text: line + ' frames:' + _perf.frames, color: '#42d4f5', icon: 'diag' });
+        if (liveEvents.length > LIVE_EVENT_CAP) liveEvents.splice(0, liveEvents.length - LIVE_EVENT_CAP);
+      }
+      if (d.errs.length) {
+        const es = d.errs.splice(0, 3);
+        for (const e of es) liveEvents.push({ seq: ++liveEventSeq, t: +windowSimTime().toFixed(1), text: 'DIAG ' + e, color: '#ff5470', icon: 'diag' });
+      }
+    }
+
     draw();
 
     const settled = (!CFG.intro || anim.reveal >= 1) && ripples.length === 0 &&
@@ -18160,11 +18207,69 @@
         return null;
       }
     };
+    // DIAG: fallback path has no events panel; record the reason we're here.
+    try {
+      if (window.__mawaeDiag) {
+        window.__mawaeDiag.shaderFail = window.__mawaeDiag.shaderFail || (window.__noGl ? 'no-webgl2-or-shader-fail' : 'unknown');
+        window.__mawaeDiag._fb = true;
+      }
+    } catch (_) {}
     fbWake();
   }
 
 
 if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shaders failed): canvas-2D dithered smoke
+})();
+</script>
+
+<script>
+/* ==========================================================================
+   MawaeNet — DIAG watchdog (independent of the main sim IIFE)
+   If the main loop dies (exception in init or frame()), the in-frame diag
+   stops updating __mawaeDiag._lastReport. This block notices the stale
+   timestamp and appends a diagnostic line straight into the events panel,
+   so a black canvas is still self-reporting without devtools.
+   ========================================================================== */
+(function () {
+  'use strict';
+  var lastLine = '';
+  setInterval(function () {
+    try {
+      if (document.hidden) return;
+      var d = window.__mawaeDiag;
+      var nowMs = performance.now();
+      var line = null;
+      if (!d) {
+        line = 'DIAG watchdog: init died before diag setup';
+      } else if (d._fb) {
+        return; // 2D fallback path: events panel not expected
+      } else if (d._lastReport && nowMs - d._lastReport < 6000) {
+        return; // main loop alive and reporting
+      } else {
+        var W = window.smokeWorld;
+        line = 'DIAG watchdog: loop silent' +
+          (d.errs && d.errs.length ? ' errs:' + d.errs.length : '') +
+          ' lost:' + (d.lost || 0) +
+          ' world:' + (W ? (W.fallback ? 'fb' : 'gl') : 'none');
+      }
+      if (line === lastLine) return;
+      lastLine = line;
+      var body = document.getElementById('events-body');
+      if (!body) return;
+      var row = document.createElement('div');
+      row.className = 'ev-row';
+      var dot = document.createElement('span');
+      dot.className = 'insp-chip ev-dot';
+      dot.style.background = '#ffb020';
+      var txt = document.createElement('span');
+      txt.className = 'ev-text';
+      txt.textContent = line;
+      row.appendChild(dot);
+      row.appendChild(txt);
+      body.insertBefore(row, body.firstChild);
+      while (body.children.length > 12) body.removeChild(body.lastChild);
+    } catch (_) { /* never throw from the watchdog */ }
+  }, 4000);
 })();
 </script>
 
