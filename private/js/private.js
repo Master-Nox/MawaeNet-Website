@@ -23,9 +23,9 @@
       desc: 'A Collection of Tools for Images, Videos, PDFs, Text, etc' }
   ];
 
-  function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  // Shared implementation: assets/js/escape.js (window.MawaeEscape), loaded
+  // before this file in private/index.html.
+  function esc(s) { return window.MawaeEscape(s); }
 
   var grid = document.getElementById('svc-grid');
   grid.innerHTML = SERVICES.map(function (s) {
@@ -54,11 +54,14 @@
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyHandle(); }
   });
 
-  /* ---- private dashboard nest bias: starter colony spawns in the open
-     bottom-right slot (fx 0.78 / fy 0.70, screen fractions with fy from the
-     TOP) instead of the buried viewport center. The iframe bridge applies the
-     bias whenever the spot is free, so the colony starts cleanly outside all 5
-     static service cards. ---- */
+  /* ---------- private dashboard nest bias ----------
+     Starter colony spawns in the open bottom-right slot (fx 0.78 / fy 0.70,
+     screen fractions with fy measured from the TOP) instead of the buried
+     viewport center. Same protocol constant the public MawaeSimBridge forwards
+     (fy from TOP); the iframe bridge applies the bias whenever the spot is
+     free, so the colony starts cleanly outside all 5 static service cards.
+     NOTE: private/index.html does not load assets/js/sim-bridge.js, so the
+     bias is posted directly from the onReady handler below. ---- */
   window.MAWAE_NEST_BIAS = { fx: 0.78, fy: 0.70 };
 
   /* ---------- focus / quality state ---------- */

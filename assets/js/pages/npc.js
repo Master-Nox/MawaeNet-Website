@@ -143,6 +143,9 @@
     opts.cls = val('#do-class') || null;
     var lvl = q('#do-level');
     opts.level = lvl && val('#do-class') ? parseInt(lvl.value, 10) : null;
+    // parseInt('abc'/'') → NaN; a NaN level corrupts the stat sheet and the
+    // Hall-of-Fame record ("Level: NaN"), so drop it and let generate() roll.
+    if (opts.level !== null && !isFinite(opts.level)) opts.level = null;
     opts.gender = val('#do-gender') || null;
     opts.disposition = val('#do-disposition') || null;
     opts.alignment = val('#do-alignment') || null;
@@ -205,9 +208,9 @@
   }
 
   /* ---------- render: page ---------- */
-  function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  // Shared implementation: assets/js/escape.js (window.MawaeEscape), loaded
+  // before this file in index.html.
+  function esc(s) { return window.MawaeEscape(s); }
 
   var CLASS_OPTIONS = ['Naturalborn', 'Oddity', 'Outlander'];
   var ALL_CLASSES = ['Commoner'].concat(

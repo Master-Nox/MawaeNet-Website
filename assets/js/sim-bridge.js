@@ -13,7 +13,6 @@
   'use strict';
 
   var frame = document.getElementById('sim-frame');
-  var ready = false;
   var focusMode = false;
 
   /* ---- reduced motion: explicit user opt-in only ----
@@ -37,20 +36,22 @@
     else if (rmQuery.addListener) rmQuery.addListener(onRM);
   }
 
-  var AMBIENT_FPS = 30;
   // Carry-over fix c: project walls INSET 4px under the card edge (not 6px
   // outside), so the sim's gray wall ring hides beneath the card instead of
   // forming a visible "gray crust" around it. Physics still blocks ants at
   // the card perimeter.
   var WALL_INSET = 4;
   var currentRoute = '/';
-  var quality = 'auto';
   // Private dashboard bias: when the parent page opts in via
   // window.MAWAE_NEST_BIAS = {fx, fy} (screen fractions, fy measured from the
   // TOP — e.g. {fx: 0.78, fy: 0.70} for the open bottom-right slot),
   // relocateNestIfNeeded in the iframe bridge applies it whenever the spot is
   // free, even when the default center spawn is not buried by a card.
-  var nestBias = null;
+  // Read at load and forwarded to the iframe on ready.
+  var nestBias = (window.MAWAE_NEST_BIAS &&
+    typeof window.MAWAE_NEST_BIAS.fx === 'number' &&
+    typeof window.MAWAE_NEST_BIAS.fy === 'number')
+    ? { fx: window.MAWAE_NEST_BIAS.fx, fy: window.MAWAE_NEST_BIAS.fy } : null;
 
   function post(msg) {
     if (!frame || !frame.contentWindow) return;
@@ -127,7 +128,6 @@
 
   /* ---- iframe readiness + message pump ---- */
   function onReady() {
-    ready = true;
     post({ type: 'mawae:hello', reducedMotion: reducedMotion });
     post({ type: 'mawae:mode', focus: focusMode });
     if (nestBias) post({ type: 'mawae:nest-bias', fx: nestBias.fx, fy: nestBias.fy });
@@ -145,7 +145,6 @@
   });
 
   function setQuality(q) {
-    quality = q;
     post({ type: 'mawae:quality', q: q, mobile: window.innerWidth < 768 });
   }
 
@@ -174,8 +173,9 @@
     setQuality: setQuality,
     /* Reduced motion is an explicit user opt-in (localStorage), NOT the OS
        media query. toggleReducedMotion flips the flag, re-sends hello and
-       returns the new state so the UI can update its label. */
-    reducedMotion: reducedMotion,
+       returns the new state so the UI can update its label. Read the current
+       state via isReducedMotionOptIn() — a plain property would be frozen at
+       load time. */
     toggleReducedMotion: function () {
       userOptInRM = !userOptInRM;
       reducedMotion = userOptInRM;

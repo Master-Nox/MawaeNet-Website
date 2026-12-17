@@ -1,10 +1,26 @@
 #!/usr/bin/env python3
-"""Extract NPC data tables from INTENTS.md into npc-data.js (verbatim source)."""
-import re, json, sys
+"""Extract NPC data tables from INTENTS.md into npc-data.js (verbatim source).
 
-MD = '/workspace/general/mawae-site/INTENTS.md'
-OUT = '/workspace/general/mawae-site/app/assets/js/pages/npc-data.js'
-text = open(MD, encoding='utf8').read()
+Default paths are repo-relative (Path(__file__)-based) so the generator works
+from any checkout. Override via CLI:
+    python3 extract-npc-data.py [INTENTS.md] [npc-data.js]
+"""
+import argparse
+import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]          # repo root (one above app/)
+APP = Path(__file__).resolve().parents[1]           # app/
+
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument('md', nargs='?', default=str(REPO / 'INTENTS.md'),
+                help='path to INTENTS.md (default: repo root)')
+ap.add_argument('out', nargs='?', default=str(APP / 'assets/js/pages/npc-data.js'),
+                help='output npc-data.js path (default: assets/js/pages/npc-data.js)')
+args = ap.parse_args()
+
+text = open(args.md, encoding='utf8').read()
 
 def section(start, end):
     i = text.index(start)
@@ -38,25 +54,6 @@ def expand(rows, total, val_idx):
             out.append(val)
     assert len(out) == total, f'expected {total} got {len(out)}'
     return out
-
-def find_block(header):
-    i = text.index(header)
-    # first markdown table after header
-    lines = text[i:].splitlines()
-    tbl = []
-    started = False
-    for ln in lines[1:]:
-        s = ln.strip()
-        if s.startswith('|'):
-            tbl.append(ln)
-            started = True
-        elif started and s and not s.startswith('|'):
-            if tbl and not s.startswith('#') is False:
-                break
-            if tbl and s.startswith('**') is False and not s.startswith('|'):
-                # end of table block
-                break
-    return '\n'.join(tbl)
 
 # Naturalborn / Oddity / Outlander ancestries (3 tables, each d200)
 sec = section('**Naturalborn Ancestries', '**Oddity Ancestries')
@@ -119,6 +116,7 @@ data = {
 
 js = '/* GENERATED from INTENTS.md — do not edit by hand. Regenerate: python3 server/extract-npc-data.py */\n'
 js += 'window.MawaeNpcData = ' + json.dumps(data, ensure_ascii=False, indent=1) + ';\n'
-open(OUT, 'w', encoding='utf8').write(js)
-print('wrote', OUT, len(js), 'bytes')
+out_path = Path(args.out)
+out_path.write_text(js, encoding='utf8')
+print('wrote', out_path, len(js), 'bytes')
 print('checks:', len(nat), len(odd), len(out_), len(cls), len(gt), look[19])

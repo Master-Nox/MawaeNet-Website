@@ -188,9 +188,9 @@
   /* ---------- page ---------- */
   var state = { mode: 'encode', key: DEFAULT_KEY };
 
-  function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  // Shared implementation: assets/js/escape.js (window.MawaeEscape), loaded
+  // before this file in index.html.
+  function esc(s) { return window.MawaeEscape(s); }
 
   function render() {
     return '<section class="route-enter tool-route">' +

@@ -39,6 +39,19 @@
   };
 
   /* ---------- top bar ---------- */
+  // Outside-click-to-close handler for the quality popover. Bound ONCE at boot
+  // (not per renderTopbar) — renderTopbar re-runs on every route change, and a
+  // document-level listener added there would accumulate one per route.
+  function onDocClick(e) {
+    var qPop = document.getElementById('quality-pop');
+    if (!qPop || qPop.hidden) return;
+    if (!qPop.contains(e.target)) {
+      qPop.hidden = true;
+      var qBtn = document.getElementById('quality-btn');
+      if (qBtn) qBtn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   function renderTopbar(activePath) {
     var el = document.getElementById('topbar');
     var links = NAV.map(function (n) {
@@ -110,12 +123,6 @@
     if (rmOpt) rmOpt.addEventListener('click', function (e) {
       e.stopPropagation();
       syncRmLabel(window.MawaeSimBridge.toggleReducedMotion());
-    });
-    document.addEventListener('click', function (e) {
-      if (!qPop.hidden && !qPop.contains(e.target)) {
-        qPop.hidden = true;
-        qBtn.setAttribute('aria-expanded', 'false');
-      }
     });
     window.MawaeSimBridge.setQuality(savedQ); // forward persisted choice to sim
   }
@@ -259,6 +266,9 @@
       window.MawaeSimBridge.setFocus(false);
     }
   });
+
+  /* Quality popover outside-click close — bound once, survives route changes. */
+  document.addEventListener('click', onDocClick);
 
   /* ---------- boot ---------- */
   renderFooter();
