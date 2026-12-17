@@ -540,6 +540,35 @@
   }
 
   // ============================================================== INSPECTOR =
+  // Tech tree panel CSS — injected at runtime so sim.html stays untouched.
+  (function injectTechTreeCss() {
+    try {
+      const el = document.createElement('style');
+      el.id = 'tech-tree-css';
+      el.textContent = `
+  .tech-panel { margin-top: 6px; border: 1px solid rgba(227, 37, 107, 0.28); border-radius: 4px; padding: 6px 7px; background: rgba(255, 217, 229, 0.03); }
+  .tech-head { display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding-bottom: 4px; border-bottom: 1px solid rgba(227, 37, 107, 0.28); }
+  .tech-pts { font-size: 9px; letter-spacing: 0.04em; }
+  .tech-research { display: flex; justify-content: space-between; gap: 6px; font-size: 9px; margin: 5px 0 3px; }
+  .tech-research-name { opacity: 0.9; }
+  .tech-research-meta { opacity: 0.66; }
+  .insp-bar-fill.tech { background: #42d4f5; }
+  .tech-branches { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+  .tech-branch { border-left: 2px solid rgba(227, 37, 107, 0.4); padding-left: 6px; }
+  .tech-branch-head { font-size: 8px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.72; margin-bottom: 2px; }
+  .tech-node { display: flex; justify-content: space-between; gap: 6px; font-size: 9px; padding: 1px 4px; border-radius: 2px; margin-left: 4px; position: relative; }
+  .tech-node::before { content: ''; position: absolute; left: -6px; top: 50%; width: 5px; height: 1px; background: rgba(227, 37, 107, 0.35); }
+  .tech-node.locked { opacity: 0.42; }
+  .tech-node.available { background: rgba(255, 217, 229, 0.06); }
+  .tech-node.unlocked { background: rgba(82, 224, 124, 0.14); color: #9df5b8; }
+  .tech-node.researching { background: rgba(66, 212, 245, 0.16); color: #bdeffb; }
+  .tech-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tech-node-state { flex: 0 0 auto; font-size: 8px; opacity: 0.85; }
+`;
+      document.head.appendChild(el);
+    } catch (_) { /* CSS injection must never break the UI */ }
+  })();
+
   const inspectorEl = document.getElementById('inspector');
   const inspectorToggleBtn = document.getElementById('inspector-toggle');
   const inspectorBodyEl = document.getElementById('inspector-body');
@@ -781,6 +810,7 @@
       war: buildWarSnapshot(col),
       strategy: buildStrategySnapshot(col),
       brain: buildBrainSnapshot(col),
+      tech: buildTechSnapshot(col),
       guardSquadSize
     };
   }
@@ -814,6 +844,86 @@
     const label = S.archetypeLabel(idx);
     if (!label) return null;
     return { key: label, label, weight: +(col.fitnessEMA || 0).toFixed(2) };
+  }
+
+  // Tech snapshot for the inspector tree (only built when the inspector renders).
+  function buildTechSnapshot(col) {
+    if (!col || !col.tech || !S.CFG.sim.techEnabled || !S.TECH_NODES) return null;
+    const t = col.tech;
+    const nodes = S.TECH_NODES.map((n) => ({
+      id: n.id,
+      name: n.name,
+      branch: n.branch,
+      unlocked: t.unlocked.has(n.id),
+      researchable: S.canResearchTech ? S.canResearchTech(col, n.id) : false,
+      cost: S.techCostOf ? S.techCostOf(col, n.id) : 0
+    }));
+    const r = t.researching;
+    return {
+      nodes,
+      unlockedCount: t.unlocked.size,
+      researchPts: +Math.max(0, t.researchPts).toFixed(1),
+      researching: r ? {
+        id: r.id,
+        name: (S.TECH_BY_ID[r.id] && S.TECH_BY_ID[r.id].name) || r.id,
+        progress: Math.round(S.clampNum(r.progress, 0, 1) * 100),
+        cost: S.techCostOf ? +S.techCostOf(col, r.id).toFixed(1) : 0
+      } : null,
+      labCell: (t.labCell !== null && t.labCell !== undefined)
+    };
+  }
+
+  // Tech tree panel: 4 branches as a tree, nodes light up when unlocked,
+  // current research shows a progress bar. Gated: only rendered from the
+  // colony inspector (no hot-path cost).
+  function buildTechTreeHtml(tech, colonyColor) {
+    if (!tech) return '';
+    const accent = escapeHtml(colonyColor || '#e3256b');
+    const research = tech.researching
+      ? `<div class="tech-research">
+           <span class="tech-research-name">Researching: ${escapeHtml(tech.researching.name)}</span>
+           <span class="tech-research-meta">${tech.researching.cost} pts</span>
+         </div>
+         <div class="insp-bar"><div class="insp-bar-fill tech" style="width:${tech.researching.progress}%"></div></div>`
+      : '<div class="tech-research"><span class="tech-research-name" style="opacity:0.6">No active research</span></div>';
+    let branchesHtml = '';
+    for (let bi = 0; bi < S.TECH_BRANCHES.length; bi++) {
+      const br = S.TECH_BRANCHES[bi];
+      let rows = '';
+      for (let ni = 0; ni < tech.nodes.length; ni++) {
+        const n = tech.nodes[ni];
+        if (n.branch !== br.key) continue;
+        let cls = 'tech-node locked';
+        let badge = '—';
+        if (tech.researching && tech.researching.id === n.id) {
+          cls = 'tech-node researching';
+          badge = tech.researching.progress + '%';
+        } else if (n.unlocked) {
+          cls = 'tech-node unlocked';
+          badge = '✓';
+        } else if (n.researchable) {
+          cls = 'tech-node available';
+          badge = Math.round(n.cost) + 'p';
+        }
+        rows += `<div class="${cls}" title="${escapeHtml(n.name)}">
+          <span class="tech-node-name">${escapeHtml(n.name)}</span>
+          <span class="tech-node-state">${badge}</span>
+        </div>`;
+      }
+      branchesHtml += `<div class="tech-branch">
+        <div class="tech-branch-head">${escapeHtml(br.label)}</div>
+        ${rows}
+      </div>`;
+    }
+    return `<div class="tech-panel">
+      <div class="tech-head">
+        <span>Tech Tree</span>
+        <span class="tech-pts" style="color:${accent}">pts ${tech.researchPts}</span>
+        <span style="margin-left:auto;font-size:8px;opacity:0.7">${tech.unlockedCount}/${S.TECH_NODES.length} unlocked</span>
+      </div>
+      ${research}
+      <div class="tech-branches">${branchesHtml}</div>
+    </div>`;
   }
 
   // Brain view snapshot: levers, recent mutation deltas, fitness history.
@@ -1099,6 +1209,7 @@
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Gen</span><span class="v">${colSnap.brain ? (colSnap.brain.gen + (colSnap.brain.parentId !== null ? ' · child of #' + colSnap.brain.parentId : '')) : '—'}</span></div>
           </div>
           ${buildBrainPanelHtml(colSnap.brain)}
+          ${buildTechTreeHtml(colSnap.tech, colSnap.color)}
           <div class="insp-actions">
             <button type="button" class="insp-btn" data-insp-act="center-colony" data-col-idx="${colSnap.index}">Center on nest</button>
           </div>

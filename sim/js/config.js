@@ -275,7 +275,34 @@
       tunnelDamagePerCell: 10.0,   // HP removed per chew cycle (fixed; wall dies after ~4 cycles)
       tunnelDetourRatio: 1.5,      // if a detour is <= this x straight-line, go around instead of tunneling
       ownWallTunnelPenalty: 8.0,   // cost multiplier for chewing the colony's OWN walls (heavily discouraged default)
-      tunnelSenseR: 26.0           // sim cells: wall search radius around a blocked forager
+      tunnelSenseR: 26.0,          // sim cells: wall search radius around a blocked forager
+      // --- WORKSTREAM A: tech tree (node registry lives in TECH_NODES below) ---
+      techEnabled: true,           // master switch for the tech system
+      researchFoodRate: 0.05,      // researchPts gained per food unit spent by lab-assigned workers
+      techReserveAnts: 3,          // conversion throttle: surplus must exceed foodPerAnt * techReserveAnts (spec §2)
+      techReserveMargin: 8,        // extra food units above the reserve that must exist before converting (keeps conversion bounded)
+      techSpendRate: 0.02,         // share of surplus food converted to research points per step (rate = min(maxSpendPerSec, surplus * techSpendRate))
+      techMaxSpendPerSec: 0.6,     // cap on food units/s converted into research points
+      techCostScale: 0.20,         // node cost escalation: baseCost * (1 + techCostScale * unlocked.size)
+      techStealFraction: 0.30,     // raiders steal this fraction of the victim's unspent researchPts
+      techStealDiscount: 0.50,     // victim's already-unlocked nodes get this discount when a raider siphons its lab
+      techRespawnSpeedMult: 2.0,   // respawn catch-up: research conversion multiplier while unlocked count < world median
+      techLabDist: 6,              // sim cells from home for the auto-placed research lab at colony start
+      techLabMaxRetries: 8,        // outward search steps before giving up on a lab placement
+      techChoiceNoise: 0.06,       // small random jitter added to AI tech-choice scores (tie-break diversity)
+      techCost: {
+        // FORTIFICATION
+        fort_watchtower: 10, fort_reinforced: 14, fort_traps: 18, fort_turret: 26,
+        fort_maze: 16, fort_oneway: 22, fort_decoy: 20,
+        // PROJECTION
+        proj_sappers: 12, proj_saboteur: 18, proj_mortar: 28, proj_breach: 24,
+        proj_pillage: 16, proj_smoke: 18,
+        // BROOD
+        brood_scout: 10, brood_leader: 20, brood_bodyguard: 22, brood_broodmother: 26, brood_nursery: 24,
+        // MYCO
+        myco_lab: 0, myco_spores: 12, myco_farmnet: 16, myco_overclock: 24,
+        myco_vault: 14, myco_traplab: 20
+      }
     },
 
     // --- colonies (multi-colony capable; ships with 1 enabled) ------------
@@ -329,4 +356,56 @@
   S.INTRO_SECS = INTRO_SECS;
   const EFFECTS = { erase: 0, reveal: 1, ripple: 2, none: 3 };
   S.EFFECTS = EFFECTS;
+
+  // ---------------------------------------------------------------- tech tree
+  // === TECH NODE REGISTRY — docs/tech-tree-spec.md §0, THE CONTRACT ===
+  // Stable string IDs; prereqs are ALL-must-be-unlocked. Exactly 2 cross-edges:
+  //   fort_turret needs myco_spores (bio-acid ammo), proj_mortar needs brood_scout
+  //   (forward spotters outrange walls). No stat-boost nodes — each node unlocks
+  //   a tangible capability (built by the parallel structure/unit workstreams).
+  // depth is only used for split inheritance ("drop the deepest node"), so it is
+  // derived from the longest prereq chain below; keep it in sync if the table changes.
+  const TECH_NODES = [
+    // FORTIFICATION
+    { id: 'fort_watchtower', name: 'Watchtower',        branch: 'fort', depth: 1, prereq: [] },
+    { id: 'fort_reinforced', name: 'Reinforced Walls',  branch: 'fort', depth: 2, prereq: ['fort_watchtower'] },
+    { id: 'fort_traps',      name: 'Traps',             branch: 'fort', depth: 3, prereq: ['fort_reinforced'] },
+    { id: 'fort_turret',     name: 'Turret',            branch: 'fort', depth: 4, prereq: ['fort_traps', 'myco_spores'] },
+    { id: 'fort_maze',       name: 'Maze Walls',        branch: 'fort', depth: 2, prereq: ['fort_watchtower'] },
+    { id: 'fort_oneway',     name: 'One-Way Gates',     branch: 'fort', depth: 3, prereq: ['fort_maze'] },
+    { id: 'fort_decoy',      name: 'Decoy Beacon',      branch: 'fort', depth: 4, prereq: ['fort_oneway'] },
+    // PROJECTION
+    { id: 'proj_sappers',    name: 'Field Engineering', branch: 'proj', depth: 1, prereq: [] },
+    { id: 'proj_saboteur',   name: 'Saboteur',          branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
+    { id: 'proj_mortar',     name: 'Acid Mortar',       branch: 'proj', depth: 3, prereq: ['proj_saboteur', 'brood_scout'] },
+    { id: 'proj_breach',     name: 'Breach Charges',    branch: 'proj', depth: 4, prereq: ['proj_mortar'] },
+    { id: 'proj_pillage',    name: 'Lab Siphon',        branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
+    { id: 'proj_smoke',      name: 'Spore Cloud',       branch: 'proj', depth: 3, prereq: ['proj_pillage'] },
+    // BROOD
+    { id: 'brood_scout',     name: 'Scout',             branch: 'brood', depth: 1, prereq: [] },
+    { id: 'brood_leader',    name: 'Leader',            branch: 'brood', depth: 2, prereq: ['brood_scout'] },
+    { id: 'brood_bodyguard', name: 'Shieldguard',       branch: 'brood', depth: 3, prereq: ['brood_leader'] },
+    { id: 'brood_broodmother', name: 'Broodmother',     branch: 'brood', depth: 2, prereq: ['brood_scout'] },
+    { id: 'brood_nursery',   name: 'Field Hatchery',    branch: 'brood', depth: 3, prereq: ['brood_broodmother'] },
+    // MYCO
+    { id: 'myco_lab',        name: 'Research Lab',      branch: 'myco', depth: 1, prereq: [] }, // unlocked from start; auto-placed
+    { id: 'myco_spores',     name: 'Cultivated Spores', branch: 'myco', depth: 2, prereq: ['myco_lab'] },
+    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 3, prereq: ['myco_spores'] },
+    { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 4, prereq: ['myco_farmnet'] },
+    { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 2, prereq: ['myco_lab'] },
+    { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 3, prereq: ['myco_vault'] }
+  ];
+  S.TECH_NODES = TECH_NODES;
+  // Lookup maps (O(1) reads; rebuilt once at load).
+  const TECH_BY_ID = {};
+  for (let i = 0; i < TECH_NODES.length; i++) TECH_BY_ID[TECH_NODES[i].id] = TECH_NODES[i];
+  S.TECH_BY_ID = TECH_BY_ID;
+  // Branch order for the tree UI.
+  const TECH_BRANCHES = [
+    { key: 'fort',  label: 'Fortification' },
+    { key: 'proj',  label: 'Projection' },
+    { key: 'brood', label: 'Brood' },
+    { key: 'myco',  label: 'Mycology' }
+  ];
+  S.TECH_BRANCHES = TECH_BRANCHES;
 })();

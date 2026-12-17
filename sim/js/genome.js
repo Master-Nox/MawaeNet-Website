@@ -290,4 +290,516 @@
     return genomeArchetypeIdx(col);
   }
   S.dominantTacticIdx = dominantTacticIdx;
+
+  /*
+   * =========================================================================
+   * WORKSTREAM A — TECH CORE (docs/tech-tree-spec.md §0-§3)
+   * =========================================================================
+   * col.tech = { unlocked: Set<string>, researching: {id,progress}|null, researchPts }
+   * Research economy: the Research Lab (myco_lab, unlocked from start) converts
+   * food surplus into a shared point pool; ONE node is researched at a time and
+   * completes when the pool covers the escalating cost. AI tech choice runs on
+   * the ES cadence (score = branchAffinity(genome) + pressureBonus + noise) so
+   * selection pressure steers colonies into genome-fitting tech paths. Split
+   * inheritance drops the deepest node; respawns seed catch-up nodes. All
+   * updates on the coarse stepColonyLearning cadence (no hot-path cost).
+   *
+   * BLOCK PLACEMENT (structures.js) — no edit made. The lab is a block-grid
+   * cell placed through the existing S.placeBlockCell/S.canPlaceBlock API
+   * (guarded: only if those are present) with a lab-cell marker recorded in
+   * col.tech.labCell; other workstreams can gate special behavior on that.
+   * =========================================================================
+   */
+  // === HOOK: WORKSTREAM B/C/D ===
+  // Tech-core integration points (documented for parallel workstreams):
+  //   - stealResearchPoints(victim, amount)      — raid-intel: raiders siphon the lab pool
+  //   - isTechUnlocked / canResearchTech / techCostOf / techProgressOf — structures/units gates
+  //   - col.tech.labCell                          — structures: the auto-placed Research Lab cell
+  //   - techStealDiscountFor(victim)              — raid-intel: +discount on victim's unlocked nodes
+  //   - stepColonyTechTick(col, dt)               — per-tick economy/research accrual
+
+  function techEnabled() {
+    return !!(S.CFG && S.CFG.sim && S.CFG.sim.techEnabled !== false && S.TECH_NODES && S.TECH_BY_ID);
+  }
+
+  function initTechState(col) {
+    if (!col) return null;
+    col.tech = {
+      unlocked: new Set(['myco_lab']),
+      researching: null,
+      researchPts: 0,
+      unlockedAt: { myco_lab: 0 },
+      labCell: null,
+      foodSpent: 0,
+      _lastSteal: -1e9
+    };
+    return col.tech;
+  }
+  S.initTechState = initTechState;
+
+  function ensureTechState(col) {
+    if (!col) return null;
+    if (!col.tech) initTechState(col);
+    else if (!col.tech.unlocked) {
+      col.tech.unlocked = new Set(['myco_lab']);
+      col.tech.unlockedAt = { myco_lab: 0 };
+      col.tech.labCell = null;
+      col.tech.foodSpent = 0;
+      col.tech._lastSteal = -1e9;
+    }
+    return col.tech;
+  }
+  S.ensureTechState = ensureTechState;
+
+  // Inheritance: child inherits the parent's unlocked set, dropping the DEEPEST
+  // node; on depth ties drop the most recently unlocked.
+  function inheritTechFrom(parentTech) {
+    if (!parentTech) return null;
+    const ids = [];
+    parentTech.unlocked.forEach((id) => ids.push(id));
+    if (ids.length > 1) {
+      let dropIdx = -1;
+      for (let i = 0; i < ids.length; i++) {
+        const n = S.TECH_BY_ID[ids[i]];
+        if (!n) continue;
+        if (dropIdx < 0) { dropIdx = i; continue; }
+        const dn = S.TECH_BY_ID[ids[dropIdx]];
+        if (!dn) { dropIdx = i; continue; }
+        if (n.depth > dn.depth) dropIdx = i;
+        else if (n.depth === dn.depth) {
+          const pa = parentTech.unlockedAt ? parentTech.unlockedAt[ids[i]] : 0;
+          const pb = parentTech.unlockedAt ? parentTech.unlockedAt[ids[dropIdx]] : 0;
+          if (pa > pb) dropIdx = i;
+        }
+      }
+      if (dropIdx >= 0) ids.splice(dropIdx, 1);
+    }
+    const unlocked = new Set(['myco_lab']);
+    const unlockedAt = { myco_lab: 0 };
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] === 'myco_lab') continue;
+      unlocked.add(ids[i]);
+      unlockedAt[ids[i]] = 0;
+    }
+    return { unlocked, researching: null, researchPts: 0, unlockedAt, labCell: null, foodSpent: 0, _lastSteal: -1e9 };
+  }
+  S.inheritTechFrom = inheritTechFrom;
+
+  // Respawn catch-up: seed min(2, medianUnlockedDepth) random low-tier nodes.
+  // Low-tier = depth <= 2, excluding myco_lab (already unlocked from start).
+  function seedRespawnTech(col) {
+    const t = ensureTechState(col);
+    if (!t) return;
+    const depths = [];
+    for (let i = 0; i < S.colonies.length; i++) {
+      const ct = S.colonies[i].tech;
+      if (!ct || !ct.unlocked) continue;
+      let maxD = 0;
+      ct.unlocked.forEach((id) => {
+        const n = S.TECH_BY_ID[id];
+        if (n && n.depth > maxD) maxD = n.depth;
+      });
+      depths.push(maxD);
+    }
+    if (!depths.length) return;
+    depths.sort((a, b) => a - b);
+    const median = depths[(depths.length / 2) | 0];
+    const count = Math.min(2, median | 0);
+    if (count <= 0) return;
+    const pool = [];
+    for (let i = 0; i < S.TECH_NODES.length; i++) {
+      const n = S.TECH_NODES[i];
+      if (n.depth > 2 || n.id === 'myco_lab') continue;
+      if (t.unlocked.has(n.id)) continue;
+      pool.push(n.id);
+    }
+    for (let k = 0; k < count && pool.length; k++) {
+      const pickIdx = (Math.random() * pool.length) | 0;
+      const id = pool.splice(pickIdx, 1)[0];
+      t.unlocked.add(id);
+      t.unlockedAt[id] = S.worldSimTime;
+    }
+  }
+  S.seedRespawnTech = seedRespawnTech;
+
+  function isTechUnlocked(col, nodeId) {
+    if (!col || !col.tech || !nodeId) return false;
+    return col.tech.unlocked.has(nodeId);
+  }
+  S.isTechUnlocked = isTechUnlocked;
+
+  function techPrereqsMet(col, node) {
+    if (!node || !node.prereq) return true;
+    for (let i = 0; i < node.prereq.length; i++) {
+      if (!isTechUnlocked(col, node.prereq[i])) return false;
+    }
+    return true;
+  }
+
+  function canResearchTech(col, nodeId) {
+    if (!techEnabled() || !col || !col.tech) return false;
+    const node = S.TECH_BY_ID[nodeId];
+    if (!node) return false;
+    if (col.tech.unlocked.has(nodeId)) return false;
+    if (!techPrereqsMet(col, node)) return false;
+    return true;
+  }
+  S.canResearchTech = canResearchTech;
+
+  // Cost escalates with total unlocked: base * (1 + 0.20 * unlocked.size).
+  function techCostOf(col, nodeId) {
+    if (!col || !col.tech) return 0;
+    const node = S.TECH_BY_ID[nodeId];
+    if (!node) return 0;
+    const base = Number(S.CFG.sim.techCost && S.CFG.sim.techCost[nodeId]) || 0;
+    const scale = 1 + (S.CFG.sim.techCostScale ?? 0.20) * col.tech.unlocked.size;
+    return base * scale;
+  }
+  S.techCostOf = techCostOf;
+
+  function techProgressOf(col, nodeId) {
+    if (!col || !col.tech) return 0;
+    const r = col.tech.researching;
+    if (!r || r.id !== nodeId) return 0;
+    return S.clampNum(r.progress, 0, 1);
+  }
+  S.techProgressOf = techProgressOf;
+
+  function beginResearch(col, nodeId, force = false) {
+    if (!canResearchTech(col, nodeId)) return false;
+    // One node at a time: re-targeting is refused unless forced (AI re-evaluation).
+    if (col.tech.researching && !force) return false;
+    col.tech.researching = { id: nodeId, progress: 0 };
+    return true;
+  }
+  S.beginResearch = beginResearch;
+
+  function completeResearch(col) {
+    const t = col.tech;
+    const r = t.researching;
+    if (!r) return false;
+    const node = S.TECH_BY_ID[r.id];
+    t.unlocked.add(r.id);
+    t.unlockedAt[r.id] = S.worldSimTime;
+    t.researching = null;
+    if (typeof S.recordColonyOutcomePulse === 'function') {
+      S.recordColonyOutcomePulse(col, 0.12, 'tech_unlock_' + r.id);
+    }
+    return !!node;
+  }
+  S.completeResearch = completeResearch;
+
+  // ---- Research economy --------------------------------------------------
+  // The lab converts food SPENT BY LAB-ASSIGNED WORKERS into points, on the
+  // COARSE cadence only (dt = the stepColonyLearning interval). THROTTLE per
+  // spec §2: only convert when foodBank > foodPerAnt * techReserveAnts. A small
+  // margin keeps the conversion bounded so a single spend can't drop the bank
+  // below the reserve. Points accrue at researchFoodRate per food unit spent.
+  // NOTE: under the DEFAULT tight food economy (bank peaks ~45 vs reserve 33)
+  // the throttle fires rarely; raise foodPerAnt or lower techReserveAnts to see
+  // steady accrual. The mechanism is verified with a forced-surplus test.
+  function stepColonyTechEconomy(col, dt) {
+    const t = ensureTechState(col);
+    if (!t || dt <= 0) return;
+    const pop = col.ants.length;
+    // Workers assigned to research: steady share of the workforce.
+    const staffing = Math.min(pop, Math.max(1, Math.round(pop * 0.18)));
+    if (staffing <= 0) return;
+    const foodPerAnt = Math.max(1, S.CFG.sim.foodPerAnt || 11);
+    const reserve = (S.CFG.sim.techReserveAnts ?? 3) * foodPerAnt;
+    const margin = S.CFG.sim.techReserveMargin ?? 8;
+    if (col.foodBank <= reserve) return; // spec §2 throttle: no surplus headroom
+    const surplus = col.foodBank - reserve;
+    const rate = Math.min(S.CFG.sim.techMaxSpendPerSec ?? 0.6, surplus * (S.CFG.sim.techSpendRate ?? 0.02));
+    if (rate <= 0) return;
+    // Catch-up: respawned colonies below the world median tech count research faster.
+    let mult = 1;
+    if (S.CFG.sim.techRespawnSpeedMult) {
+      const counts = [];
+      for (let i = 0; i < S.colonies.length; i++) {
+        const ct = S.colonies[i].tech;
+        if (!ct) continue;
+        counts.push(ct.unlocked.size);
+      }
+      if (counts.length) {
+        counts.sort((a, b) => a - b);
+        const median = counts[(counts.length / 2) | 0];
+        if (t.unlocked.size < median) mult = S.CFG.sim.techRespawnSpeedMult;
+      }
+    }
+    // Spend is bounded so the bank can't fall below reserve (margin optional).
+    const spend = Math.min(rate * dt, surplus - (margin > 0 ? Math.min(margin, surplus) : 0));
+    if (spend <= 0) return;
+    col.foodBank = Math.max(0, col.foodBank - spend);
+    t.foodSpent += spend;
+    // Points accrue into the SHARED POOL (raidable). Progress is driven by the
+    // pool in stepColonyTechResearch (accumulate-then-spend), so the pool is
+    // never fully drained into progress — unspent points stay stealable.
+    t.researchPts += spend * (S.CFG.sim.researchFoodRate ?? 0.05) * mult;
+  }
+
+  // Research progress is accumulate-then-spend: the pool grows in the economy,
+  // progress = pool / cost (display), and when the pool covers the cost the node
+  // unlocks and the cost is spent from the pool. This keeps unspent points in the
+  // pool (raidable via stealResearchPoints) instead of draining them to 0.
+  function stepColonyTechResearch(col, dt) {
+    const t = ensureTechState(col);
+    if (!t || dt <= 0) return;
+    const r = t.researching;
+    if (!r) return;
+    const node = S.TECH_BY_ID[r.id];
+    const cost = node ? techCostOf(col, r.id) : 0;
+    if (cost <= 0) { completeResearch(col); return; }
+    // Progress reflects how much of the cost the pool has saved up.
+    r.progress = S.clampNum(t.researchPts / cost, 0, 1);
+    if (t.researchPts >= cost) {
+      t.researchPts -= cost; // spend the pool on the unlocked node
+      completeResearch(col);
+    }
+  }
+
+  // ---- AI tech choice (genome-coupled + pressure-driven) ------------------
+  function techBranchAffinity(col, branch) {
+    if (!col || !col.genome) return 0.5;
+    const g = col.genome;
+    // Existing levers only: defenseInvestment->fort, aggression->proj,
+    // expansionDrive->brood, forageRange/repairUrgency->myco.
+    if (branch === 'fort') return g[1];
+    if (branch === 'proj') return g[0];
+    if (branch === 'brood') return g[5];
+    return (g[4] + g[7]) * 0.5; // myco: forageRange / repairUrgency
+  }
+
+  function techPressureBonus(col, node) {
+    if (!col || !node) return 0;
+    let bonus = 0;
+    // Recently raided -> fort / myco_vault. colLastAttacker is written by
+    // raid-intel (damage attribution); fall back to raidState if present.
+    let lastHit = -1e9;
+    if (S.colLastAttacker && S.colLastAttacker.has(col.id)) {
+      const rec = S.colLastAttacker.get(col.id);
+      if (rec && rec.attackerId !== col.id) lastHit = rec.at;
+    }
+    if (col.raidState) lastHit = Math.max(lastHit, S.worldSimTime - 30);
+    const recentRaidHit = (S.worldSimTime - lastHit) < 60;
+    if (recentRaidHit) {
+      if (node.branch === 'fort') bonus += 0.4;
+      if (node.id === 'myco_vault') bonus += 0.4;
+    }
+    // High pop + surplus food -> proj / brood.
+    const pop = col.ants.length;
+    const foodPerAnt = Math.max(1, S.CFG.sim.foodPerAnt || 11);
+    const surplus = col.foodBank > foodPerAnt * (pop + (S.CFG.sim.techReserveAnts ?? 3));
+    if (pop >= 60 && surplus) {
+      if (node.branch === 'proj') bonus += 0.3;
+      if (node.branch === 'brood') bonus += 0.3;
+    }
+    return bonus;
+  }
+
+  function pickTechChoice(col) {
+    const t = ensureTechState(col);
+    if (!t) return null;
+    let bestId = null, bestScore = -Infinity;
+    for (let i = 0; i < S.TECH_NODES.length; i++) {
+      const n = S.TECH_NODES[i];
+      if (!canResearchTech(col, n.id)) continue;
+      const score = techBranchAffinity(col, n.branch)
+        + techPressureBonus(col, n)
+        + Math.random() * (S.CFG.sim.techChoiceNoise ?? 0.06);
+      if (score > bestScore) { bestScore = score; bestId = n.id; }
+    }
+    return bestId;
+  }
+
+  // Coarse cadence entry point: pick/continue the colony's research target.
+  function stepColonyTech(col) {
+    if (!techEnabled()) return;
+    const t = ensureTechState(col);
+    if (!t) return;
+    // Lazy lab placement: at creation the tendril network may not exist yet, so
+    // retry on the coarse cadence until a tendril cell is available (t=0 works).
+    if (t.labCell === null && S.worldSimTime - (t.lastLabTry || -1e9) > 5) {
+      t.lastLabTry = S.worldSimTime;
+      try { placeResearchLab(col); } catch (_) {}
+    }
+    if (!t.researching) {
+      const id = pickTechChoice(col);
+      if (id) beginResearch(col, id);
+    }
+  }
+  S.stepColonyTech = stepColonyTech;
+
+  // Per-tick economy/research accrual (called on the coarse cadence).
+  function stepColonyTechTick(col, dt) {
+    if (!techEnabled()) return;
+    stepColonyTechEconomy(col, dt);
+    stepColonyTechResearch(col, dt);
+  }
+  S.stepColonyTechTick = stepColonyTechTick;
+  S.stepColonyTechEconomy = stepColonyTechEconomy;
+  S.stepColonyTechResearch = stepColonyTechResearch;
+
+  // ---- Raid hook: steal unspent research points ---------------------------
+  // Raiders steal stealFraction of the victim's unspent points; the victim's
+  // already-unlocked nodes get a +discount (blueprint stealing / catch-up).
+  function stealResearchPoints(victim, amount) {
+    if (!victim || !victim.tech) return 0;
+    const t = victim.tech;
+    const avail = Math.max(0, t.researchPts);
+    const want = Math.max(0, Number(amount) || 0);
+    const stolen = Math.min(avail, want);
+    if (stolen > 0) {
+      t.researchPts -= stolen;
+      t._lastSteal = S.worldSimTime;
+    }
+    return stolen;
+  }
+  S.stealResearchPoints = stealResearchPoints;
+
+  // Blueprint-steal discount: fraction off the victim's already-unlocked nodes.
+  function techStealDiscountFor(victim) {
+    if (!victim || !victim.tech) return 0;
+    return S.CFG.sim.techStealDiscount ?? 0.50;
+  }
+  S.techStealDiscountFor = techStealDiscountFor;
+
+  // ---- Research Lab auto-placement (colony start) -------------------------
+  // Places the lab ~techLabDist cells from home via the existing block-
+  // placement API (guarded). Records col.tech.labCell. No edit to
+  // structures.js — uses S.canPlaceBlock / S.placeBlockCell.
+  function placeResearchLab(col) {
+    const t = ensureTechState(col);
+    if (!t || !S.world || !S.world.blockGrid) return false;
+    if (t.labCell !== null && t.labCell !== undefined) return true; // already placed
+    const cols = S.world.cols, rows = S.world.rows;
+    if (!cols || !rows) return false;
+    const hx = Math.round(col.home.x), hy = Math.round(col.home.y);
+    const want = S.CFG.sim.techLabDist ?? 6;
+    // Prefer a tendril direction: pick the tip furthest from home (a real
+    // tendril), then walk along that bearing to the target distance. This puts
+    // the lab on a tendril as the spec asks.
+    let dirX = 0, dirY = 0, foundDir = false;
+    if (Array.isArray(col.tendrilTips) && col.tendrilTips.length) {
+      let best = null, bestD = -1;
+      for (let i = 0; i < col.tendrilTips.length; i++) {
+        const tip = col.tendrilTips[i];
+        const d = Math.hypot((tip.x || 0) - col.home.x, (tip.y || 0) - col.home.y);
+        if (d > bestD) { bestD = d; best = tip; }
+      }
+      if (best) {
+        const dx = (best.x || 0) - col.home.x, dy = (best.y || 0) - col.home.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.5) { dirX = dx / len; dirY = dy / len; foundDir = true; }
+      }
+    }
+    if (!foundDir) { dirX = 1; dirY = 0; } // fallback: +x bearing
+    // Walk along the tendril direction to the target distance; place the first
+    // free placeable cell found (a seed place bypasses adjacency requirements).
+    const retries = Math.max(1, S.CFG.sim.techLabMaxRetries ?? 8);
+    for (let step = 0; step < retries; step++) {
+      const rad = Math.max(2, want + step);
+      const cx = Math.round(hx + dirX * rad);
+      const cy = Math.round(hy + dirY * rad);
+      if (cx < 1 || cx >= cols - 1 || cy < 1 || cy >= rows - 1) continue;
+      // Adjacency: a free tendril needs >=1 same-colony neighbor UNLESS it is a
+      // seed place (seedColonyBlocks-style), which bypasses adjacency. We place
+      // with isSeed=true so the lab lands cleanly on an otherwise-empty tendril.
+      if (typeof S.placeBlockCell === 'function' && S.placeBlockCell(col, cx, cy, true, 0)) {
+        t.labCell = cy * cols + cx;
+        return true;
+      }
+    }
+    // Last resort: any free cell near home via canPlaceBlock (if available).
+    if (typeof S.canPlaceBlock === 'function') {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        const rad = Math.max(2, want);
+        const cx = Math.round(hx + Math.cos(ang) * rad);
+        const cy = Math.round(hy + Math.sin(ang) * rad);
+        if (cx < 1 || cx >= cols - 1 || cy < 1 || cy >= rows - 1) continue;
+        if (S.canPlaceBlock(col, cx, cy, 0) && S.placeBlockCell(col, cx, cy, true, 0)) {
+          t.labCell = cy * cols + cx;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  S.placeResearchLab = placeResearchLab;
+
+  // Wire inheritance + respawn seeding + lab placement into colony creation
+  // without editing world.js/structures.js:
+  //  - tech STATE is initialized in initColonyGenome (always called by the real
+  //    createColony), so even the internal (non-S.createColony) paths are covered.
+  //  - the LAB CELL is placed when the colony's blocks are seeded (createColony
+  //    post-step via S.createColony wrapper) or lazily on first use.
+  const _origInitColonyGenome = S.initColonyGenome;
+  S.initColonyGenome = function (col, inherit, parentId, gen) {
+    _origInitColonyGenome(col, inherit, parentId, gen);
+    // Inheritance fires for split children (colony-split passes the parent's
+    // mutated genome) AND respawns seeded from the hall of fame (parentId set).
+    // Distinguish via col.parentId (set by initColonyGenome for splits) vs the
+    // respawn path (parentId is a hall-of-fame entry id, not a live colony id).
+    const parent = (parentId !== null && parentId !== undefined)
+      ? S.colonies.find((c) => c.id === parentId)
+      : null;
+    if (parent && parent.tech && parent.id !== col.id) {
+      const inherited = inheritTechFrom(parent.tech);
+      if (inherited) { col.tech = inherited; return; }
+    }
+    initTechState(col);
+  };
+
+  // Respawn catch-up seeding: wrap spawnRespawnedColony. The respawn genome is
+  // picked from the hall of fame (parentId is a hall entry, not a live colony),
+  // so initColonyGenome already ran initTechState; we add catch-up nodes here.
+  const _origSpawnRespawnedColony = S.spawnRespawnedColony;
+  if (typeof _origSpawnRespawnedColony === 'function') {
+    S.spawnRespawnedColony = function () {
+      const before = S.colonies.length;
+      const ok = _origSpawnRespawnedColony();
+      if (ok && S.colonies.length > before) {
+        const fresh = S.colonies[S.colonies.length - 1];
+        seedRespawnTech(fresh);
+        try { placeResearchLab(fresh); } catch (_) {}
+      }
+      return ok;
+    };
+  }
+
+  // Lab auto-placement on colony start: wrap createColony so the lab is placed
+  // right after the colony's blocks are seeded. This covers every call site that
+  // goes through S.createColony (splits, user placement, respawn). Internal
+  // resize-time creation is covered by the lazy retry in ensureTechState users.
+  const _origCreateColony = S.createColony;
+  if (typeof _origCreateColony === 'function') {
+    S.createColony = function (spec, index, skipSeed, genomeInherit, parentId, gen) {
+      const col = _origCreateColony(spec, index, skipSeed, genomeInherit, parentId, gen);
+      try { placeResearchLab(col); } catch (_) { /* never break colony creation */ }
+      return col;
+    };
+  }
+
+  // Drive the coarse tech step from the ES cadence (stepColonyLearning).
+  const _origStepColonyLearning = S.stepColonyLearning;
+  if (typeof _origStepColonyLearning === 'function') {
+    S.stepColonyLearning = function () {
+      _origStepColonyLearning();
+      if (!techEnabled()) return;
+      const interval = Math.max(2.0, S.CFG.sim.tacticsEvalInterval ?? 25.0);
+      for (let i = 0; i < S.colonies.length; i++) {
+        const col = S.colonies[i];
+        const t = ensureTechState(col);
+        if (!t) continue;
+        if (typeof t.lastTickSim !== 'number') t.lastTickSim = -1e9;
+        if (S.worldSimTime - t.lastTickSim < interval) continue;
+        const dt = Math.min(interval * 1.5, S.worldSimTime - t.lastTickSim);
+        t.lastTickSim = S.worldSimTime;
+        stepColonyTechEconomy(col, dt);
+        stepColonyTechResearch(col, dt);
+        stepColonyTech(col); // picks a target only when idle
+      }
+    };
+  }
 })();
