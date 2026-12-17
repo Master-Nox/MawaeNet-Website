@@ -247,7 +247,7 @@
     border-color: rgba(227, 37, 107, 0.85);
   }
   #inspector-panel {
-    width: 248px; padding: 10px;
+    width: 440px; padding: 10px;
     box-sizing: border-box;
     background: rgba(21, 4, 17, 0.90);
     border: 1px solid rgba(227, 37, 107, 0.48);
@@ -420,6 +420,32 @@
     font-size: 9px; opacity: 0.62; text-align: center; padding-top: 2px;
     letter-spacing: 0.03em;
   }
+
+  /* FEATURE 4c: live notable-events feed (leaderboard right column) */
+  .lb-main {
+    display: flex; gap: 10px; align-items: flex-start;
+  }
+  .lb-main .lb-col { flex: 1 1 0; min-width: 0; }
+  .lb-main .ev-col { flex: 1 1 0; min-width: 0; }
+  .ev-head { margin-top: 0; }
+  .ev-list { gap: 2px; max-height: 240px; overflow-y: auto; }
+  .ev-row {
+    display: flex; align-items: center; gap: 5px;
+    padding: 2px 4px;
+    background: rgba(255, 217, 229, 0.03);
+    border: 1px solid rgba(227, 37, 107, 0.16);
+    border-radius: 3px;
+    font-size: 10px; line-height: 1.25;
+  }
+  .ev-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 2px; }
+  .ev-text {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    opacity: 0.92;
+  }
+  .ev-t {
+    flex: 0 0 auto; font-size: 9px; opacity: 0.55; font-variant-numeric: tabular-nums;
+  }
+  .ev-empty { font-size: 10px; }
 
   /* Bottom-left Performance Tracker (pixel-art styled, non-blocking) */
   #perf-tracker {
@@ -811,6 +837,7 @@
       raidTargetThreshold: 20,     // min target colony (foodBank + nearby food nodes) to be worth raiding
       raidDuration: 60.0,          // sim seconds: max duration of a starvation raid
       raidCooldown: 140.0,         // sim seconds: per-colony cooldown after a raid ends before another can start
+      raidRingPeriod: 3.2,         // sim seconds: period of the raid pulse ring emitted from a raider's nest (FEATURE 4a)
       raidGracePeriod: 0,          // removed (0): new colonies have no raid grace period; readiness gate prevents insta-raids
       raidBankReserve: 1.15,       // surplus food-bank multiplier required above population needs before raiding
       raidArmyReadiness: 0.55,     // min fraction of maxSoldiers (warriorShare cap) ready to march for a raid
@@ -987,7 +1014,7 @@
   };
 
   const MAX_TRAILS = 16;
-  const MAX_RIPPLES = 4;
+  const MAX_RIPPLES = 6;   // was 4: headroom for raid pulses (FEATURE 4a) + smoke ripples
   const MAX_FOODS = 32;
   const MAX_SPAWNERS = 32;
   const MAX_FARMS = 32;
@@ -1022,6 +1049,9 @@
   uniform int   uTrailCount;
   uniform vec4  uRipples[${MAX_RIPPLES}];
   uniform int   uRippleCount;
+  uniform vec4  uRaidRing[${MAX_COLONIES}]; // FEATURE 4a: xy = raider nest CSS px (y-down), z = target colony index (-1 = idle), w = phase 0..1
+  uniform int   uRaidRingCount;
+  uniform vec3  uAntColors[${MAX_COLONIES}]; // raid ring tint source (target colony color)
   uniform float uIntro;
   uniform float uReach;
   uniform sampler2D uInk;      // RG8 uv space: R=persistent drawn smoke, G=persistent erase mask
@@ -1152,12 +1182,28 @@
     if (uEffect == 1) f += 0.5 * touch * uStrength;
     f += ring * 0.55;
 
+    // FEATURE 4a: raid pulse — ring in the raid TARGET's color expanding from each
+    // raider's nest, periodic while raiding. Subtle ambient modulation, no warp.
+    vec3 raidTint = vec3(0.0);
+    for (int i = 0; i < ${MAX_COLONIES}; i++) {
+      if (i >= uRaidRingCount) break;
+      vec4 rr = uRaidRing[i];
+      if (rr.z < -0.5) continue;
+      int tc = clamp(int(rr.z + 0.5), 0, ${MAX_COLONIES - 1});
+      vec3 tcol = uAntColors[tc];
+      float rd = length(uv - rr.xy);
+      float life = clamp(rr.w, 0.0, 1.0);
+      float dd = (rd - rr.w * 0.055) / 0.030;
+      float wv = exp(-dd * dd) * sin(life * 3.14159265) * 0.14;
+      raidTint += wv * tcol;
+    }
+
     f = (f - 0.5) * uContrast + 0.5 + uBrightness;
 
     float show = (uIntro >= 0.999) ? 1.0 : clamp((uIntro * uReach - length(uv)) / 0.45, 0.0, 1.0);
     float v = clamp(f, 0.0, 1.0) * (1.0 - eraseMask) * show * show * (3.0 - 2.0 * show);
 
-    outColor = vec4(floor(v * 255.0) / 255.0, fract(v * 255.0), 0.0, 1.0);
+    outColor = vec4(floor(v * 255.0) / 255.0, fract(v * 255.0), clamp(raidTint.r + raidTint.g * 0.5, 0.0, 1.0), 1.0);
   }`;
 
   // Pass 2: Bayer-dithered palette / linear-space scalar ramp quantization
@@ -1709,6 +1755,7 @@
   uniform vec4  uNests[${MAX_COLONIES}]; // xy = CSS px (y-down), z = colonyIdx, w = population fraction
   uniform float uNestAggro[${MAX_COLONIES}]; // 0..1 per-colony aggression meter
   uniform float uNestAllied[${MAX_COLONIES}]; // 1.0 if colony is in active temporary alliance
+  uniform float uNestTactic[${MAX_COLONIES}]; // FEATURE 4b: dominant tactic idx (0..5, -1 = none)
   uniform int   uHoverColony;            // hovered colony index in uNests (-1 = none)
   uniform int   uHubCount;
   uniform vec4  uHubs[${MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
@@ -1867,6 +1914,14 @@
       float dist = length(dp);
       float r = mix(13.0, 26.0, clamp(n.w, 0.0, 1.0));   // mound grows with population
       vec3 col = uAntColors[clamp(int(n.z + 0.5), 0, ${MAX_COLONIES - 1})];
+      // FEATURE 4b: nest pulse-rate modulation keyed to dominant tactic
+      float tac = uNestTactic[i];
+      if (tac >= -0.5) {
+        float tacIdx = clamp(tac, 0.0, 5.0);
+        float pulseRate = 1.2 + tacIdx * 0.9;          // 1.2 .. 5.7 Hz
+        float breathe = 0.5 + 0.5 * sin(uTime * pulseRate + n.z * 1.7);
+        col = mix(col, col * (1.05 + 0.18 * breathe), 0.55);
+      }
       if (dist <= r) {
         float cov = 1.0 - dist / r;
         if (cov > 0.52 + (t - 0.5) * 0.30) {
@@ -2451,6 +2506,48 @@
 
   function colorName(hex) {
     return colorNameMatch(hex).name;
+  }
+
+  // ============================================================ LIVE EVENTS ==
+  // Kill-feed style notable-event bus. Pushed at death/kill/spawn/birth code
+  // paths; polled by the leaderboard events panel (~1s) and exposed via
+  // window.smokeWorld.events(). Capped at 50, newest last.
+  // NB: timestamps are read lazily from windowSimTime() so this block can sit
+  // above the `let worldSimTime` declaration without a TDZ ReferenceError.
+  const liveEvents = [];
+  let liveEventSeq = 0;
+  const LIVE_EVENT_CAP = 50;
+  function windowSimTime() {
+    try { return worldSimTime; } catch (e) { return 0; }
+  }
+  function pushLiveEvent(text, color, icon) {
+    liveEvents.push({ seq: ++liveEventSeq, t: +windowSimTime().toFixed(1), text: String(text), color: color || null, icon: icon || null });
+    if (liveEvents.length > LIVE_EVENT_CAP) liveEvents.splice(0, liveEvents.length - LIVE_EVENT_CAP);
+  }
+  function colNameOf(col) { return col ? col.name : '???'; }
+  function colColorOf(col) { return col ? col.spec.color : '#ffd9e5'; }
+
+  // FEATURE 4c: throttled colony-birth event (one per colony per 20 sim-s)
+  function noteColonyBirth(col) {
+    if (!col) return;
+    const now = windowSimTime();
+    if (now - (col._lastBirthEvent || -999) < 20.0) return;
+    col._lastBirthEvent = now;
+    pushLiveEvent(col.name + ' hatched a new ant', colColorOf(col), 'birth');
+  }
+
+  // FEATURE 4c: throttled raid-steal event (one per raider per 20 sim-s, per kind)
+  function noteRaidSteal(col, tgt, kind) {
+    if (!col || !tgt) return;
+    const key = '_lastStealEvent_' + kind;
+    const now = windowSimTime();
+    if (now - (col[key] || -999) < 20.0) return;
+    col[key] = now;
+    if (kind === 'seed') {
+      pushLiveEvent(col.name + ' looted a seed from ' + tgt.name, colColorOf(col), 'seed');
+    } else {
+      pushLiveEvent(col.name + ' is raiding ' + tgt.name, colColorOf(col), 'raid');
+    }
   }
 
   function toRomanNumeral(num) {
@@ -3842,6 +3939,8 @@
   let ripples = [];
   const trailData = new Float32Array(MAX_TRAILS * 3);
   const rippleData = new Float32Array(MAX_RIPPLES * 4);
+  const raidRingData = new Float32Array(MAX_COLONIES * 4);
+  let raidRingCount = 0;
   const paletteData = new Float32Array(8 * 3);
   let antDataCap = 1024;
   let antData = new Float32Array(antDataCap * 4);
@@ -3862,6 +3961,7 @@
   const nestData = new Float32Array(MAX_COLONIES * 4);
   const nestAggroData = new Float32Array(MAX_COLONIES);
   const nestAlliedData = new Float32Array(MAX_COLONIES);
+  const nestTacticData = new Float32Array(MAX_COLONIES);
   let hoveredColonyId = null;
   function getHoveredColonyIndex() {
     if (hoveredColonyId === null) return -1;
@@ -3938,6 +4038,16 @@
   let nextColonyId = 1;
   let nextAntId = 1;
   const colonyAggro = new Map(); // "defenderId:attackerId" -> remaining sim seconds
+  // FEATURE 4c: colony-vs-colony kill attribution. When a colony's aggro entries
+  // all expire while it still has ants, the last colony that damaged it is the
+  // killer. Tracked in triggerAggro + structDmgMap application.
+  const colLastAttacker = new Map(); // defenderColonyId -> { attackerId, at }
+  const colNestDmgAccum = new Map(); // defenderColonyId -> accumulated nest damage this step
+  function recordNestDamageSource(defenderId, attackerId) {
+    if (!defenderId || !attackerId || defenderId === attackerId) return;
+    colLastAttacker.set(defenderId, { attackerId, at: worldSimTime });
+    colNestDmgAccum.set(defenderId, (colNestDmgAccum.get(defenderId) || 0) + 1);
+  }
   function aggroKey(defenderId, attackerId) {
     return defenderId + ':' + attackerId;
   }
@@ -3949,6 +4059,7 @@
     if (!defenderCol || !attackerCol || defenderCol.id === attackerCol.id) return;
     if (areColoniesAllied(defenderCol, attackerCol)) return;
     colonyAggro.set(aggroKey(defenderCol.id, attackerCol.id), getAggroWindow());
+    recordNestDamageSource(defenderCol.id, attackerCol.id);
   }
   function triggerImpactAggro(defenderCol, attackerCol, ix, iy) {
     if (!defenderCol) return;
@@ -4145,7 +4256,43 @@
       t.lastCombatDeaths = deathsNow;
       t.lastArcherShots = archerShotsNow;
       t.lastNestHp = col.nestHp;
+
+      // FEATURE 4b: detect dominant-tactic change for the live event feed
+      const domKey = dominantTacticKey(col);
+      if (domKey && domKey !== col._lastDomTactic) {
+        if (col._lastDomTactic) {
+          pushLiveEvent(colNameOf(col) + ' shifts strategy: ' + tacticLabel(domKey), colColorOf(col), 'strategy');
+        }
+        col._lastDomTactic = domKey;
+      }
     }
+  }
+  // FEATURE 4b: human label for each tactic key (inspector + events feed)
+  const TACTIC_LABELS = {
+    wallUp: 'Fortify',
+    archerSiege: 'Archer siege',
+    soldierRush: 'Soldier rush',
+    guardHubs: 'Hub guard',
+    retaliateRaid: 'Raid retaliation',
+    focusBossFire: 'Boss focus'
+  };
+  function tacticLabel(key) { return TACTIC_LABELS[key] || key; }
+  function dominantTacticKey(col) {
+    if (!col || !col.tactics) return null;
+    const w = col.tactics.weights;
+    let best = null, bestV = -Infinity;
+    for (const k of TACTIC_KEYS) {
+      const v = w[k];
+      if (v > bestV) { bestV = v; best = k; }
+    }
+    return best;
+  }
+  // FEATURE 4b: dominant tactic index for nest shader (0..5, -1 = none)
+  function dominantTacticIdx(col) {
+    const k = dominantTacticKey(col);
+    if (!k) return -1;
+    const i = TACTIC_KEYS.indexOf(k);
+    return i >= 0 ? i : -1;
   }
   function getWarriorShare(col) {
     const base = clampNum(CFG.sim.warriorShare, 0, 1);
@@ -6715,6 +6862,7 @@
           antCount: newCol.ants.length
         });
         if (colonySplitLog.length > 200) colonySplitLog.shift();
+        pushLiveEvent(col.name + ' split — ' + newCol.name + ' born', mutColor, 'birth');
       }
     }
 
@@ -6808,6 +6956,9 @@
       tactics: null,
       _hubPts: null,
       aggression: 0,
+      _lastDomTactic: null,
+      _popRecord: 0,
+      _lastStealEvent: -999,
       hubWallsBuilt: 0,
       branchWallsBuilt: 0,
       _contestedNodes: null,
@@ -6908,6 +7059,7 @@
     });
     colonies.push(createColony(spec, colonies.length));
     _respawnStats.spawned++;
+    pushLiveEvent(spec.name + ' respawns', spec.color, 'birth');
     uploadPherAtlas();
     updateColonyCapUi();
     if (inspector.open && inspector.view === 'leaderboard') refreshInspectorDom(false);
@@ -7274,6 +7426,7 @@
         if (fm._tendingAnt) { fm._tendingAnt.tendingFarm = null; fm._tendingAnt = null; }
         if (owner) owner.farmsDestroyed = (owner.farmsDestroyed || 0) + 1;
         _farmMetrics.destroyed++;
+        if (fm.isBlack) pushLiveEvent(colNameOf(owner) + "'s black farm was destroyed", colColorOf(owner), 'farm');
         world.farms.splice(i, 1);
         continue;
       }
@@ -9485,6 +9638,12 @@
         while (col.popHistory.length > 14 && (col.simTime - col.popHistory[0].t) > 65.0) {
           col.popHistory.shift();
         }
+        // FEATURE 4c: new population record event (throttled to one per 20 sim-s)
+        if (nA > (col._popRecord || 0) && nA >= 25 && worldSimTime - (col._lastPopRecordEvent || -999) >= 20.0) {
+          col._lastPopRecordEvent = worldSimTime;
+          pushLiveEvent(col.name + ' set a new population record (' + nA + ')', colColorOf(col), 'pop');
+        }
+        if (nA > (col._popRecord || 0)) col._popRecord = nA;
       }
       if (col.raidCooldown > 0) col.raidCooldown = Math.max(0, col.raidCooldown - dt);
       col.raidGraceRemaining = 0;
@@ -9585,6 +9744,7 @@
             };
             col.raidCount = (col.raidCount || 0) + 1;
             col._raidTargetCol = tCol;
+            pushLiveEvent(col.name + ' began raiding ' + tCol.name, colColorOf(col), 'raid');
             const raidMobR = (col._defendR || 10) + 14.0;
             const raidMobR2 = raidMobR * raidMobR;
             for (let ai = 0; ai < nA; ai++) {
@@ -11109,6 +11269,7 @@
     };
     bossState.boss = boss;
     bossState.totalSpawns++;
+    pushLiveEvent('A spider boss appears', '#a05cff', 'spider');
     wake();
     return boss;
   }
@@ -11206,6 +11367,7 @@
       bossState.totalKills++;
       bossState.cooldown = Math.max(30, CFG.sim.bossCooldown || 900);
       dissolveBossAlliance();
+      pushLiveEvent(colNameOf(attackerCol) + ' slew the spider boss', colColorOf(attackerCol), 'kill');
     }
   }
 
@@ -11222,6 +11384,10 @@
     if (attackerCol) attackerCol.damageDealt = (attackerCol.damageDealt || 0) + dmg;
     if (mb.hp <= 0 && attackerAnt && !attackerAnt._dead) {
       attackerAnt.kills = (attackerAnt.kills || 0) + 1;
+    }
+    if (mb.hp <= 0 && !mb._killLogged) {
+      mb._killLogged = true;
+      pushLiveEvent(colNameOf(attackerCol) + ' slew a miniboss spider', colColorOf(attackerCol), 'kill');
     }
   }
 
@@ -12869,6 +13035,7 @@
           undefined,
           'archer'
         ));
+        noteColonyBirth(col);
       } else if (col.foodBank >= CFG.sim.foodPerAnt + buildReserve) {
         col.foodBank -= CFG.sim.foodPerAnt;
         col.spawned++;
@@ -12880,6 +13047,7 @@
           undefined,
           pickSpawnRole(col, false)
         ));
+        noteColonyBirth(col);
       }
     }
     if (!buildDispatched && !pauseWalls && col.wallBuildCooldown <= 0 && !col.activeWallBuilder && canBuild) {
@@ -13610,6 +13778,9 @@
                 ant.a += Math.PI;
                 angleChanged = true;
                 world.seeds.splice(si, 1);
+                if (sd.isBlack && col.raidState && raidTargetCol) {
+                  noteRaidSteal(col, raidTargetCol, 'seed');
+                }
                 stoleFood = true;
                 break;
               }
@@ -13639,6 +13810,7 @@
                     if (col.raidState) col.raidState.stolenTotal += stolenVal;
                     col.raidFoodStolen = (col.raidFoodStolen || 0) + stolenVal;
                     triggerAggro(raidTargetCol, col);
+                    noteRaidSteal(col, raidTargetCol, 'food');
                     stoleFood = true;
                     break;
                   }
@@ -13661,6 +13833,7 @@
                   if (col.raidState) col.raidState.stolenTotal += stolen;
                   col.raidFoodStolen = (col.raidFoodStolen || 0) + stolen;
                   triggerAggro(raidTargetCol, col);
+                  noteRaidSteal(col, raidTargetCol, 'food');
                   stoleFood = true;
                 }
               }
@@ -13803,6 +13976,7 @@
         hy + (Math.random() - 0.5) * 3,
         (col.spawned & 1) ? 1 : -1
       ));
+      noteColonyBirth(col);
     }
     enforceRoleQuota(col);
     const _antDt = performance.now() - _tAnt0;
@@ -14219,6 +14393,14 @@
         for (let ai = 0; ai < col.ants.length; ai++) col.ants[ai]._dead = true;
         clearColonyBlocks(col, true);
         clearColonyAggro(col.id);
+        // FEATURE 4c: attribute the kill to the last attacking colony when known.
+        const killerId = col._lastNestAttackerId;
+        const killer = (killerId != null) ? colonies.find((c) => c.id === killerId) : null;
+        if (killer && killer.id !== col.id && killer.ants.length > 0) {
+          pushLiveEvent(killer.name + ' destroyed ' + col.name, colColorOf(killer), 'war');
+        } else {
+          pushLiveEvent(col.name + ' was destroyed', colColorOf(col), 'death');
+        }
         colonies.splice(ci, 1);
         colonyDied = true;
         scheduleColonyRespawn();
@@ -14299,6 +14481,38 @@
         const nr = rem - dt;
         if (nr <= 0) colonyAggro.delete(k);
         else colonyAggro.set(k, nr);
+      }
+    }
+
+    // FEATURE 4c: attribute nest damage to the last attacking colony. When a
+    // colony's nest HP crosses a damage threshold, record who hit it last.
+    for (const [defId, dmgAcc] of colNestDmgAccum.entries()) {
+      const defCol = colonies.find((c) => c.id === defId);
+      if (defCol && dmgAcc >= 1) {
+        const last = colLastAttacker.get(defId);
+        if (last && last.attackerId !== defId) {
+          defCol._lastNestAttackerId = last.attackerId;
+          defCol._lastNestAttackerAt = last.at;
+        }
+      }
+      colNestDmgAccum.set(defId, 0);
+    }
+
+    // FEATURE 4c: colony-vs-colony annihilation detection. Aggro keys are
+    // "defenderId:attackerId"; when the defender drops out of the map entirely
+    // (destroyed this step) while an attacker remains, that's a kill.
+    for (let ci = colonies.length - 1; ci >= 0; ci--) {
+      const col = colonies[ci];
+      const pfx = col.id + ':';
+      for (const [k, rem] of colonyAggro.entries()) {
+        if (!k.startsWith(pfx) || rem > 0) continue;
+        const atkId = parseInt(k.slice(pfx.length), 10);
+        const atk = colonies.find((c) => c.id === atkId);
+        if (!atk || atk.ants.length === 0) continue;
+        const key = '_killVs_' + atkId;
+        if (worldSimTime - (col[key] || -999) < 60.0) continue;
+        col[key] = worldSimTime;
+        pushLiveEvent(col.name + ' destroyed ' + atk.name, colColorOf(atk), 'war');
       }
     }
 
@@ -14633,6 +14847,26 @@
       rippleCount++;
     }
 
+    // FEATURE 4a: pack raid pulse rings for the field shader (uRaidRing).
+    // One expanding ring in the raid target's color from each raider's nest.
+    raidRingCount = 0;
+    for (let ci = 0; ci < colonies.length; ci++) {
+      const col = colonies[ci];
+      const rs = col.raidState;
+      if (!rs) continue;
+      const tgt = findLivingColonyById(rs.targetId);
+      if (!tgt) continue;
+      const o = raidRingCount << 2;
+      const [nux, nuy] = toUv(col.home.x * world.cellSize, size.h - col.home.y * world.cellSize);
+      raidRingData[o] = nux;
+      raidRingData[o + 1] = nuy;
+      raidRingData[o + 2] = tgt.index;
+      const period = Math.max(1.5, CFG.sim.raidRingPeriod || 3.2);
+      raidRingData[o + 3] = ((anim.time % period) / period);
+      raidRingCount++;
+      if (raidRingCount >= MAX_COLONIES) break;
+    }
+
     const introT = CFG.intro ? smoothstep(anim.reveal) : 1;
 
     // Upload dirty walls & rebuild deflection/wake field before Pass 1 uses it
@@ -14663,6 +14897,9 @@
     gl.uniform1i(fu.uTrailCount, trailCount);
     gl.uniform4fv(fu.uRipples, rippleData);
     gl.uniform1i(fu.uRippleCount, rippleCount);
+    // FEATURE 4a: raid pulse rings (raider nest xy, target colony idx, phase)
+    gl.uniform4fv(fu.uRaidRing, raidRingData);
+    gl.uniform1i(fu.uRaidRingCount, raidRingCount);
     gl.uniform1f(fu.uIntro, introT);
     gl.uniform1f(fu.uReach, 0.5 * Math.hypot(size.w / size.h, 1) + 0.45);
     gl.activeTexture(gl.TEXTURE2);
@@ -14675,6 +14912,8 @@
     gl.uniform1f(fu.uWallFlow, CFG.sim.wallFlow);
     gl.uniform1f(fu.uWallFadeFloor, CFG.sim.wallFadeFloor);
     gl.uniform1i(fu.uHasWalls, (hasWalls || antWallCount > 0) ? 1 : 0);
+    // FEATURE 4a: raid ring tint source (colony colors, packed by packOverlayUniforms)
+    gl.uniform3fv(fu.uAntColors, antColorData);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     _perf.glDrawCalls++;
 
@@ -14738,6 +14977,7 @@
       nestData[o + 3] = clampNum(col.ants.length / nestRefPop, 0, 1);
       nestAggroData[nestCount] = clampNum(col.aggression || 0, 0, 1);
       nestAlliedData[nestCount] = col._alliedWithBoss ? 1.0 : 0.0;
+      nestTacticData[nestCount] = dominantTacticIdx(col);
       nestCount++;
       if (bkRender) {
         for (const idx of col.blockCells) {
@@ -14777,6 +15017,7 @@
     gl.uniform4fv(nu.uNests, nestData);
     gl.uniform1fv(nu.uNestAggro, nestAggroData);
     gl.uniform1fv(nu.uNestAllied, nestAlliedData);
+    gl.uniform1fv(nu.uNestTactic, nestTacticData);
     gl.uniform1i(nu.uHoverColony, getHoveredColonyIndex());
     gl.uniform1i(nu.uHubCount, hubCount);
     gl.uniform4fv(nu.uHubs, hubData);
@@ -16074,8 +16315,39 @@
         targetId: rs ? rs.targetId : null,
         activeRaiders: raiders
       },
+      war: buildWarSnapshot(col),
+      strategy: buildStrategySnapshot(col),
       guardSquadSize
     };
+  }
+
+  // FEATURE 4: highest-aggro target + current raid target, color-named.
+  function buildWarSnapshot(col) {
+    let bestAttacker = null, bestRemaining = 0;
+    const pfx = col.id + ':';
+    for (const [k, v] of colonyAggro.entries()) {
+      if (!k.startsWith(pfx) || v <= 0) continue;
+      const atkId = parseInt(k.slice(pfx.length), 10);
+      if (Number.isNaN(atkId)) continue;
+      const atk = colonies.find((c) => c.id === atkId);
+      if (!atk || atk.ants.length === 0) continue;
+      if (v > bestRemaining) { bestRemaining = v; bestAttacker = atk; }
+    }
+    const rs = col.raidState;
+    const raidTarget = rs ? findLivingColonyById(rs.targetId) : null;
+    return {
+      angryAt: bestAttacker ? { id: bestAttacker.id, name: bestAttacker.name, color: bestAttacker.spec.color } : null,
+      angryRemaining: +bestRemaining.toFixed(1),
+      raiding: raidTarget ? { id: raidTarget.id, name: raidTarget.name, color: raidTarget.spec.color } : null
+    };
+  }
+
+  // FEATURE 4b: dominant tactic name for the inspector.
+  function buildStrategySnapshot(col) {
+    if (!col || !col.tactics || !CFG.sim.tacticsEnabled) return null;
+    const key = dominantTacticKey(col);
+    if (!key) return null;
+    return { key, label: tacticLabel(key), weight: +(col.tactics.weights[key] || 0).toFixed(2) };
   }
 
   function buildLeaderboardSnapshot() {
@@ -16103,6 +16375,42 @@
     return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  // FEATURE 4: render a war target as a color-chip + name, or an em-dash.
+  function warHtml(target, extra) {
+    if (!target) return '—';
+    const suffix = extra ? ' <span class="insp-war-rem">' + extra + 's</span>' : '';
+    return '<span class="insp-chip" style="background:' + escapeHtml(target.color) + ';display:inline-block;vertical-align:-1px;margin-right:4px"></span>' +
+      escapeHtml(target.name) + suffix;
+  }
+
+  // FEATURE 4c: notable-events feed (newest first, capped, colony color dot).
+  function buildLiveEventsHtml() {
+    const evs = liveEvents.slice(-40).reverse();
+    let html = `
+      <div class="lb-head ev-head">
+        <span>Notable Events</span>
+        <span class="insp-badge">${liveEvents.length}</span>
+      </div>`;
+    if (evs.length === 0) {
+      html += '<div class="insp-empty ev-empty">No notable events yet…</div>';
+    } else {
+      html += '<div class="lb-list ev-list">';
+      for (const ev of evs) {
+        const dot = ev.color
+          ? '<span class="insp-chip ev-dot" style="background:' + escapeHtml(ev.color) + '"></span>'
+          : '<span class="insp-chip ev-dot" style="background:#888"></span>';
+        html += `
+          <div class="ev-row">
+            ${dot}
+            <span class="ev-text">${escapeHtml(ev.text)}</span>
+            <span class="ev-t">${Math.floor(ev.t / 60)}:${String(Math.floor(ev.t % 60)).padStart(2, '0')}</span>
+          </div>`;
+      }
+      html += '</div>';
+    }
+    return html;
+  }
+
   function refreshInspectorDom(force) {
     if (!inspectorBodyEl) return;
     if (!force && !inspector.open) return;
@@ -16111,7 +16419,8 @@
     if (inspector.view === 'leaderboard') {
       const ranked = buildLeaderboardSnapshot();
       const maxPop = ranked.length > 0 ? Math.max(1, ranked[0].population) : 1;
-      let html = `
+      // FEATURE 4c: two-column layout — leaderboard left, notable events right
+      let html = `<div class="lb-main"><div class="lb-col">
         <div class="lb-head">
           <span>Colony Leaderboard</span>
           <span class="insp-badge">${ranked.length} alive</span>
@@ -16137,6 +16446,7 @@
         html += '</div>';
       }
       html += '<div class="lb-hint">Click a colony to inspect · or click any ant</div>';
+      html += `</div><div class="ev-col">${buildLiveEventsHtml()}</div></div>`;
       inspectorBodyEl.innerHTML = html;
       return;
     }
@@ -16255,6 +16565,9 @@
             <div class="insp-kv"><span class="k">Hubs</span><span class="v">${st.hubs}</span></div>
             <div class="insp-kv"><span class="k">Max dist</span><span class="v">${st.maxNetworkDist}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Raid</span><span class="v">${raidTxt}</span></div>
+            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Angry at</span><span class="v">${warHtml(colSnap.war.angryAt, colSnap.war.angryRemaining)}</span></div>
+            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Raiding</span><span class="v">${warHtml(colSnap.war.raiding, null)}</span></div>
+            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Strategy</span><span class="v">${colSnap.strategy ? escapeHtml(colSnap.strategy.label) + ' (' + colSnap.strategy.weight.toFixed(2) + ')' : '—'}</span></div>
           </div>
           <div class="insp-actions">
             <button type="button" class="insp-btn" data-insp-act="center-colony" data-col-idx="${colSnap.index}">Center on nest</button>
@@ -16784,6 +17097,16 @@
       const out = {};
       for (const [k, v] of colonyAggro.entries()) out[k] = +v.toFixed(2);
       return out;
+    },
+    events: () => liveEvents.slice(),
+    liveEvents: () => liveEvents.slice(),
+    warState: (colonyIdx) => {
+      const readOne = (col) => {
+        if (!col) return null;
+        return buildWarSnapshot(col);
+      };
+      if (colonyIdx === undefined) return colonies.map(readOne);
+      return readOne(colonies[colonyIdx]);
     },
     roleCounts: (colonyIdx) => {
       const col = colonies[colonyIdx];
