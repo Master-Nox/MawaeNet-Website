@@ -468,29 +468,44 @@
   }
 
   // --- Leader aura: apply +move/+dmg to nearby allies; draw enemy aggro ---
-  // Coarse pass run from stepTechUnits (once per colony, O(leaders * ants) — cheap
-  // because leaders are rare and caps are small).
+  // Coarse pass run from stepTechUnits (once per colony). Single-pass design:
+  // when a colony has zero leaders the aura pass exits after one cheap role
+  // scan (buff reset deferred to the _auraActive dirty flag), and with leaders
+  // one scan collects them and a second applies the buff, preserving the exact
+  // "every live ant in range of ANY leader gets dmgMult" semantics. The
+  // enemy-aggro trigger runs inside the leader loop so each leader draws aggro
+  // against enemies within aggro radius (the old code referenced a leader out
+  // of its loop scope — a latent ReferenceError).
   function applyLeaderAura(col) {
     const uc = unitCfg();
     const auraR = uc.leaderAuraRadius || 9.0;
     const auraR2 = auraR * auraR;
-    const spdMult = uc.leaderAuraSpeedMult || 1.18;
     const dmgMult = uc.leaderAuraDmgMult || 1.25;
     const aggroR = uc.leaderAggroRadius || 16.0;
     const aggroR2 = aggroR * aggroR;
     const ants = col.ants;
-    let leaders = 0;
-    for (let i = 0; i < ants.length; i++) if (ants[i].role === 'leader' && !ants[i]._dead) leaders++;
-    if (leaders === 0) {
-      for (let i = 0; i < ants.length; i++) ants[i].auraBuff = 0;
+    const n = ants.length;
+    // Collect live leaders first. When there are none, exit without scanning —
+    // unless a previous frame left aura buffs on ants (leader died since), in
+    // which case reset them lazily via the _auraActive flag.
+    const leaderList = [];
+    for (let i = 0; i < n; i++) {
+      const a = ants[i];
+      if (a.role === 'leader' && !a._dead) leaderList.push(a);
+    }
+    if (leaderList.length === 0) {
+      if (col._auraActive) {
+        for (let i = 0; i < n; i++) ants[i].auraBuff = 0;
+        col._auraActive = false;
+      }
       return;
     }
-    // Reset aura buffs, then apply.
-    for (let i = 0; i < ants.length; i++) ants[i].auraBuff = 0;
-    for (let li = 0; li < ants.length; li++) {
-      const L = ants[li];
-      if (L.role !== 'leader' || L._dead) continue;
-      for (let i = 0; i < ants.length; i++) {
+    // Reset aura buffs once, then apply from every live leader.
+    for (let i = 0; i < n; i++) ants[i].auraBuff = 0;
+    col._auraActive = true;
+    for (let li = 0; li < leaderList.length; li++) {
+      const L = leaderList[li];
+      for (let i = 0; i < n; i++) {
         const a = ants[i];
         if (a._dead) continue;
         const dx = a.x - L.x, dy = a.y - L.y;
@@ -498,12 +513,12 @@
           a.auraBuff = dmgMult;
         }
       }
-    }
-    // Draw enemy aggro: trigger aggro against enemies near the leader.
-    if (col._aggroEnemies && col._aggroEnemies.length > 0) {
-      for (const ec of col._aggroEnemies) {
-        const dx = ec.home.x - L.x, dy = ec.home.y - L.y;
-        if (dx * dx + dy * dy <= aggroR2) S.triggerAggro(ec, col);
+      // Draw enemy aggro: trigger aggro against enemies near this leader.
+      if (col._aggroEnemies && col._aggroEnemies.length > 0) {
+        for (const ec of col._aggroEnemies) {
+          const dx = ec.home.x - L.x, dy = ec.home.y - L.y;
+          if (dx * dx + dy * dy <= aggroR2) S.triggerAggro(ec, col);
+        }
       }
     }
   }
@@ -517,11 +532,22 @@
     const protectR = uc.guardProtectRadius || 10.0;
     const protectR2 = protectR * protectR;
     const ants = col.ants;
-    for (let i = 0; i < ants.length; i++) {
+    const n = ants.length;
+    // VIP gate: one cheap scan; skip the O(VIPs × guards) pass entirely when the
+    // colony has no live VIP or no shieldguard (the common case — guards are rare).
+    let hasVip = false, hasGuard = false;
+    for (let i = 0; i < n; i++) {
+      const a = ants[i];
+      if (a._dead || a.hp <= 0) continue;
+      if (a.role === 'leader' || a.role === 'broodmother') hasVip = true;
+      else if (a.role === 'shieldguard') hasGuard = true;
+    }
+    if (!hasVip || !hasGuard) return;
+    for (let i = 0; i < n; i++) {
       const a = ants[i];
       if (a._dead || a.hp <= 0) continue;
       if (a.role !== 'leader' && a.role !== 'broodmother') continue;
-      for (let j = 0; j < ants.length; j++) {
+      for (let j = 0; j < n; j++) {
         const g = ants[j];
         if (g._dead || g.role !== 'shieldguard') continue;
         const dx = g.x - a.x, dy = g.y - a.y;
@@ -2756,6 +2782,12 @@
     // Per-colony tech-unit pre-step (aura, shieldguard interception, scout intel).
     if (S.CFG.sim.units && S.CFG.sim.units.enabled) S.stepTechUnits(col);
 
+    // Lazy tech-unit context: one allocation per colony per frame, only when a
+    // tech unit is actually stepped. Fields are loop-invariant and stepTechUnit
+    // never mutates ctx (read-only steering reads), so sharing is safe.
+    const unitsEnabled = !!(S.CFG.sim.units && S.CFG.sim.units.enabled);
+    let techCtx = null;
+
     for (let sub = 0; sub < subSteps; sub++) {
       if (col.buildCooldown > 0) {
         const nb = col.buildCooldown - subDt;
@@ -2807,7 +2839,12 @@
           }
           if (col.activeBuilder === ant) col.activeBuilder = null;
           if (col.activeWallBuilder === ant) col.activeWallBuilder = null;
-          antsArr.splice(ai, 1);
+          // Swap-remove: move the last element into the freed slot. The loop
+          // iterates downward (highest index first), so the last element was
+          // already processed; moving it here and letting ai-- step past it
+          // preserves splice semantics (each ant visited exactly once).
+          if (ai !== antsArr.length - 1) antsArr[ai] = antsArr[antsArr.length - 1];
+          antsArr.pop();
           continue;
         }
         ant.age += subDt;
@@ -2834,7 +2871,9 @@
             }
             col.activeWallBuilder = null;
           }
-          antsArr.splice(ai, 1);
+          // Swap-remove (see the death-cleanup branch above).
+          if (ai !== antsArr.length - 1) antsArr[ai] = antsArr[antsArr.length - 1];
+          antsArr.pop();
           continue;
         }
         let wasEjected = false;
@@ -2901,8 +2940,10 @@
         // the leader aura speed bonus must NOT be applied on top (it is applied to the
         // base step via the auraBuff multiplier in the effStep computation).
         let techHandled = false;
-        if (!healerHandled && S.CFG.sim.units && S.CFG.sim.units.enabled && isTechUnitRole(role)) {
-          const techCtx = { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies };
+        if (!healerHandled && unitsEnabled && isTechUnitRole(role)) {
+          if (techCtx === null) {
+            techCtx = { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies };
+          }
           const techScale = stepTechUnit(col, ant, subDt, techCtx);
           if (techScale >= 0) {
             techHandled = true;

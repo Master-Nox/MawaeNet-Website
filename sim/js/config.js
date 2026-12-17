@@ -493,6 +493,15 @@
   S.MAX_SEEDS = MAX_SEEDS;
   const MAX_COLONIES = 32;
   S.MAX_COLONIES = MAX_COLONIES;
+  // Canonical colony palette — single source of truth for BOTH sim (world.js)
+  // and gallery (gallery.js). Hex strings; consumers convert to linear RGB via
+  // S.parseColor when feeding shader uAntColors/uWallTints uniforms.
+  const COLONY_PALETTE = [
+    '#f5c542', '#42d4f5', '#b96bff', '#ff6b6b',
+    '#5ce68a', '#ff9f43', '#70a1ff', '#48dbfb',
+    '#ffeaa7', '#a29bfe', '#55efc4', '#7bed9f'
+  ];
+  S.COLONY_PALETTE = COLONY_PALETTE;
   const MAX_HUBS_UNIFORM = 64;
   S.MAX_HUBS_UNIFORM = MAX_HUBS_UNIFORM;
   const MAX_HEAL_BEAMS = 32;

@@ -75,18 +75,13 @@
   const pherTex = makeTex(gl.RGBA8, 2, 2, new Uint8Array(16));
 
   // ---- colony colors ----
-  // NOTE (Round 3): this local float-RGB table diverges from the canonical sim
-  // colony palette (world.js COLONY_PALETTE, hex strings). COLONY_PALETTE is a
-  // file-local const — not exported on S — and world.js is not loaded by
-  // gallery.html, so it cannot be reused here yet. Export it (or a palette
-  // helper) and unify both tables in Round 3.
-  const COLONY_COLORS = [
-    [0.95, 0.30, 0.30], [0.30, 0.75, 0.95], [0.45, 0.90, 0.45],
-    [0.95, 0.75, 0.30], [0.80, 0.45, 0.95], [0.95, 0.55, 0.30]
-  ];
+  // Canonical palette lives on S.COLONY_PALETTE (config.js, shared with world.js).
+  // Convert hex -> linear RGB via S.parseColor (same conversion the sim render
+  // path uses for uAntColors/uWallTints), so gallery cards match sim colony colors.
+  const COLONY_PALETTE = S.COLONY_PALETTE;
   const colorData = new Float32Array(S.MAX_COLONIES * 3);
   for (let i = 0; i < S.MAX_COLONIES; i++) {
-    const c = COLONY_COLORS[i % COLONY_COLORS.length];
+    const c = S.parseColor(COLONY_PALETTE[i % COLONY_PALETTE.length]);
     colorData[i * 3] = c[0]; colorData[i * 3 + 1] = c[1]; colorData[i * 3 + 2] = c[2];
   }
 

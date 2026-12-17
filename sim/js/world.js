@@ -155,11 +155,8 @@
   S.colonySplitLog = colonySplitLog;
   let worldInitialized = false;
   S.simPaused = false;
-  const COLONY_PALETTE = [
-    '#f5c542', '#42d4f5', '#b96bff', '#ff6b6b',
-    '#5ce68a', '#ff9f43', '#70a1ff', '#48dbfb',
-    '#ffeaa7', '#a29bfe', '#55efc4', '#7bed9f'
-  ];
+  // Canonical colony palette — shared with gallery.js via config.js (S.COLONY_PALETTE).
+  const COLONY_PALETTE = S.COLONY_PALETTE;
   let paletteCursor = 1;
   let nextRespawnId = 1;
   const pendingRespawns = [];
