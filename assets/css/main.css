@@ -608,6 +608,32 @@ body.focus-mode .exit-focus {
 
   .footer { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   .footer-inner { flex-direction: column; align-items: flex-start; }
+
+  /* Focus-mode exit button: the centered top position collides with the sim's
+     top-left COLONIES toggle on narrow screens. Dock it bottom-center instead —
+     the sim keeps its top-left/right toggles clear, and the bottom-center strip
+     (between the sim's bottom-left Perf and bottom-right Events toggles) is free.
+     Compact it to an icon pill so it fits even on the narrowest screens. */
+  body.focus-mode .exit-focus {
+    top: auto;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    gap: 0;
+    height: 34px;
+    min-width: 34px;
+    padding: 0 12px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  /* Shorten the label to "Back" on mobile (the full "Back to MawaeNet (Esc)"
+     is too wide for the bottom strip). */
+  body.focus-mode .exit-focus { font-size: 0; }
+  body.focus-mode .exit-focus::before {
+    content: "← Back";
+    font-size: 12px;
+  }
 }
 
 /* Tablet: 2-column card grid */
