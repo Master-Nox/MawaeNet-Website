@@ -570,6 +570,16 @@
   flat out vec4 vAnt;
   void main() {
     float wInt = floor(aAnt.w);
+    // Workstream C tech-unit flags (>=512). Legacy layout tops out at 256
+    // (carryBlackSeed), so these never collide. Extract + strip, leaving the
+    // legacy low bits for the existing role cascade.
+    float isTechUnit = step(32767.5, wInt); wInt -= isTechUnit * 32768.0;
+    float isSaboteur = step(16383.5, wInt); wInt -= isSaboteur * 16384.0;
+    float isHatchery = step(8191.5, wInt);  wInt -= isHatchery * 8192.0;
+    float isBrood    = step(4095.5, wInt);  wInt -= isBrood    * 4096.0;
+    float isShield   = step(2047.5, wInt);  wInt -= isShield   * 2048.0;
+    float isLeader   = step(1023.5, wInt);  wInt -= isLeader   * 1024.0;
+    float isScout    = step(511.5, wInt);   wInt -= isScout    * 512.0;
     float carryBlackSeed = step(255.5, wInt); wInt -= carryBlackSeed * 256.0;
     float carryNormSeed  = step(127.5, wInt); wInt -= carryNormSeed  * 128.0;
     float isArcher  = step(63.5, wInt); wInt -= isArcher  * 64.0;
@@ -582,6 +592,12 @@
     float rSoldier  = mix(6.8, 7.6, carry);
     float r = mix(mix(rWorker, rSoldier, isSoldier), 3.7, isHealer);
     r = mix(r, 7.8, isArcher);
+    // Tech-unit size variants (silhouette-first, low-bit aesthetic).
+    r = mix(r, 3.4, isScout);      // scout: slim fast body
+    r = mix(r, 6.4, isLeader);     // leader: large commanding body
+    r = mix(r, 5.6, isShield);     // shieldguard: broad tanky body
+    r = mix(r, 6.0, isBrood);      // broodmother: heavy egg-laying body
+    r = mix(r, 5.0, isSaboteur);   // saboteur: compact siege body
     float halfPx = (r * uCam.z) / max(uCellCss, 0.001) + 1.5;
     vec2 antScreen = (aAnt.xy - uCam.xy) * uCam.z + uResolution * 0.5;
     vec2 centerFbo = vec2(antScreen.x / uCellCss, (uResolution.y - antScreen.y) / uCellCss);
@@ -630,6 +646,15 @@
     vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
     float wInt = floor(vAnt.w);
     float dmg = clamp(vAnt.w - wInt, 0.0, 1.0);
+    // Workstream C tech-unit flags (>=512). Legacy layout tops out at 256
+    // (carryBlackSeed), so these never collide.
+    float isTechUnit = step(32767.5, wInt); wInt -= isTechUnit * 32768.0;
+    float isSaboteur = step(16383.5, wInt); wInt -= isSaboteur * 16384.0;
+    float isHatchery = step(8191.5, wInt);  wInt -= isHatchery * 8192.0;
+    float isBrood    = step(4095.5, wInt);  wInt -= isBrood    * 4096.0;
+    float isShield   = step(2047.5, wInt);  wInt -= isShield   * 2048.0;
+    float isLeader   = step(1023.5, wInt);  wInt -= isLeader   * 1024.0;
+    float isScout    = step(511.5, wInt);   wInt -= isScout    * 512.0;
     float carryBlackSeed = step(255.5, wInt); wInt -= carryBlackSeed * 256.0;
     float carryNormSeed  = step(127.5, wInt); wInt -= carryNormSeed  * 128.0;
     float isArcher  = step(63.5, wInt); wInt -= isArcher  * 64.0;
@@ -649,7 +674,49 @@
     vec3 col = mix(uAntColors[colIdx], vec3(0.95, 0.08, 0.05), dmg * 0.85);
     vec3 outLinear;
 
-    if (isArcher > 0.5) {
+    if (isTechUnit > 0.5) {
+      // Workstream C tech units: silhouette/color variants on the low-bit
+      // aesthetic (no new sprites). Each role = distinct body shape + accent.
+      float rBody = mix(4.2, 6.0, carry);
+      if (isScout > 0.5)      rBody = 3.4;
+      else if (isLeader > 0.5)  rBody = 6.4;
+      else if (isShield > 0.5)  rBody = 5.6;
+      else if (isBrood > 0.5)   rBody = 6.0;
+      else if (isSaboteur > 0.5) rBody = 5.0;
+      else if (isHatchery > 0.5) rBody = 6.2;
+      if (abs(dp.x) > rBody || abs(dp.y) > rBody) discard;
+      float dist = length(dp);
+      float cov = 1.0 - dist / rBody;
+      if (cov <= 0.0) discard;
+      vec3 accent;
+      if (isScout > 0.5) {
+        // Scout: slim cyan-tinted body with a faint forward sensor glint
+        accent = vec3(0.30, 0.85, 1.00);
+        bool inGlint = (dot(dp, vec2(cos(ang), sin(ang))) > rBody * 0.45 && abs(dot(dp, vec2(-sin(ang), cos(ang)))) < 0.9);
+        outLinear = inGlint ? accent * 1.25 : (cov > 0.30 + (t - 0.5) * 0.16 ? mix(col, accent, 0.30) : col * 0.62);
+      } else if (isLeader > 0.5) {
+        // Leader: large body with a slow pulsing gold aura ring
+        accent = vec3(1.00, 0.82, 0.30);
+        float pulse = 0.5 + 0.5 * sin(uTime * 3.4 + ang);
+        outLinear = dist <= rBody * 0.60 ? accent * mix(0.55, 1.0, pulse) : (cov > t * 0.55 ? mix(col, accent, 0.42) * (0.7 + 0.3 * pulse) : col * 0.5);
+      } else if (isShield > 0.5) {
+        // Shieldguard: broad body with a hard steel-blue perimeter band
+        accent = vec3(0.62, 0.72, 0.92);
+        outLinear = dist > rBody * 0.78 ? accent * 0.95 : (cov > 0.30 + (t - 0.5) * 0.12 ? col * 1.15 : col * 0.58);
+      } else if (isBrood > 0.5 || isHatchery > 0.5) {
+        // Broodmother/hatchery: heavy body with a soft amber egg-sac glow
+        accent = vec3(0.98, 0.62, 0.30);
+        float pulse = 0.5 + 0.5 * sin(uTime * 2.1 + ang);
+        outLinear = dist <= rBody * 0.52 ? accent * mix(0.6, 1.05, pulse) : (cov > 0.28 + (t - 0.5) * 0.14 ? mix(col, accent, 0.35) : col * 0.55);
+      } else {
+        // Saboteur: compact body with a dark spiked wedge and red hazard tint
+        accent = vec3(0.95, 0.25, 0.20);
+        float px = dot(dp, vec2(cos(ang), sin(ang)));
+        float py = dot(dp, vec2(-sin(ang), cos(ang)));
+        bool inWedge = (px > rBody * 0.3 && abs(py) < rBody * 0.45 && px < rBody + 1.2);
+        outLinear = inWedge ? accent * 0.9 : (cov > 0.30 + (t - 0.5) * 0.12 ? col * 1.1 : col * 0.55);
+      }
+    } else if (isArcher > 0.5) {
       // Archer: slender armored body + forward curved bow arc + bright yellow-green acid tip (distinct from food green)
       float rBody = 4.35;
       float pxTip = rBody + 3.2;
