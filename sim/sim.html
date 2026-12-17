@@ -582,6 +582,7 @@
     <button class="tb-btn" data-tool="erase" title="Erase painted smoke">Erase smoke</button>
     <button class="tb-btn" data-tool="food" title="Click or drag to place food blobs">Draw food</button>
     <button class="tb-btn" data-tool="wall" title="Paint solid impassable walls">Draw wall</button>
+    <button class="tb-btn" data-tool="bedrock" title="Paint indestructible bedrock (survives erasure, spider crush, acid, decay)">Bedrock</button>
     <button class="tb-btn" data-tool="erase-wall" title="Erase solid walls">Erase wall</button>
     <div class="tb-row">
       <button class="tb-btn" id="btn-place-colony" data-tool="place" title="Click canvas to place colony (max 3)">Place colony</button>
@@ -775,6 +776,9 @@
       blockSmokeDelay: 3.5,    // continuous dense-smoke seconds before a block takes damage
       blockHpDecay: 5.0,       // HP lost per sim second under sustained dense smoke
       blockDamageInkThreshold: 0.35, // drawn-ink density above which a block accumulates damage exposure
+      claimRadius: 10,         // sim cells: an ant of colony C within this distance of a wall claims it
+      wallClaimRegenPerSec: 2.0, // HP/sim-s passive regen on claimed walls when a colony ant is near
+      wallHealRegenPerSec: 6.0,  // HP/sim-s healed on claimed walls while a healer is nearby
       splitterAnts: 20,        // starter ants spawned when a disconnected component mutates
       warEnabled: true,        // enable ant-vs-ant combat, colony aggression & structure/nest sieges
       warriorShare: 0.32,      // max fraction of colony ants designated as soldiers (rest remain civilian workers)
@@ -1921,7 +1925,8 @@
   uniform float     uCellDevice;
   uniform float     uCellCss;
   uniform vec3      uCam;
-  uniform sampler2D uWall;
+  uniform sampler2D uWall;   // RGBA8: R=occupancy, G=bedrock, B=owner+1, A=damaged
+  uniform vec3      uWallTints[${MAX_COLONIES}]; // linear rgb per colony (claim tint)
   out vec4 outColor;
 
   const float bayer8[64] = float[64](
@@ -1947,18 +1952,39 @@
     vec2 worldPosUp = (screenPosUp - uResolution * 0.5) / uCam.z + camCenterUp;
     vec2 cellUv = worldPosUp / uResolution;
     if (cellUv.x < 0.0 || cellUv.x > 1.0 || cellUv.y < 0.0 || cellUv.y > 1.0) discard;
-    float w = texture(uWall, cellUv).r;
+    vec4 wv = texture(uWall, cellUv);
+    float w = wv.r;
     if (w < 0.25) discard;
     float t = threshold(cell);
-    // Neutral-gray core (#6b6f75 / #8a8f96) with lighter-gray dithered bevel (#adb2b8)
+    float bedrock = step(0.5, wv.g);
+    int owner = int(floor(wv.b * 255.0 + 0.5)) - 1;
+    float damaged = step(0.5, wv.a);
+    vec3 core, bevel;
+    if (bedrock > 0.5) {
+      // Bedrock: near-black (~0.25 luminance) with faint cool dither so it reads as stone
+      core = mix(vec3(0.10, 0.105, 0.115), vec3(0.155, 0.16, 0.17), step(0.5, t));
+      bevel = vec3(0.20, 0.205, 0.215);
+    } else {
+      // Neutral-gray core (#6b6f75 / #8a8f96) with lighter-gray dithered bevel (#adb2b8)
+      core = mix(vec3(0.42, 0.435, 0.455), vec3(0.54, 0.56, 0.585), step(0.5, t));
+      bevel = vec3(0.68, 0.70, 0.72);
+    }
+    vec3 col;
     if (w > 0.65) {
-      vec3 core = mix(vec3(0.42, 0.435, 0.455), vec3(0.54, 0.56, 0.585), step(0.5, t));
-      outColor = vec4(core, 1.0);
+      col = core;
     } else if (w > 0.25 + t * 0.4) {
-      outColor = vec4(0.68, 0.70, 0.72, 1.0);
+      col = bevel;
     } else {
       discard;
     }
+    if (owner >= 0 && owner < ${MAX_COLONIES}) {
+      // Claimed by a colony: mix toward that colony's color so ownership is visible
+      col = mix(col, uWallTints[owner] * 0.9, 0.35);
+    }
+    if (damaged > 0.5 && bedrock < 0.5) {
+      col = mix(col, vec3(0.85, 0.12, 0.10), 0.22);
+    }
+    outColor = vec4(col, 1.0);
   }`;
 
   // Pass 3b3: giant black glitch-effect boss spider + mini-bosses (only runs when spider event is active)
@@ -2823,6 +2849,17 @@
   const WALL_COLS = INK_COLS, WALL_ROWS = INK_ROWS;
   const wallTex = gl.createTexture();
   const wallGrid = new Uint8Array(WALL_COLS * WALL_ROWS);
+  // Bedrock flag per user-wall cell (1 = indestructible: immune to every damage path,
+  // skipped by erase/clear strokes; ants & smoke treat it as solid via wallGrid).
+  const bedrockGrid = new Uint8Array(WALL_COLS * WALL_ROWS);
+  // Colony ownership per user-wall cell: (colonyIndex + 1) when claimed, 0 = unclaimed.
+  const wallOwner = new Uint8Array(WALL_COLS * WALL_ROWS);
+  // HP per user-wall cell. 0 = full/untracked (walls are indestructible; HP only exists after
+  // test damage); >0 = current HP of a damaged wall (claimed walls regen toward wallMaxHp).
+  const wallHp = new Float32Array(WALL_COLS * WALL_ROWS);
+  let wallMaxHp = 40;
+  // Claimed user-wall cells (wallOwner[i] > 0), maintained alongside wallOwner.
+  const _claimedWalls = new Set();
   // Combined user-wall + ant-built-wall occupancy mask in WALL_COLS x WALL_ROWS space
   const combinedWallGrid = new Uint8Array(WALL_COLS * WALL_ROWS);
   // Wall deflection/proximity/wake field (RGBA8, viewport space, rebuilt only when wallDirty/wallFlowDirty):
@@ -2841,6 +2878,19 @@
   let wallCount = 0;
   let antWallCount = 0;
   let antGateCount = 0;
+  // RGBA wall-tex pack: R = wallGrid (occupancy), G = bedrock flag, B = owner+1 (claim tint),
+  // A = damaged flag (hp > 0 and < max). Bedrock renders near-black; claimed walls tint toward
+  // the colony color; damaged claimed walls get a red damage tint.
+  const wallTexBytes = new Uint8Array(WALL_COLS * WALL_ROWS * 4);
+  function packWallTexBytes() {
+    for (let i = 0, o = 0; i < wallGrid.length; i++, o += 4) {
+      const w = wallGrid[i];
+      wallTexBytes[o] = w;
+      wallTexBytes[o + 1] = w ? bedrockGrid[i] : 0;
+      wallTexBytes[o + 2] = w ? wallOwner[i] : 0;
+      wallTexBytes[o + 3] = (w && !bedrockGrid[i] && wallHp[i] > 0 && wallHp[i] < wallMaxHp - 0.1) ? 255 : 0;
+    }
+  }
   function allocWallTex() {
     gl.bindTexture(gl.TEXTURE_2D, wallTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -2848,7 +2898,8 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WALL_COLS, WALL_ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, wallGrid);
+    packWallTexBytes();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_COLS, WALL_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, wallTexBytes);
 
     for (let i = 0; i < WALL_COLS * WALL_ROWS; i++) {
       const o = i << 2;
@@ -3094,7 +3145,8 @@
     _perf.uploadWallTexCalls++;
     gl.bindTexture(gl.TEXTURE_2D, wallTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WALL_COLS, WALL_ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, wallGrid);
+    packWallTexBytes();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_COLS, WALL_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, wallTexBytes);
     _perf.wallsMs += performance.now() - _twu0;
     rebuildWallFlow();
     wallDirty = false;
@@ -3185,13 +3237,14 @@
     return wallGrid[iy * WALL_COLS + ix] > 127;
   }
 
-  function paintWallPx(px, py, radiusCss) {
+  function paintWallPx(px, py, radiusCss, kind = 0) {
     const r = Math.max(3, radiusCss);
     const i0x = Math.max(0, Math.floor((px - r) / size.w * WALL_COLS));
     const i1x = Math.min(WALL_COLS - 1, Math.ceil((px + r) / size.w * WALL_COLS));
     const i0y = Math.max(0, Math.floor((1 - (py + r) / size.h) * WALL_ROWS));
     const i1y = Math.min(WALL_ROWS - 1, Math.ceil((1 - (py - r) / size.h) * WALL_ROWS));
     const r2 = r * r;
+    const asBedrock = (kind === 1);
     for (let iy = i0y; iy <= i1y; iy++) {
       const pyCss = (1 - (iy + 0.5) / WALL_ROWS) * size.h;
       const dy = pyCss - py;
@@ -3200,6 +3253,7 @@
         const dx = pxCss - px;
         if (dx * dx + dy * dy <= r2) {
           const idx = iy * WALL_COLS + ix;
+          if (bedrockGrid[idx] && !asBedrock) continue;   // bedrock cells are never overwritten by normal wall paint
           if (!wallGrid[idx]) {
             wallGrid[idx] = 255;
             wallCount++;
@@ -3207,6 +3261,12 @@
             if (ix > _wallMaxIx) _wallMaxIx = ix;
             if (iy < _wallMinIy) _wallMinIy = iy;
             if (iy > _wallMaxIy) _wallMaxIy = iy;
+          }
+          if (asBedrock) {
+            // Repainting a cell as bedrock: indestructible; clear any claim/HP.
+            bedrockGrid[idx] = 1;
+            if (wallOwner[idx]) { wallOwner[idx] = 0; _claimedWalls.delete(idx); }
+            wallHp[idx] = 0;
           }
         }
       }
@@ -3235,8 +3295,12 @@
         if (dx * dx + dy * dy <= r2) {
           const idx = iy * WALL_COLS + ix;
           if (wallGrid[idx]) {
+            if (bedrockGrid[idx]) continue;   // bedrock survives erase strokes
             wallGrid[idx] = 0;
             wallCount--;
+            wallOwner[idx] = 0;
+            wallHp[idx] = 0;
+            _claimedWalls.delete(idx);
             changed = true;
           }
         }
@@ -6385,6 +6449,12 @@
   }
 
   function reindexColonyBlocks() {
+    // Remap user-wall ownership after a colony removal (indices shift): drop owners beyond the
+    // new colony count. Runs even when world.blockGrid is null (deleteColonyAtPx path).
+    for (let i = 0; i < wallOwner.length; i++) {
+      const o = wallOwner[i];
+      if (o > 0 && o > colonies.length) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); }
+    }
     if (!world.blockGrid) return;
     for (let i = 0; i < colonies.length; i++) {
       const col = colonies[i];
@@ -13394,8 +13464,147 @@
     _perf.antLoopMs += _antDt;
   }
 
+  // ================================================================ WALL CLAIMS & HEALING ==
+  // Colony ants claim nearby user-drawn walls (wallGrid space) and heal them:
+  // - claim radius (~10 cells): an unclaimed user-wall cell becomes owned by the colony whose
+  //   ant is nearest within radius (one claim per cell; ownership stable until repainted/erased);
+  // - healers restore damaged claimed walls at wallHealRegenPerSec while a healer is near;
+  // - any colony ant near a damaged claimed wall passively regen (wallClaimRegenPerSec);
+  // - ant-built neutral walls/gates adjacent to a live colony ant convert to that colony
+  //   (reuses convertNeutralWall; non-healers use the free path, healers pay convertFoodCost).
+  // User walls take no sim damage (they are indestructible), so HP only exists after test damage;
+  // regen restores toward wallMaxHp. Bedrock cells are never claimed, healed, or erased.
+  function stepWallClaims(dt) {
+    const claimR = Math.max(1, CFG.sim.claimRadius || 10);
+    const claimR2 = claimR * claimR;
+    const regenPerSec = Math.max(0, CFG.sim.wallClaimRegenPerSec || 2.0);
+    const healPerSec = Math.max(0, CFG.sim.wallHealRegenPerSec || 6.0);
+    const healR = Math.max(1, CFG.sim.healRadius || 4.0);
+    const healR2 = healR * healR;
+    const convCost = Math.max(0, CFG.sim.convertFoodCost ?? 15);
+    const nCols = colonies.length;
+    if (nCols === 0) return;
+
+    // Pass 1: claim unclaimed user-wall cells. Iterate wall cells inside the union of ant
+    // positions expanded by the claim radius (sim space).
+    if (hasWalls) {
+      let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+      for (const col of colonies) {
+        for (const a of col.ants) {
+          if (a._dead || a.hp <= 0) continue;
+          if (a.x < ax0) ax0 = a.x;
+          if (a.x > ax1) ax1 = a.x;
+          if (a.y < ay0) ay0 = a.y;
+          if (a.y > ay1) ay1 = a.y;
+        }
+      }
+      if (ax1 > ax0 || ay1 > ay0) {
+        const gx0 = Math.max(0, Math.floor((ax0 - claimR) * world.cellSize / size.w * WALL_COLS));
+        const gx1 = Math.min(WALL_COLS - 1, Math.ceil((ax1 + claimR) * world.cellSize / size.w * WALL_COLS));
+        const gy0 = Math.max(0, Math.floor((ay0 - claimR) * world.cellSize / size.h * WALL_ROWS));
+        const gy1 = Math.min(WALL_ROWS - 1, Math.ceil((ay1 + claimR) * world.cellSize / size.h * WALL_ROWS));
+        for (let iy = gy0; iy <= gy1; iy++) {
+          const ro = iy * WALL_COLS;
+          for (let ix = gx0; ix <= gx1; ix++) {
+            const idx = ro + ix;
+            if (!wallGrid[idx] || bedrockGrid[idx] || wallOwner[idx]) continue;
+            // Cell center in sim space (wall row iy=0 is the screen BOTTOM; sim y is y-up).
+            const wx = (ix + 0.5) / WALL_COLS * size.w;
+            const wy = (1 - (iy + 0.5) / WALL_ROWS) * size.h;
+            const sx = wx / world.cellSize, sy = (size.h - wy) / world.cellSize;
+            let bestD2 = claimR2, bestOwner = 0;
+            for (let ci = 0; ci < nCols; ci++) {
+              const col = colonies[ci];
+              for (let ai = 0; ai < col.ants.length; ai++) {
+                const a = col.ants[ai];
+                if (a._dead || a.hp <= 0) continue;
+                const ddx = a.x - sx, ddy = a.y - sy;
+                const d2 = ddx * ddx + ddy * ddy;
+                if (d2 < bestD2) { bestD2 = d2; bestOwner = ci + 1; }
+              }
+            }
+            if (bestOwner > 0) {
+              wallOwner[idx] = bestOwner;
+              _claimedWalls.add(idx);
+              wallDirty = true;
+            }
+          }
+        }
+      }
+    }
+
+    // Pass 2: heal damaged claimed user walls (healer boost + worker passive regen).
+    if (_claimedWalls.size > 0) {
+      const maxHp = Math.max(1, wallMaxHp);
+      for (const idx of Array.from(_claimedWalls)) {
+        if (!wallGrid[idx] || bedrockGrid[idx]) { _claimedWalls.delete(idx); wallOwner[idx] = 0; continue; }
+        const hp = wallHp[idx];
+        if (hp <= 0) { _claimedWalls.delete(idx); continue; }   // undamaged: nothing to heal
+        if (hp >= maxHp - 0.05) { wallHp[idx] = 0; _claimedWalls.delete(idx); wallDirty = true; continue; }
+        const ownerVal = wallOwner[idx];
+        if (ownerVal < 1 || ownerVal > nCols) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); continue; }
+        const col = colonies[ownerVal - 1];
+        if (!col) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); continue; }
+        const ixw = idx % WALL_COLS, iyw = (idx / WALL_COLS) | 0;
+        // Wall row iyw=0 is the screen BOTTOM (matches paintWallPx); sim y is y-up.
+        const sx = (ixw + 0.5) / WALL_COLS * size.w / world.cellSize;
+        const sy = (iyw + 0.5) / WALL_ROWS * size.h / world.cellSize;
+        let nearestD2 = Infinity, hasHealerNear = false;
+        for (let ai = 0; ai < col.ants.length; ai++) {
+          const a = col.ants[ai];
+          if (a._dead || a.hp <= 0) continue;
+          const ddx = a.x - sx, ddy = a.y - sy;
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < nearestD2) nearestD2 = d2;
+          if (a.role === 'healer' && d2 <= healR2) { hasHealerNear = true; break; }
+        }
+        if (nearestD2 > claimR2) continue;   // no colony ant nearby: no regen
+        const rate = (hasHealerNear ? healPerSec : regenPerSec) * dt;
+        if (rate > 0) {
+          const newHp = Math.min(maxHp, hp + rate);
+          wallHp[idx] = newHp;
+          wallDirty = true;
+          if (newHp >= maxHp - 0.05) { wallHp[idx] = 0; _claimedWalls.delete(idx); }
+        }
+      }
+    }
+
+    // Pass 3: convert ant-built neutral walls/gates adjacent to a live colony ant.
+    if (world.neutralCells && world.neutralCells.size > 0 && antWallCount + antGateCount > 0) {
+      const convR2 = 2.6 * 2.6;
+      for (const col of colonies) {
+        if (!col.ants || col.ants.length === 0) continue;
+        if ((col.foodBank || 0) < convCost) continue;
+        for (const idx of Array.from(world.neutralCells)) {
+          if (world.blockGrid[idx] !== 0) continue;
+          const k = world.blockKind[idx];
+          if (k !== 1 && k !== 2) continue;
+          const bx = idx % world.cols, by = (idx / world.cols) | 0;
+          const cx = bx + 0.5, cy = by + 0.5;
+          for (let ai = 0; ai < col.ants.length; ai++) {
+            const a = col.ants[ai];
+            if (a._dead || a.hp <= 0) continue;
+            const ddx = a.x - cx, ddy = a.y - cy;
+            if (ddx * ddx + ddy * ddy <= convR2) {
+              // Healers pay convertFoodCost; workers convert for free (claim-by-proximity).
+              const res = convertNeutralWall(col, bx, by, a.role === 'healer' ? { ant: a } : { free: true });
+              if (res.ok) {
+                world.neutralCells.delete(idx);
+                blockTexDirty = true;
+                _solidCoarseDirty = true;
+                wallFlowDirty = true;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
   function stepBlockDamageAndDecay(dt, cols, rows, structDmgMap) {
     const _tBlk0 = performance.now();
+    stepWallClaims(dt);   // colony wall claiming + healing on user-drawn walls (wallGrid space)
     let _totalBlocks = 0;
     if (world.blockGrid) {
       const smokeDelay = CFG.sim.blockSmokeDelay;
@@ -14150,6 +14359,7 @@
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, wallTex);
       gl.uniform1i(wu.uWall, 3);
+      gl.uniform3fv(wu.uWallTints, antColorData);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       _perf.glDrawCalls++;
     }
@@ -14881,15 +15091,20 @@
     wake();
   }
 
-  function paintWallStroke(fromX, fromY, toX, toY) {
+  function paintWallStroke(fromX, fromY, toX, toY, kind = 0) {
     const r = CFG.sim.brushRadiusCells * world.cellSize * 0.75;
     const dist = Math.hypot(toX - fromX, toY - fromY);
     const steps = Math.max(1, Math.ceil(dist / Math.max(2, r * 0.35)));
     for (let s = 0; s <= steps; s++) {
       paintWallPx(fromX + (toX - fromX) * (s / steps),
-                  fromY + (toY - fromY) * (s / steps), r);
+                  fromY + (toY - fromY) * (s / steps), r, kind);
     }
     wake();
+  }
+
+  // Bedrock tool: paints indestructible bedrock cells (kind 1) through the same stroke path.
+  function paintBedrockStroke(fromX, fromY, toX, toY) {
+    paintWallStroke(fromX, fromY, toX, toY, 1);
   }
 
   function eraseWallStroke(fromX, fromY, toX, toY) {
@@ -15157,6 +15372,11 @@
     for (let ai = 0; ai < colonies[hitIdx].ants.length; ai++) colonies[hitIdx].ants[ai]._dead = true;
     clearColonyBlocks(colonies[hitIdx]);
     clearColonyAggro(colonies[hitIdx].id);
+    // Release user-wall claims held by this colony before reindexing (indices shift below it).
+    const delOwner = hitIdx + 1;
+    for (let i = 0; i < wallOwner.length; i++) {
+      if (wallOwner[i] === delOwner) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); }
+    }
     colonies.splice(hitIdx, 1);
     reindexColonyBlocks();
     uploadPherAtlas();
@@ -15275,6 +15495,7 @@
     else if (activeTool === 'erase') eraseStroke(fromX, fromY, toX, toY);
     else if (activeTool === 'food') paintFoodStroke(fromX, fromY, toX, toY);
     else if (activeTool === 'wall') paintWallStroke(fromX, fromY, toX, toY);
+    else if (activeTool === 'bedrock') paintBedrockStroke(fromX, fromY, toX, toY);
     else if (activeTool === 'erase-wall') eraseWallStroke(fromX, fromY, toX, toY);
   }
 
@@ -16140,6 +16361,52 @@
     },
     regrowErase: (dt) => { const changed = regrowErase(dt); if (changed) uploadInkTex(); return changed; },
     wallSum: () => { let s = 0; for (let i = 0; i < wallGrid.length; i++) if (wallGrid[i]) s++; return s; },
+    // --- Wall claim/bedrock test surface (dev/verification) ---
+    wallGrid: () => wallGrid,
+    bedrockGrid: () => bedrockGrid,
+    wallOwner: () => wallOwner,
+    wallHp: () => wallHp,
+    bedrockSum: () => { let s = 0; for (let i = 0; i < bedrockGrid.length; i++) if (bedrockGrid[i]) s++; return s; },
+    claimedWallSum: () => { let s = 0; for (let i = 0; i < wallOwner.length; i++) if (wallOwner[i] && wallGrid[i]) s++; return s; },
+    claimedWallCells: () => Array.from(_claimedWalls),
+    wallMaxHp: () => wallMaxHp,
+    setWallMaxHp: (v) => { wallMaxHp = Math.max(1, v | 0); },
+    damageUserWallCell: (ix, iy, dmg) => {
+      if (ix < 0 || ix >= WALL_COLS || iy < 0 || iy >= WALL_ROWS) return false;
+      const idx = iy * WALL_COLS + ix;
+      if (!wallGrid[idx] || bedrockGrid[idx]) return false;
+      const maxHp = Math.max(1, wallMaxHp);
+      const cur = wallHp[idx] > 0 ? wallHp[idx] : maxHp;
+      wallHp[idx] = Math.max(0, cur - Math.max(0, Number(dmg) || 0));
+      if (wallHp[idx] > 0 && wallHp[idx] < maxHp - 0.1) _claimedWalls.add(idx);
+      wallDirty = true;
+      return true;
+    },
+    claimWallCell: (ix, iy, colIdx) => {
+      if (ix < 0 || ix >= WALL_COLS || iy < 0 || iy >= WALL_ROWS) return false;
+      const idx = iy * WALL_COLS + ix;
+      if (!wallGrid[idx] || bedrockGrid[idx]) return false;
+      wallOwner[idx] = Math.max(1, (colIdx | 0) + 1);
+      _claimedWalls.add(idx);
+      wallDirty = true;
+      return true;
+    },
+    paintWallCellPx: (px, py, radiusCss, kind = 0) => paintWallPx(px, py, Math.max(3, radiusCss), kind),
+    paintBedrockStroke,
+    // sim coords -> wallGrid cell index (inverse of paintWallPx mapping), for tests.
+    // Sim y is y-up (sim y=0 bottom); wall rows are y-down (row 0 = bottom of screen).
+    wallFromSim: (sx, sy) => {
+      const ix = Math.floor(sx * world.cellSize / size.w * WALL_COLS);
+      const iy = Math.floor(sy * world.cellSize / size.h * WALL_ROWS);
+      if (ix < 0 || ix >= WALL_COLS || iy < 0 || iy >= WALL_ROWS) return -1;
+      return iy * WALL_COLS + ix;
+    },
+    // paint a wall/bedrock dab at sim coords (test helper)
+    paintWallAtSim: (sx, sy, kind = 0) => {
+      const wx = sx * world.cellSize, wy = size.h - sy * world.cellSize;
+      paintWallPx(wx, wy, Math.max(3, 4), kind);
+    },
+    colonyIndex: (col) => (col ? col.index : -1),
     colonyHealth: (i) => (colonies[i] ? colonies[i].health : 0),
     nestHp: (i) => (colonies[i] ? colonies[i].nestHp : 0),
     damageNest: (colIdx, amount) => {
