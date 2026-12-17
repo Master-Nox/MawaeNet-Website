@@ -63,7 +63,7 @@
   S.acidSplats = acidSplats;
   const _archerStats = { fired: 0, hits: 0, structHits: 0, antHits: 0, bossHits: 0, structDamageTotal: 0 };
   S._archerStats = _archerStats;
-  const MAX_ACTIVE_COLONIES = Infinity;
+  const MAX_ACTIVE_COLONIES = 15;
   S.MAX_ACTIVE_COLONIES = MAX_ACTIVE_COLONIES;
   const anim = { time: 0, hx: 0, hy: 0, presence: 0, reveal: S.CFG.intro ? 0 : 1 };
   S.anim = anim;
@@ -625,9 +625,32 @@
       world.blockKind = new Uint8Array(newCols * newRows);
       world.blockHp = new Float32Array(newCols * newRows);
       world.blockSmokeTime = new Float32Array(newCols * newRows);
-      S.CFG.colonies.slice(0, S.MAX_COLONIES).forEach((spec, idx) => {
-        colonies.push(createColony(spec, idx));
-      });
+      // Start with 3 colonies, spaced equi-distant at random angles around the
+      // world center (min separation enforced), each with a unique random color.
+      const START_COLONIES = Math.min(3, S.MAX_ACTIVE_COLONIES);
+      const baseSpec = S.CFG.colonies[0];
+      const cx = newCols * 0.5, cy = newRows * 0.5;
+      const ringR = Math.min(newCols, newRows) * 0.30;
+      const minSep = Math.min(newCols, newRows) * 0.25;
+      const startPts = [];
+      for (let i = 0; i < START_COLONIES; i++) {
+        let ax = 0, ay = 0, ok = false;
+        for (let tries = 0; tries < 40 && !ok; tries++) {
+          const a = Math.random() * Math.PI * 2;
+          ax = S.clampNum(cx + Math.cos(a) * ringR, 3, Math.max(3, newCols - 4));
+          ay = S.clampNum(cy + Math.sin(a) * ringR, 3, Math.max(3, newRows - 4));
+          ok = startPts.every((p) => Math.hypot(p[0] - ax, p[1] - ay) >= minSep);
+        }
+        startPts.push([ax, ay]);
+      }
+      for (let i = 0; i < START_COLONIES; i++) {
+        const color = pickRespawnColor();
+        const spec = Object.assign({}, baseSpec, {
+          color,
+          nest: { fx: startPts[i][0] / Math.max(1, newCols), fy: startPts[i][1] / Math.max(1, newRows) }
+        });
+        colonies.push(createColony(spec, i));
+      }
       for (let i = 0; i < effectiveFoodCount(); i++) S.spawnSeedSpawner();
     } else {
       const copyCols = Math.min(oldCols, newCols);

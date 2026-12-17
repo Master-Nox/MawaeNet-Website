@@ -251,10 +251,11 @@
     background: rgba(227, 37, 107, 0.25);
     border-color: rgba(227, 37, 107, 0.85);
   }
-  /* Events: own toggle + panel. Toggle sits below the Colonies button; panel appears
-     below the toggle (colonies closed) or to the right of the colonies panel (both open). */
+  /* Events: own toggle + panel. Toggle sits to the RIGHT of the Colonies button
+     (same top row) so it never overlaps the leaderboard. Panel appears below the
+     toggle (colonies closed) or to the right of the colonies panel (both open). */
   #events-toggle {
-    position: fixed; top: 50px; left: 12px; z-index: 10;
+    position: fixed; top: 12px; left: 120px; z-index: 10;
     height: 32px; padding: 0 10px;
     display: inline-flex; align-items: center; gap: 6px;
     cursor: pointer;
@@ -274,7 +275,7 @@
     border-color: rgba(227, 37, 107, 0.85);
   }
   #events-panel {
-    position: fixed; top: 88px; left: 12px; z-index: 10;
+    position: fixed; top: 50px; left: 120px; z-index: 10;
     width: 340px; padding: 10px;
     box-sizing: border-box;
     background: rgba(21, 4, 17, 0.90);
@@ -292,8 +293,9 @@
     transition: left 0.2s ease, top 0.2s ease;
   }
   #events-panel.collapsed { display: none; }
-  /* Both open: events moves to the right of the colonies panel */
-  body.colonies-open.events-open #events-toggle { left: 464px; top: 12px; }
+  /* Both open: events toggle stays in the top row next to Colonies; panel moves
+     to the right of the colonies panel */
+  body.colonies-open.events-open #events-toggle { left: 120px; top: 12px; }
   body.colonies-open.events-open #events-panel { left: 464px; top: 50px; }
   #inspector-panel {
     width: 440px; padding: 10px;
@@ -680,10 +682,9 @@
       width: calc(100vw - 24px);
       max-width: 440px;
     }
-    /* Events toggle + panel move to the BOTTOM on mobile: the desktop position
-       (top:50px left:12px) sits on top of the leaderboard header when colonies is
-       open. Bottom-right keeps them clear of the top-left leaderboard AND the
-       bottom-left perf tracker. */
+    /* Events toggle + panel move to the BOTTOM on mobile: the top row only fits
+       the Colonies button on a phone. Bottom-right keeps them clear of the
+       top-left leaderboard AND the bottom-left perf tracker. */
     #events-toggle {
       top: auto; bottom: 12px; left: auto; right: 12px;
     }
