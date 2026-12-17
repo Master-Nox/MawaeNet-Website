@@ -117,5 +117,8 @@ rebuilding is sufficient; there is no separate image tag to manage.
 
 ## What is NOT here
 - No GitHub push/pull is part of deployment. Repo updates are a separate,
-  bookkeeping step (see the repo note in the project state), not a deploy gate.
+  bookkeeping step, not a deploy gate. Push procedure: see
+  `/workspace/general/mawae-site/.github-token-pointer` (remote `origin` =
+  `Master-Nox/MawaeNet-Website`, branch `master` = the new site; `main` is the
+  legacy Streamlit site and stays untouched).
 - No automated CI. Deploys are manual `scp` + `docker build` + `docker run`.
