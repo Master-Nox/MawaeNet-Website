@@ -50,6 +50,10 @@
       obstacleThreshold: 0.62, // raw pattern density above which smoke acts as a wall
       obstacleSenseDist: 5,    // lookahead distance in sim cells for smoke walls
       obstacleStrength: 7.5,   // steering repulsion strength away from dense smoke
+      // Smoke-Trail Adaptation (proj_smoketrails): per-colony bias read in
+      // stepColonyAnts — higher threshold + weaker repulsion = navigate smoke easier
+      smokeNavThresholdMult: 1.5,
+      smokeNavStrengthMult: 0.55,
       brushRadiusCells: 3,     // compact brush radius (~5 ants across)
       inkAdvection: 6,         // how strongly the flow field drags drawn smoke
       foodPerAnt: 10,          // food units a delivery must cover to spawn one ant
@@ -300,6 +304,8 @@
         // PROJECTION
         proj_sappers: 10, proj_saboteur: 16, proj_mortar: 24, proj_breach: 26,
         proj_pillage: 14, proj_smoke: 18,
+        // SMOKE feature-set slice 1 (proj branch)
+        proj_smokestack: 20, proj_smoketrails: 16, proj_smokesight: 18,
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
@@ -400,6 +406,14 @@
         cloudRadius: 4.5,          // sim cells per cloud
         cloudLifeSec: 8.0,         // spec: breaks turret LOS for 8s
         maxClouds: 8,              // per-colony active cloud cap
+        // Smokestack (proj_smokestack): structure kind 10 that emits smoke into the
+        // ink grid (reuses paintStroke's paintInkPx path — zero shader work)
+        smokestackCostFood: 30,    // food placement cost
+        smokestackHp: 70,          // destructible HP (decays like other structures)
+        smokestackEmitInterval: 0.5,  // sim seconds between emission dabs per stack
+        smokestackEmitGain: 0.35,      // ink density added per dab (scaled by CFG.drawSmokeGain)
+        smokestackEmitRadiusCells: 2.5, // emission dab radius in sim cells
+        maxSmokestacksPerColony: 3,
         // Farm network (myco_farmnet): connected farms share storage & route food
         farmnetBalanceRate: 0.35,  // fraction of surplus pool moved per second between connected farms
         farmnetLinkRadius: 26.0,   // sim cells: farms within this distance of a colony hub are "connected"
@@ -541,6 +555,10 @@
     { id: 'proj_breach',     name: 'Breach Charges',    branch: 'proj', depth: 4, prereq: ['proj_mortar'] },
     { id: 'proj_pillage',    name: 'Lab Siphon',        branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
     { id: 'proj_smoke',      name: 'Spore Cloud',       branch: 'proj', depth: 3, prereq: ['proj_pillage'] },
+    // SMOKE feature-set slice 1 (proj branch — Spore Cloud already lives there)
+    { id: 'proj_smokestack', name: 'Smokestack',        branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
+    { id: 'proj_smoketrails', name: 'Smoke-Trail Adaptation', branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
+    { id: 'proj_smokesight', name: 'Smoke-Sight',       branch: 'proj', depth: 5, prereq: ['proj_smoketrails'] },
     // BROOD
     { id: 'brood_scout',     name: 'Scout',             branch: 'brood', depth: 1, prereq: [] },
     { id: 'brood_leader',    name: 'Leader',            branch: 'brood', depth: 2, prereq: ['brood_scout'] },
