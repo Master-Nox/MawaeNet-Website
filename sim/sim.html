@@ -2532,14 +2532,9 @@
   function colNameOf(col) { return col ? col.name : '???'; }
   function colColorOf(col) { return col ? col.spec.color : '#ffd9e5'; }
 
-  // FEATURE 4c: throttled colony-birth event (one per colony per 60 sim-s;
-  // individual ant hatches are NOT logged — only notable colony-level births)
+  // FEATURE 4c: colony-birth event — DISABLED (hatching is not notable enough to log)
   function noteColonyBirth(col) {
-    if (!col) return;
-    const now = windowSimTime();
-    if (now - (col._lastBirthEvent || -999) < 60.0) return;
-    col._lastBirthEvent = now;
-    pushLiveEvent(col.name + ' hatched a new ant', colColorOf(col), 'birth');
+    // Intentionally no-op: ant hatching is too frequent and not worth announcing.
   }
 
   // FEATURE 4c: throttled raid-steal event (one per raider per 30 sim-s, per kind)
@@ -4267,12 +4262,7 @@
       const domKey = dominantTacticKey(col);
       if (domKey && domKey !== col._lastDomTactic) {
         if (col._lastDomTactic) {
-          // FEATURE 4c: throttle strategy-shift events to one per colony per 30 sim-s
-          const _shiftNow = windowSimTime();
-          if (_shiftNow - (col._lastStrategyEvent || -999) >= 30.0) {
-            col._lastStrategyEvent = _shiftNow;
-            pushLiveEvent(colNameOf(col) + ' shifts strategy: ' + tacticLabel(domKey), colColorOf(col), 'strategy');
-          }
+          // Strategy shifts are evident from nest graphics and inspector — no event needed.
         }
         col._lastDomTactic = domKey;
       }
@@ -9649,12 +9639,20 @@
         while (col.popHistory.length > 14 && (col.simTime - col.popHistory[0].t) > 65.0) {
           col.popHistory.shift();
         }
-        // FEATURE 4c: new population record event (throttled to one per 60 sim-s)
-        if (nA > (col._popRecord || 0) && nA >= 25 && worldSimTime - (col._lastPopRecordEvent || -999) >= 60.0) {
-          col._lastPopRecordEvent = worldSimTime;
-          pushLiveEvent(col.name + ' set a new population record (' + nA + ')', colColorOf(col), 'pop');
+        // FEATURE 4c: population record — only announce when beating the WORLD record
+        if (nA > (col._popRecord || 0)) {
+          col._popRecord = nA;
+          // Check world record
+          if (!world._worldPopRecord) world._worldPopRecord = 0;
+          if (nA > world._worldPopRecord && nA >= 25) {
+            world._worldPopRecord = nA;
+            // Throttle: one world-record event per 60 sim-s
+            if (worldSimTime - (world._lastWorldPopEvent || -999) >= 60.0) {
+              world._lastWorldPopEvent = worldSimTime;
+              pushLiveEvent(col.name + ' set a new world population record (' + nA + ')', colColorOf(col), 'pop');
+            }
+          }
         }
-        if (nA > (col._popRecord || 0)) col._popRecord = nA;
       }
       if (col.raidCooldown > 0) col.raidCooldown = Math.max(0, col.raidCooldown - dt);
       col.raidGraceRemaining = 0;
