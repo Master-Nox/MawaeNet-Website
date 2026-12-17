@@ -1247,7 +1247,7 @@
           </div>
           <div class="insp-actions">
             <button type="button" class="insp-btn${inspector.following ? ' active' : ''}" data-insp-act="toggle-follow">${inspector.following ? 'Following' : 'Follow'}</button>
-            ${colSnap ? `<button type="button" class="insp-btn" data-insp-act="jump-colony" data-col-idx="${colSnap.index}">Jump to colony</button>` : ''}
+            ${colMeta ? `<button type="button" class="insp-btn" data-insp-act="jump-colony" data-col-idx="${colMeta.index}">Jump to colony</button>` : ''}
           </div>
         </div>`;
     }
