@@ -905,6 +905,10 @@
       bossBiteDamage: 32.0,        // HP dealt to ants in bite arc (lethal to caught ants)
       bossBiteCooldown: 5.8,       // sim seconds between arcing bites when provoked
       bossCrushDps: 36.0,          // HP/s dealt to structures directly under the giant spider
+      bossScaleBaselineArea: 150.0 * 84.0, // world area (cols*rows) of the baseline reference viewport
+      bossScaleMin: 0.8,           // clamp on world-area scaling factor
+      bossScaleMax: 4.0,           // clamp on world-area scaling factor
+      bossVengeanceLockSec: 30.0,  // sim seconds the vengeance target lock persists without fresh grievance
       miniBossHp: 320,             // mini-boss spider HP (much stronger than 30 HP soldiers)
       miniBossDamage: 12.0,        // mini-boss melee DPS (> soldier 6.5 DPS)
       miniBossSpeed: 9.0,          // mini-boss movement speed (sim cells/s)
@@ -1975,6 +1979,7 @@
   uniform vec4  uBossState;  // x = hpFrac, y = walkPhase, z = provoked, w = glitchBoost
   uniform vec4  uBossStomp;  // x = stompFxFrac (0..1), y = stompRadiusPx, z = biteState (0/1/2), w = biteFxFrac
   uniform vec4  uBossBite;   // x = biteAngleDown, y = biteRangePx
+  uniform float uBossScale;  // world-area body scale factor (>=1); 0 = legacy unscaled body
   uniform vec4  uMinis[${MAX_MINI_BOSSES}]; // xy = CSS px (y-down), z = angleDown, w = hpFrac
   uniform int   uMiniCount;
   out vec4 outColor;
@@ -2064,7 +2069,7 @@
     // 1. Giant Black Glitch-Effect Boss Spider
     if (uBossPos.w > 0.5) {
       vec2 dpRaw = cellPos - uBossPos.xy;
-      float maxBox = max(310.0, max(uBossStomp.y, uBossBite.y) * uCellCss + 40.0);
+      float maxBox = max(310.0 * max(uBossScale, 0.001), max(uBossStomp.y, uBossBite.y) * uCellCss + 40.0);
       if (abs(dpRaw.x) <= maxBox && abs(dpRaw.y) <= maxBox) {
         float distRaw = length(dpRaw);
 
@@ -2117,11 +2122,13 @@
         float snapX = (burst > 0.7 && hash12(vec2(tStep, 19.1)) > 0.78) ? ((hash12(vec2(tStep, 3.7)) - 0.5) * 8.0) : 0.0;
         vec2 dp = dpRaw + vec2(jitterX + snapX, 0.0);
 
-        if (abs(dp.x) <= 310.0 && abs(dp.y) <= 310.0) {
-          float mCenter = evalBossSpider(dp, uBossPos.z, uBossState.y);
+        float bodyScale = max(uBossScale, 0.001);
+        float bodyBox = 310.0 * bodyScale;
+        if (abs(dp.x) <= bodyBox && abs(dp.y) <= bodyBox) {
+          float mCenter = evalBossSpider(dp / bodyScale, uBossPos.z, uBossState.y);
           float rgbOff = (burst > 0.35) ? (2.6 + 2.4 * min(1.2, burst)) : 1.4;
-          float mCyan = evalBossSpider(dp + vec2(rgbOff, 0.0), uBossPos.z, uBossState.y);
-          float mMag  = evalBossSpider(dp - vec2(rgbOff, 0.0), uBossPos.z, uBossState.y);
+          float mCyan = evalBossSpider((dp + vec2(rgbOff, 0.0)) / bodyScale, uBossPos.z, uBossState.y);
+          float mMag  = evalBossSpider((dp - vec2(rgbOff, 0.0)) / bodyScale, uBossPos.z, uBossState.y);
 
           if (mCenter > 2.5) {
             // Glowing eyes
@@ -10722,6 +10729,30 @@
     return !!(bossState.alliance.active && col && bossState.alliance.colonyIds.includes(col.id));
   }
 
+  // World-area scaling for the boss spider: established worlds (bigger viewport -> more cells)
+  // get a proportionally beefier spider (HP / attack radii / damage / crush), so the boss is no
+  // longer a sitting duck there. Baseline = a reference viewport area; factor clamped to keep
+  // small viewports near baseline.
+  function bossWorldScaleFactor(cols, rows) {
+    const base = Math.max(1, CFG.sim.bossScaleBaselineArea || (150 * 84));
+    const area = Math.max(1, cols * rows);
+    return clampNum(Math.sqrt(area / base), CFG.sim.bossScaleMin ?? 0.8, CFG.sim.bossScaleMax ?? 4.0);
+  }
+  // Effective per-spider stat bundle for the shader + attack code.
+  function bossStats(boss) {
+    const s = (boss && boss.scale) || 1;
+    return {
+      scale: s,
+      stompR: Math.max(2.0, (CFG.sim.bossStompRadius || 5.0) * s),
+      stompDmg: Math.max(1.0, (CFG.sim.bossStompDamage || 14.0) * s),
+      stompCd: Math.max(1.0, CFG.sim.bossStompCooldown || 5.0),
+      biteR: Math.max(3.0, (CFG.sim.bossBiteRange || 8.0) * s),
+      biteDmg: Math.max(2.0, (CFG.sim.bossBiteDamage || 32.0) * s),
+      biteCd: Math.max(1.5, CFG.sim.bossBiteCooldown || 6.5),
+      crushDps: Math.max(10, (CFG.sim.bossCrushDps || 120.0) * s)
+    };
+  }
+
   function dissolveBossAlliance() {
     if (bossState.alliance.active) {
       bossState.alliance.active = false;
@@ -10857,7 +10888,9 @@
       else if (edge === 'top') { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = -6; }
       else { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = rows + 6; }
     }
-    const maxHp = Math.max(50, opts.hp !== undefined ? Number(opts.hp) : (CFG.sim.bossHp || 4000));
+    const scale = bossWorldScaleFactor(cols, rows);
+    // Explicit opts.hp stays authoritative; only the default pool is world-scaled.
+    const maxHp = Math.max(50, opts.hp !== undefined ? Number(opts.hp) : (CFG.sim.bossHp || 4000) * scale);
     bossState.minis.length = 0;
     const boss = {
       id: bossState.nextId++,
@@ -10866,6 +10899,9 @@
       a: Math.atan2(ty - sy, tx - sx),
       hp: maxHp,
       maxHp,
+      scale,
+      grievances: new Map(), // colonyId -> total damage dealt to this spider (vengeance targeting)
+      lastVengeanceAt: -1e9, // worldSimTime of last grievance hit (lock duration)
       provoked: !!opts.provoked,
       provokeTimer: opts.provoked ? 25.0 : 0,
       walkPhase: 0,
@@ -10945,6 +10981,12 @@
 
   function applyBossDamage(boss, dmg, attackerCol, attackerAnt) {
     if (!boss || boss.hp <= 0 || dmg <= 0) return;
+    // Grievance bookkeeping: remember who hurt the spider so it can seek vengeance later.
+    if (attackerCol && typeof attackerCol.id === 'number') {
+      if (!boss.grievances) boss.grievances = new Map();
+      boss.grievances.set(attackerCol.id, (boss.grievances.get(attackerCol.id) || 0) + dmg);
+      boss.lastVengeanceAt = worldSimTime;
+    }
     boss.hp = Math.max(0, boss.hp - dmg);
     boss.totalDamageTaken += dmg;
     boss.provoked = true;
@@ -11056,6 +11098,7 @@
     }
 
     // 5. Boss movement (stomps slowly through walls, crushing structures under its feet)
+    const bStats = bossStats(boss);
     const baseSpeed = Math.max(1.5, CFG.sim.bossSpeed || 5.5);
     const gxB = clampNum(Math.floor(boss.x), 0, cols - 1);
     const gyB = clampNum(Math.floor(boss.y), 0, rows - 1);
@@ -11071,8 +11114,8 @@
       }
       // Walking catastrophe: the giant spider crushes ANY structure under its body as it walks,
       // provoked or not — a colony that underestimates it gets flattened. Scaled radius for 5x size.
-      const crushR = Math.max(3, Math.floor((CFG.sim.bossStompRadius || 9.0) * 0.6));
-      const crushDps = Math.max(10, CFG.sim.bossCrushDps || 120.0);
+      const crushR = Math.max(3, Math.floor(bStats.stompR * 0.6));
+      const crushDps = bStats.crushDps;
       const gx0 = clampNum(gxB - crushR, 0, cols - 1), gx1 = clampNum(gxB + crushR, 0, cols - 1);
       const gy0 = clampNum(gyB - crushR, 0, rows - 1), gy1 = clampNum(gyB + crushR, 0, rows - 1);
       if (!structDmgMap) structDmgMap = new Map();
@@ -11109,13 +11152,28 @@
         boss.state = 'wandering'; // finished crossing — now wander normally
       }
     } else if (boss.provoked) {
-      // Move toward the NEST of the colony attacking it (slowly), falling back to nearest ant.
+      // Retaliation + vengeance: prefer the colony with the HIGHEST grievance (damage dealt to the
+      // spider) while its grudge lock is fresh; otherwise fall back to the nest of the colony
+      // attacking it, then the nearest ant.
+      const lockSec = Math.max(0, CFG.sim.bossVengeanceLockSec ?? 30);
+      boss.vengeful = false;
       let bestCol = null, bestColD2 = Infinity;
-      for (let ci = 0; ci < colonies.length; ci++) {
-        const c = colonies[ci];
-        if (!c._bossAttack) continue;
-        const d2 = (c.home.x - boss.x) * (c.home.x - boss.x) + (c.home.y - boss.y) * (c.home.y - boss.y);
-        if (d2 < bestColD2) { bestColD2 = d2; bestCol = c; }
+      if (boss.grievances && boss.grievances.size > 0 && worldSimTime - boss.lastVengeanceAt <= lockSec) {
+        let bestG = 0;
+        for (let ci = 0; ci < colonies.length; ci++) {
+          const c = colonies[ci];
+          const g = boss.grievances.get(c.id) || 0;
+          if (g > bestG) { bestG = g; bestCol = c; }
+        }
+        if (bestCol) boss.vengeful = true;
+      }
+      if (!bestCol) {
+        for (let ci = 0; ci < colonies.length; ci++) {
+          const c = colonies[ci];
+          if (!c._bossAttack) continue;
+          const d2 = (c.home.x - boss.x) * (c.home.x - boss.x) + (c.home.y - boss.y) * (c.home.y - boss.y);
+          if (d2 < bestColD2) { bestColD2 = d2; bestCol = c; }
+        }
       }
       if (bestCol) {
         boss.targetX = bestCol.home.x;
@@ -11149,9 +11207,10 @@
     const distT = Math.hypot(dxT, dyT);
     if (distT > 0.5) {
       const wantA = Math.atan2(dyT, dxT);
-      // Crossing spawns hold a near-straight heading; provoked pursuit is slow ("slowly head for the nest").
+      // Crossing spawns hold a near-straight heading; provoked pursuit is slow ("slowly head for the nest")
+      // UNLESS it is in a vengeful lock-on — then it turns and moves at full aggression.
       const turnRate = (boss.state === 'crossing' && !boss.provoked) ? 1.2
-                     : (boss.provoked && boss.state !== 'crossing') ? 1.6
+                     : (boss.provoked && boss.state !== 'crossing') ? (boss.vengeful ? 3.2 : 1.6)
                      : 3.2;
       boss.a += wrapAngle(wantA - boss.a) * clampNum(turnRate * dt, 0, 1);
       const step = Math.min(distT, effSpeed * dt);
@@ -11208,15 +11267,41 @@
 
     // 7. Boss attacks (ONLY when provoked!)
     if (boss.provoked) {
-      const stompR = Math.max(2.0, CFG.sim.bossStompRadius || 5.0);
+      const stompR = bStats.stompR;
       const stompR2 = stompR * stompR;
-      const stompDmg = Math.max(1.0, CFG.sim.bossStompDamage || 14.0);
-      const stompCd = Math.max(1.0, CFG.sim.bossStompCooldown || 5.0);
-      const biteR = Math.max(3.0, CFG.sim.bossBiteRange || 8.0);
+      const stompDmg = bStats.stompDmg;
+      const stompCd = bStats.stompCd;
+      const biteR = bStats.biteR;
       const biteR2 = biteR * biteR;
-      const biteDmg = Math.max(2.0, CFG.sim.bossBiteDamage || 32.0);
+      const biteDmg = bStats.biteDmg;
       const biteWindup = Math.max(0.25, CFG.sim.bossBiteWindup || 1.0);
-      const biteCd = Math.max(1.5, CFG.sim.bossBiteCooldown || 6.5);
+      const biteCd = bStats.biteCd;
+
+      // Retaliation: if enemies are inside stomp/bite range, drop the cooldowns so the
+      // strike fires this tick instead of idling on the timer. While the grudge lock is
+      // fresh (vengeance), keep the cooldowns at a short fraction for relentless pounding.
+      let foeNear = false;
+      {
+        const foeR2 = Math.max(stompR2, biteR2);
+        for (let ci = 0; ci < colonies.length && !foeNear; ci++) {
+          const ants = colonies[ci].ants;
+          for (let ai = 0; ai < ants.length; ai++) {
+            const a = ants[ai];
+            if (a._dead || a.hp <= 0) continue;
+            const dx = a.x - boss.x, dy = a.y - boss.y;
+            if (dx * dx + dy * dy <= foeR2) { foeNear = true; break; }
+          }
+        }
+      }
+      const lockSec = Math.max(0, CFG.sim.bossVengeanceLockSec ?? 30);
+      const vengeActive = boss.vengeful === true && worldSimTime - boss.lastVengeanceAt <= lockSec;
+      if (foeNear) {
+        if (boss.stompTimer > 0) boss.stompTimer = 0;
+        if (boss.biteState === 'idle' && boss.biteTimer > 0) boss.biteTimer = 0;
+      } else if (vengeActive) {
+        if (boss.stompTimer > stompCd * 0.3) boss.stompTimer = stompCd * 0.3;
+        if (boss.biteState === 'idle' && boss.biteTimer > biteCd * 0.3) boss.biteTimer = biteCd * 0.3;
+      }
 
       // 7a. Leg Stomp AoE
       boss.stompTimer = Math.max(0, boss.stompTimer - dt);
@@ -14302,9 +14387,12 @@
         const stompFrac = b.stompFxTimer > 0 ? clampNum(1.0 - b.stompFxTimer / 0.65, 0.02, 1.0) : 0.0;
         const bStateNum = b.biteState === 'windup' ? 1.0 : (b.biteState === 'strike' ? 2.0 : 0.0);
         const biteFrac = b.biteFxTimer > 0 ? clampNum(1.0 - b.biteFxTimer / 0.45, 0.02, 1.0) : 0.0;
-        gl.uniform4f(su.uBossStomp, stompFrac, (CFG.sim.bossStompRadius || 5.0) * cellSize, bStateNum, biteFrac);
-        gl.uniform4f(su.uBossBite, -b.biteAngle, (CFG.sim.bossBiteRange || 8.0) * cellSize, 0.0, 0.0);
+        const bs = bossStats(b);
+        if (su.uBossScale !== undefined && su.uBossScale !== null) gl.uniform1f(su.uBossScale, bs.scale || b.scale || 1.0);
+        gl.uniform4f(su.uBossStomp, stompFrac, bs.stompR * cellSize, bStateNum, biteFrac);
+        gl.uniform4f(su.uBossBite, -b.biteAngle, bs.biteR * cellSize, 0.0, 0.0);
       } else {
+        if (su.uBossScale !== undefined && su.uBossScale !== null) gl.uniform1f(su.uBossScale, 0.0);
         gl.uniform4f(su.uBossPos, 0, 0, 0, 0);
         gl.uniform4f(su.uBossState, 0, 0, 0, 0);
         gl.uniform4f(su.uBossStomp, 0, 0, 0, 0);
@@ -16660,11 +16748,11 @@
     acidProjectiles: () => acidProjectiles.map((p) => ({ x: p.x, y: p.y, tx: p.tx, ty: p.ty, targetType: p.targetType, colId: p.colId })),
     spawnBossSpider: (opts) => {
       const b = spawnBossSpider(opts || {});
-      return b ? { id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), hp: b.hp, maxHp: b.maxHp, state: b.state, provoked: b.provoked } : null;
+      return b ? { id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), hp: b.hp, maxHp: b.maxHp, scale: b.scale, state: b.state, provoked: b.provoked } : null;
     },
     placeSpiderAtScreen: (sx, sy) => {
       const b = placeSpiderAtScreenPx(sx, sy);
-      return b ? { id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), hp: b.hp, maxHp: b.maxHp, state: b.state, provoked: b.provoked } : null;
+      return b ? { id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), hp: b.hp, maxHp: b.maxHp, scale: b.scale, state: b.state, provoked: b.provoked } : null;
     },
     damageBossSpider: (dmg, colIdx = 0) => {
       if (!bossState.boss) return false;
@@ -16681,8 +16769,11 @@
         y: +bossState.boss.y.toFixed(2),
         hp: +bossState.boss.hp.toFixed(1),
         maxHp: bossState.boss.maxHp,
+        scale: +(bossState.boss.scale || 1).toFixed(3),
         state: bossState.boss.state,
         provoked: bossState.boss.provoked,
+        vengeful: !!bossState.boss.vengeful,
+        grievances: bossState.boss.grievances ? Array.from(bossState.boss.grievances.entries()).map(([cid, g]) => ({ colId: cid, dmg: +g.toFixed(1) })) : [],
         provokeTimer: +bossState.boss.provokeTimer.toFixed(2),
         stompCount: bossState.boss.stompCount,
         biteCount: bossState.boss.biteCount,
