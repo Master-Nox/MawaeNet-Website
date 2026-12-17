@@ -685,8 +685,8 @@
     </div>
     <div id="sliders-panel">
       <label class="sl-item">
-        <span class="sl-head"><span>Sim speed</span><span id="val-simSpeed">0.50</span></span>
-        <input type="range" id="slider-simSpeed" min="0" max="2" step="0.05" value="0.5">
+        <span class="sl-head"><span>Sim speed</span><span id="val-simSpeed">10.00</span></span>
+        <input type="range" id="slider-simSpeed" min="0" max="20" step="0.5" value="10">
       </label>
       <label class="sl-item">
         <span class="sl-head"><span>Pixel size</span><span id="val-pixelSize">6</span></span>
@@ -812,7 +812,7 @@
       naturalFoodWitherFade: 6,// sim-sec shrink/fade animation before a withered node is removed
       pherGain: 0.85,          // pheromone contribution to smoke field
       pherUploadEvery: 2,      // upload pheromone texture every N frames
-      simSpeed: 0.5,           // global time multiplier (sim + smoke drift)
+      simSpeed: 10.0,          // global time multiplier (sim + smoke drift)
       smokeCacheStride: 4,     // coarse smoke eval grid stride in sim cells
       obstacleThreshold: 0.62, // raw pattern density above which smoke acts as a wall
       obstacleSenseDist: 5,    // lookahead distance in sim cells for smoke walls
@@ -977,16 +977,16 @@
       bossSpawnWindow: 600.0,      // sim seconds (~10 min) between natural spawn rolls
       bossSpawnChance: 0.30,       // probability per spawn window
       bossCooldown: 900.0,         // sim seconds (~15 min) cooldown after boss death/despawn
-      bossHp: 5000,                // giant spider HP pool (mature colony defeats with 20-50% losses; immature loses)
+      bossHp: 3200,                // giant spider HP pool (mature colony defeats with 20-50% losses; immature loses)
       bossSpeed: 5.0,              // sim cells/s movement speed
       bossStompRadius: 6.0,        // sim cells: leg stomp AoE radius
-      bossStompDamage: 15.0,       // HP dealt to ants on leg stomp (2x to structures; wounds full-HP ants, kills weakened)
+      bossStompDamage: 9.0,        // HP dealt to ants on leg stomp (wounds, rarely one-shots full-HP ants)
       bossStompCooldown: 4.5,      // sim seconds between leg stomps when provoked
       bossBiteRange: 9.5,          // sim cells: arcing bite reach
       bossBiteWindup: 1.0,         // sim seconds: telegraphed wind-up before strike
-      bossBiteDamage: 32.0,        // HP dealt to ants in bite arc (lethal to caught ants)
+      bossBiteDamage: 18.0,        // HP dealt to ants in bite arc (lethal to weakened ants)
       bossBiteCooldown: 5.8,       // sim seconds between arcing bites when provoked
-      bossCrushDps: 36.0,          // HP/s dealt to structures directly under the giant spider
+      bossCrushDps: 22.0,          // HP/s dealt to structures directly under the giant spider
       bossScaleBaselineArea: 150.0 * 84.0, // world area (cols*rows) of the baseline reference viewport
       bossScaleMin: 0.8,           // clamp on world-area scaling factor
       bossScaleMax: 4.0,           // clamp on world-area scaling factor
@@ -995,7 +995,7 @@
       miniBossDamage: 12.0,        // mini-boss melee DPS (> soldier 6.5 DPS)
       miniBossSpeed: 9.0,          // mini-boss movement speed (sim cells/s)
       bossFoodDrop: 1800,          // total food units dropped across nodes on boss death (meaningful, not game-breaking)
-      bossAttackStrengthRatio: 0.45, // colony (or alliance) soldier+archer HP >= ratio * boss.hp to attack
+      bossAttackStrengthRatio: 0.18, // colony (or alliance) soldier+archer HP >= ratio * boss.hp to attack (must be reachable by a developed colony, else the spider is unkillable)
       // --- Colony learning / lightweight adaptive tactics ---
       tacticsEnabled: true,        // enable per-colony exponential-weights tactic learning & behavioral biases
       tacticsLearningRate: 0.18,   // exponential-weights step size (eta) per outcome event
@@ -11514,6 +11514,13 @@
 
     const anyColonyAttacking = colonies.some((c) => c._bossAttack);
 
+    // A colony committed to the boss fight breaks off the spider's crossing so it must engage.
+    // Without this the spider walks straight past its attackers (they can't catch it) and the
+    // fight deadlocks: no melee lands -> no provocation -> no engagement.
+    if (boss.state === 'crossing' && anyColonyAttacking) {
+      boss.state = 'wandering';
+    }
+
     // 3. Despawn if unprovoked & past maxLifetime
     if (!boss.provoked && !anyColonyAttacking && boss.lifetime >= boss.maxLifetime) {
       bossState.minis.length = 0;
@@ -11574,8 +11581,9 @@
         // otherwise settle into wandering.
         boss.state = boss.crossing ? 'crossing' : 'wandering';
       }
-    } else if (boss.state === 'crossing') {
+    } else if (boss.state === 'crossing' && !boss.provoked) {
       // Mostly-straight traverse toward the far side; small wander jitter so it isn't robotic.
+      // A provoked spider breaks off crossing and engages its attacker (vengeance branch below).
       boss.wanderTimer -= dt;
       if (boss.wanderTimer <= 0) {
         boss.wanderTimer = 6.0 + Math.random() * 6.0;
