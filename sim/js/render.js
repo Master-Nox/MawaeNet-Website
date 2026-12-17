@@ -437,8 +437,8 @@
     }
 
     // Forward-deployed field structures (acid mortars)
-    if (S.mortarData && S.world.fieldStructs && S.world.fieldStructs.length > 0) {
-      const fs = S.world.fieldStructs;
+    if (S.mortarData && S.world.fieldMortars && S.world.fieldMortars.length > 0) {
+      const fs = S.world.fieldMortars;
       for (let i = 0; i < fs.length && mortarCount < S.MAX_MORTARS; i++) {
         const m = fs[i];
         if (m.kind !== 'mortar' || m.hp <= 0) continue;

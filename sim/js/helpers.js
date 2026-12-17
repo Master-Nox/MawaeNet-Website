@@ -214,7 +214,6 @@
     _colorNameCache.set(key, res);
     return res;
   }
-  S.colorNameMatch = colorNameMatch;
 
   function colorName(hex) {
     return colorNameMatch(hex).name;

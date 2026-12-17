@@ -68,39 +68,21 @@
     scout: 10, leader: 11, shieldguard: 12, broodmother: 13, hatchery: 14, saboteur: 15
   };
   const UNIT_ID_ROLES = ['worker', 'soldier', 'healer', 'archer', null, null, null, null, null, null, 'scout', 'leader', 'shieldguard', 'broodmother', 'hatchery', 'saboteur'];
-  S.UNIT_ROLE_IDS = UNIT_ROLE_IDS;
-  S.UNIT_ID_ROLES = UNIT_ID_ROLES;
   // aAnt.w flag bits for the new roles. Legacy layout tops out at 256
   // (carryBlackSeed), so tech flags start at 512 to stay collision-free.
   // Each new role carries its own flag AND the shared UF_IS_TECH marker.
   const UF_SCOUT = 512, UF_LEADER = 1024, UF_GUARD = 2048, UF_BROOD = 4096, UF_HATCHERY = 8192, UF_SABOTEUR = 16384;
   const UF_IS_TECH = 32768;
-  S.UF_SCOUT = UF_SCOUT; S.UF_LEADER = UF_LEADER; S.UF_GUARD = UF_GUARD;
-  S.UF_BROOD = UF_BROOD; S.UF_HATCHERY = UF_HATCHERY; S.UF_SABOTEUR = UF_SABOTEUR;
-  S.UF_IS_TECH = UF_IS_TECH;
 
   function unitCfg() {
     const c = S.CFG.sim.units || {};
     return c;
   }
-  S.unitCfg = unitCfg;
-
-  // Core tech engine (Workstream A) is NOT assumed to exist — every consumer
-  // must tolerate isTechUnlocked being undefined/throwing.
-  function techUnlocked(col, nodeId) {
-    if (!col || !nodeId) return false;
-    try {
-      if (typeof S.isTechUnlocked === 'function') return !!S.isTechUnlocked(col, nodeId);
-    } catch (e) { /* core engine not ready — stay inert */ }
-    return false;
-  }
-  S.techUnlocked = techUnlocked;
 
   function isTechUnitRole(role) {
     return role === 'scout' || role === 'leader' || role === 'shieldguard' ||
            role === 'broodmother' || role === 'hatchery' || role === 'saboteur';
   }
-  S.isTechUnitRole = isTechUnitRole;
 
   function unitCap(col, role) {
     const uc = unitCfg();
@@ -114,7 +96,6 @@
       default: return 0;
     }
   }
-  S.unitCap = unitCap;
 
   function countTechUnits(col, role) {
     let n = 0;
@@ -122,7 +103,6 @@
     for (let i = 0; i < ants.length; i++) if (ants[i].role === role) n++;
     return n;
   }
-  S.countTechUnits = countTechUnits;
 
   // Pack aAnt.w for ANY role (legacy + new). render.js should call this so new
   // roles get their flag bits; falls back to the legacy layout if absent.
@@ -175,7 +155,6 @@
     S.noteColonyBirth(col);
     return ant;
   }
-  S.spawnTechUnit = spawnTechUnit;
 
   // Debug/verification hook: force-spawn a tech unit bypassing the tech gate.
   window.smokeTechUnit = (colIdx, role, x, y) => {
@@ -569,9 +548,9 @@
     const nextN = col.ants.length + 1;
     // Tech-gated units take priority over legacy castes when unlocked (inert until core lands)
     if (unitCfg().enabled) {
-      if (techUnlocked(col, 'brood_scout') && countTechUnits(col, 'scout') < unitCap(col, 'scout') &&
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_scout') && countTechUnits(col, 'scout') < unitCap(col, 'scout') &&
           col.foodBank >= (unitCfg().scoutFoodCost || 8)) return 'scout';
-      if (techUnlocked(col, 'proj_saboteur') && countTechUnits(col, 'saboteur') < unitCap(col, 'saboteur') &&
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_saboteur') && countTechUnits(col, 'saboteur') < unitCap(col, 'saboteur') &&
           col.foodBank >= (unitCfg().saboteurFoodCost || 30)) return 'saboteur';
     }
     const maxH = Math.floor(nextN * hShare);

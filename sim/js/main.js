@@ -807,7 +807,6 @@
     perfTracker: S.getPerfTrackerSnapshot,
     setPerfTrackerOpen: S.setPerfTrackerOpen,
     colorName: S.colorName,
-    colorNameMatch: S.colorNameMatch,
     archerStats: () => Object.assign({}, S._archerStats, {
       activeProjectiles: S.acidProjectiles.length,
       activeSplats: S.acidSplats.length,

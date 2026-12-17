@@ -600,7 +600,7 @@
     colonyId: null,
     // Structure selection (view 'structure'): { kind, ownerColId, cellIdx, farmId,
     // structKey, cellX, cellY } — cellIdx indexes blockGrid/blockKind/blockHp,
-    // farmId indexes world.farms, structKey identifies fieldStructs/lab entities.
+    // farmId indexes world.farms, structKey identifies fieldMortars/lab entities.
     structSel: null,
     lastLbUiSim: -1,
     lastAntUiSim: -1,
@@ -1234,7 +1234,7 @@
     }
 
     if (sel.type === 'mortar') {
-      const fs = world.fieldStructs || [];
+      const fs = world.fieldMortars || [];
       let m = null, bestD = 0.75;
       for (let i = 0; i < fs.length; i++) {
         const e = fs[i];
@@ -1644,23 +1644,18 @@
       ownerColId: world.blockGrid[cellIdx]
     });
   }
-  S.selectStructureBlock = selectStructureBlock;
   function selectStructureFarm(farmId) {
     return selectStructure({ type: 'farm', farmId });
   }
-  S.selectStructureFarm = selectStructureFarm;
   function selectStructureMortar(x, y) {
     return selectStructure({ type: 'mortar', x, y });
   }
-  S.selectStructureMortar = selectStructureMortar;
   function selectStructureLab(ownerColId, x, y) {
     return selectStructure({ type: 'lab', ownerColId, x, y });
   }
-  S.selectStructureLab = selectStructureLab;
   function selectStructureWall(ix, iy) {
     return selectStructure({ type: 'wall', ix, iy });
   }
-  S.selectStructureWall = selectStructureWall;
 
   function getInspectorState() {
     const antRef = (inspector.view === 'ant') ? getSelectedAntRef() : null;
@@ -1773,7 +1768,7 @@
     }
 
     // Acid mortars (field structures, sim-space proximity)
-    const fs = world.fieldStructs || [];
+    const fs = world.fieldMortars || [];
     for (let i = 0; i < fs.length; i++) {
       const e = fs[i];
       if (e.kind === 'mortar' && Math.hypot(e.x - simX, e.y - simY) <= 1.2) {

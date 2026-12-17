@@ -948,73 +948,8 @@
   }
   S.depositHelpPulse = depositHelpPulse;
 
-  function diffusePherGrid(src, dst, cols, rows, evap, diff, dt, trackMax) {
-    const keep = Math.exp(-Math.max(0, evap) * dt);
-    const mixAmt = S.clampNum(diff * dt * 4, 0, 0.9);
-    const invMixKeep = (1 - mixAmt) * keep;
-    const mixKeep4 = (mixAmt * 0.25) * keep;
-    const colsM1 = cols - 1, rowsM1 = rows - 1;
-    let maxVal = 0;
-    // Split trackMax outside hot inner loop and flush sub-1e-4 values to 0 to prevent IEEE-754 denormal traps
-    if (trackMax) {
-      for (let y = 1; y < rowsM1; y++) {
-        const rowOff = y * cols;
-        const rowU = rowOff - cols;
-        const rowD = rowOff + cols;
-        for (let x = 1; x < colsM1; x++) {
-          const i = rowOff + x;
-          const v = src[i] * invMixKeep + (src[i - 1] + src[i + 1] + src[rowU + x] + src[rowD + x]) * mixKeep4;
-          if (v > 1e-4) {
-            dst[i] = v;
-            if (v > maxVal) maxVal = v;
-          } else {
-            dst[i] = 0;
-          }
-        }
-      }
-    } else {
-      for (let y = 1; y < rowsM1; y++) {
-        const rowOff = y * cols;
-        const rowU = rowOff - cols;
-        const rowD = rowOff + cols;
-        for (let x = 1; x < colsM1; x++) {
-          const i = rowOff + x;
-          const v = src[i] * invMixKeep + (src[i - 1] + src[i + 1] + src[rowU + x] + src[rowD + x]) * mixKeep4;
-          dst[i] = v > 1e-4 ? v : 0;
-        }
-      }
-    }
-    // Borders (top, bottom, left, right)
-    const invMix = 1 - mixAmt;
-    for (let x = 0; x < cols; x++) {
-      const iT = x;
-      let sumT = src[iT + cols], nT = 1;
-      if (x > 0)      { sumT += src[iT - 1]; nT++; }
-      if (x < colsM1) { sumT += src[iT + 1]; nT++; }
-      const vT = (src[iT] * invMix + (sumT / nT) * mixAmt) * keep;
-      dst[iT] = vT > 1e-4 ? vT : 0;
-
-      const iB = rowsM1 * cols + x;
-      let sumB = src[iB - cols], nB = 1;
-      if (x > 0)      { sumB += src[iB - 1]; nB++; }
-      if (x < colsM1) { sumB += src[iB + 1]; nB++; }
-      const vB = (src[iB] * invMix + (sumB / nB) * mixAmt) * keep;
-      dst[iB] = vB > 1e-4 ? vB : 0;
-    }
-    for (let y = 1; y < rowsM1; y++) {
-      const rowOff = y * cols;
-      const iL = rowOff;
-      const vL = (src[iL] * invMix + ((src[iL - cols] + src[iL + cols] + src[iL + 1]) / 3) * mixAmt) * keep;
-      dst[iL] = vL > 1e-4 ? vL : 0;
-      const iR = rowOff + colsM1;
-      const vR = (src[iR] * invMix + ((src[iR - cols] + src[iR + cols] + src[iR - 1]) / 3) * mixAmt) * keep;
-      dst[iR] = vR > 1e-4 ? vR : 0;
-    }
-    return maxVal;
-  }
-
   // Exact active-bounding-box 4-neighbor diffusion for localized pheromone grids (alarm & help).
-  function diffusePherGridBoxed(src, dst, srcBox, dstBox, cols, rows, evap, diff, dt) {
+  function diffusePherBBox(src, dst, srcBox, dstBox, cols, rows, evap, diff, dt) {
     // Clear previous active region of dst so cells outside expanded srcBox stay exact 0
     if (dstBox[1] >= dstBox[0]) {
       const ox0 = dstBox[0], ox1 = dstBox[1] + 1, oy0 = dstBox[2], oy1 = dstBox[3];
@@ -1705,7 +1640,7 @@
     // 1. Return pheromone (col.pher) — boxed active diffusion
     if (!col._retBox) col._retBox = new Int32Array([0, cols - 1, 0, rows - 1]);
     if (!col._retTmpBox) col._retTmpBox = new Int32Array([cols, -1, rows, -1]);
-    const maxRetPher = diffusePherGridBoxed(
+    const maxRetPher = diffusePherBBox(
       col.pher, col.tmp, col._retBox, col._retTmpBox, cols, rows,
       A.evaporate, A.diffusion, dt
     );
@@ -1717,7 +1652,7 @@
     if (col.pherExit && col.tmpExit) {
       if (!col._exBox) col._exBox = new Int32Array([0, cols - 1, 0, rows - 1]);
       if (!col._exTmpBox) col._exTmpBox = new Int32Array([cols, -1, rows, -1]);
-      diffusePherGridBoxed(
+      diffusePherBBox(
         col.pherExit, col.tmpExit, col._exBox, col._exTmpBox, cols, rows,
         S.CFG.sim.exitEvaporate ?? 0.20,
         S.CFG.sim.exitDiffusion ?? 0.06,
@@ -1731,7 +1666,7 @@
     if (col.alarmActive && col.pherAlarm && col.tmpAlarm) {
       if (!col._alBox) col._alBox = new Int32Array([0, cols - 1, 0, rows - 1]);
       if (!col._alTmpBox) col._alTmpBox = new Int32Array([cols, -1, rows, -1]);
-      const maxAl = diffusePherGridBoxed(
+      const maxAl = diffusePherBBox(
         col.pherAlarm, col.tmpAlarm, col._alBox, col._alTmpBox, cols, rows,
         S.CFG.sim.alarmEvaporate ?? 0.14,
         S.CFG.sim.alarmDiffusion ?? 0.08,
@@ -1801,7 +1736,7 @@
     if (col.helpActive && col.pherHelp && col.tmpHelp) {
       if (!col._hlBox) col._hlBox = new Int32Array([0, cols - 1, 0, rows - 1]);
       if (!col._hlTmpBox) col._hlTmpBox = new Int32Array([cols, -1, rows, -1]);
-      const maxHelp = diffusePherGridBoxed(
+      const maxHelp = diffusePherBBox(
         col.pherHelp, col.tmpHelp, col._hlBox, col._hlTmpBox, cols, rows,
         S.CFG.sim.helpEvaporate ?? 0.16,
         S.CFG.sim.helpDiffusion ?? 0.06,

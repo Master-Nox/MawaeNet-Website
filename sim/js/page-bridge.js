@@ -15,6 +15,9 @@
   var W = window.smokeWorld;
   var isFallback = !!(W && W.fallback);
   var hasWalls = !isFallback && !!(W && W.paintWallStroke);
+  // Canonical default smoke drift speed, read once from the sim config (S.CFG)
+  // so freeze()/unfreeze() never drift from config.js's own default.
+  var defaultWaveSpeed = (W && W.cfg && typeof W.cfg.waveSpeed === 'number') ? W.cfg.waveSpeed : 0;
   var focus = false;
   var frozen = false;
   var lastWalls = [];        // parent screen-space rects [{x,y,w,h}]
@@ -65,9 +68,11 @@
     }
     if (!buried) return;
     // Move the colony to the first candidate spot outside every rect.
+    // Spot fractions are measured from the TOP (fy), same convention as the
+    // parent-supplied nest bias and private.js — do not flip the y axis here.
     var spots = [[0.16, 0.22], [0.84, 0.24], [0.16, 0.80], [0.84, 0.80], [0.5, 0.10], [0.5, 0.92]];
     for (var s = 0; s < spots.length; s++) {
-      var px = spots[s][0] * vw, py = (1 - spots[s][1]) * vh;
+      var px = spots[s][0] * vw, py = spots[s][1] * vh;
       if (!spotFree(px, py, rects || [])) continue;
       if (W.deleteColony(home[0], home[1]) && W.placeColony(px, py)) { nestMoved = true; return; }
     }
@@ -147,18 +152,22 @@
     if (W && W.togglePause) W.togglePause(true);
     if (W && W.cfg) W.cfg.waveSpeed = 0;
   }
-  /* Unfreeze: resume stepping and restore the default drift speed (CFG default
-     0.012). Called when the parent posts mawae:hello with reducedMotion:false,
-     so the "Reduce motion" opt-in toggle is reversible. */
+  /* Unfreeze: resume stepping and restore the canonical drift speed captured
+     from config.js at load. Called when the parent posts mawae:hello with
+     reducedMotion:false, so the "Reduce motion" opt-in toggle is reversible. */
   function unfreeze() {
     if (!frozen) return;
     frozen = false;
     if (W && W.togglePause) W.togglePause(false);
-    if (W && W.cfg) W.cfg.waveSpeed = 0.012;
+    if (W && W.cfg) W.cfg.waveSpeed = defaultWaveSpeed;
   }
 
-  /* ---------- message pump ---------- */
+  /* ---------- message pump ----------
+     The sim is embedded ONLY same-origin (mawae.net / home.mawae.net parent),
+     so reject any message whose origin differs — a hostile embed otherwise
+     drives walls/focus/quality from any origin. */
   window.addEventListener('message', function (e) {
+    if (e.origin !== window.location.origin) return;
     var d = e.data;
     if (!d || typeof d.type !== 'string') return;
     switch (d.type) {

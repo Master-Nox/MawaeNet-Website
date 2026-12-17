@@ -279,18 +279,6 @@
     if (S.CFG && S.CFG.sim && S.CFG.sim.techEnabled === false) return false;
     return true;
   }
-  // Core tech engine is being built in parallel; `col.tech` and
-  // `S.isTechUnlocked` may not exist. Every use is guarded.
-  function techUnlocked(col, nodeId) {
-    if (!col || !nodeId) return false;
-    if (typeof S.isTechUnlocked === 'function') {
-      try { return !!S.isTechUnlocked(col, nodeId); } catch (_) { return false; }
-    }
-    const t = col.tech;
-    return !!(t && t.unlocked && t.unlocked.has && t.unlocked.has(nodeId));
-  }
-  S.techUnlocked = techUnlocked;
-
   // ---------------------------------------------------------------------
   // Stage-2 raid objective (spec §6): pick the target INSIDE the victim.
   // Score = value + confidence * depthBonus - wallAndTurretExposure.
@@ -313,7 +301,6 @@
     }
     return _fallbackCombatStrength(col);
   }
-  S.colonyCombatStrength = colonyCombatStrength;
 
   function pickRaidObjective(attCol, vicCol) {
     const c = riCfg();
@@ -380,7 +367,6 @@
       defenderStrength: Math.round(defStr)
     };
   }
-  S.pickRaidObjective = pickRaidObjective;
 
   // ---------------------------------------------------------------------
   // Defense-reward helpers (spec §6): mobilized HP bookkeeping.
@@ -396,7 +382,6 @@
     }
     rs.mobilizedHp = hp;
   }
-  S.raidMobilizeMaintenance = raidMobilizeMaintenance;
 
   // ---------------------------------------------------------------------
   // Guarded hooks for units.js (raider steering) & structures.js (tunneling)
@@ -468,7 +453,7 @@
     if (!S.world.blockKind) return false;
     const k = S.world.blockKind[idx];
     if (k === 4 || k === 5) return true; // fort_maze / fort_reinforced (future kinds)
-    if (k === 1 && (techUnlocked(col, 'fort_maze') || techUnlocked(col, 'fort_reinforced'))) return true;
+    if (k === 1 && (typeof S.isTechUnlocked === 'function' && (S.isTechUnlocked(col, 'fort_maze') || S.isTechUnlocked(col, 'fort_reinforced')))) return true;
     return false;
   }
   S.raidTunnelBanCheck = raidTunnelBanCheck;
@@ -493,7 +478,6 @@
       col._threatBinTotal *= 0.5;
     }
   }
-  S.threatBinUpdate = threatBinUpdate;
   function threatBinsDecay(col, dt) {
     if (!col._threatBins) return;
     const f = Math.exp(-dt * 0.05);
@@ -508,7 +492,6 @@
     for (let i = 0; i < 8; i++) if (b[i] > bv) { bv = b[i]; bi = i; }
     return bi;
   }
-  S.hottestThreatBin = hottestThreatBin;
 
   // ---------------------------------------------------------------------
   // Proactive peacetime baffle mazes (spec §5): fort_maze unlocked + peacetime
@@ -560,7 +543,7 @@
     for (let ci = 0; ci < S.colonies.length; ci++) {
       const col = S.colonies[ci];
       if (!col._threatBins) continue;
-      if (!techUnlocked(col, 'fort_maze')) continue;       // core engine guard
+      if (typeof S.isTechUnlocked !== 'function' || !S.isTechUnlocked(col, 'fort_maze')) continue;       // core engine guard
       if (col.raidState) continue;                          // PEACETIME only
       col._baffleTimer = (col._baffleTimer || 0) + dt;
       if (col._baffleTimer < interval) continue;
@@ -603,7 +586,6 @@
       }
     }
   }
-  S.stepBaffleMazes = stepBaffleMazes;
 
   // ---------------------------------------------------------------------
   // Anti-snowball hooks (spec §7). The core tech engine owns researchPts;

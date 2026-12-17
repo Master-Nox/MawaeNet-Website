@@ -3,12 +3,19 @@
    Canvas-2D dithered smoke fallback when WebGL2 is unavailable.
    ========================================================================== */
 (() => {
+  'use strict';
   // probe again: harmless (returns the same live context if WebGL2 works).
   // When __noGl is set (shader-compile failure), the canvas was just replaced and
   // must stay context-free so startFallback can obtain a 2d context — probing here
   // would grab a webgl2 context and lock out the 2d fallback.
-  const _probe = window.__noGl ? null : document.getElementById('smoke').querySelector('canvas')
-    .getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+  let _probe = null;
+  if (!window.__noGl) {
+    const _smokeEl = document.getElementById('smoke');
+    const _smokeCanvas = _smokeEl && _smokeEl.querySelector('canvas');
+    if (_smokeCanvas) {
+      _probe = _smokeCanvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+    }
+  }
   // helpers published by the main block (pure math/color — no GPU state)
   const { CFG, parseColor, clampNum, smoothstep, patternCpu } = window.__fb;
   let raf = 0, visible = true;
@@ -30,7 +37,9 @@
 
   function startFallback() {
     const host = document.getElementById('smoke');
+    if (!host) return;
     const canvas = host.querySelector('canvas');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) { host.style.background = CFG.waveColor; return; }
     const linToSrgb = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
@@ -70,7 +79,10 @@
           let f = patternCpu(u / CFG.scale, vUv / CFG.scale, time);
           f = (f - 0.5) * CFG.contrast + 0.5 + CFG.brightness;
           f = clampNum(f, 0, 1);
-          // scalar-mix Bayer dither — same math as DITHER_FS
+          // scalar-mix Bayer dither — approximates DITHER_FS (same 8x8 matrix,
+          // same -0.25 bias, and the same lum-dependent smoothstep dither weight
+          // as the shader's mix(0.2, 1.0, smoothstep(0.45, 0.8, lum))); not
+          // bit-identical — the quantization differs (round vs floor)
           const t = BAYER[(gy & 7) * 8 + (gx & 7)] / 64.0 - 0.25;
           const lum = baseL + (waveL - baseL) * f;
           const s = clampNum((lum - 0.45) / 0.35, 0, 1);

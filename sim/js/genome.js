@@ -336,7 +336,6 @@
     };
     return col.tech;
   }
-  S.initTechState = initTechState;
 
   function ensureTechState(col) {
     if (!col) return null;
@@ -350,7 +349,6 @@
     }
     return col.tech;
   }
-  S.ensureTechState = ensureTechState;
 
   // Inheritance: the child keeps the parent's unlocked set, dropping nodes
   // proportional to the fragment's size (a 5-cell fragment should not carry a
@@ -384,44 +382,10 @@
     }
     return { unlocked, researching: null, researchPts: 0, unlockedAt, labCell: null, foodSpent: 0, _lastSteal: -1e9 };
   }
-  S.inheritTechFrom = inheritTechFrom;
 
-  // Respawn catch-up: seed min(2, medianUnlockedDepth) random low-tier nodes.
-  // Low-tier = depth <= 2.
-  function seedRespawnTech(col) {
-    const t = ensureTechState(col);
-    if (!t) return;
-    const depths = [];
-    for (let i = 0; i < S.colonies.length; i++) {
-      const ct = S.colonies[i].tech;
-      if (!ct || !ct.unlocked) continue;
-      let maxD = 0;
-      ct.unlocked.forEach((id) => {
-        const n = S.TECH_BY_ID[id];
-        if (n && n.depth > maxD) maxD = n.depth;
-      });
-      depths.push(maxD);
-    }
-    if (!depths.length) return;
-    depths.sort((a, b) => a - b);
-    const median = depths[(depths.length / 2) | 0];
-    const count = Math.min(2, median | 0);
-    if (count <= 0) return;
-    const pool = [];
-    for (let i = 0; i < S.TECH_NODES.length; i++) {
-      const n = S.TECH_NODES[i];
-      if (n.depth > 2) continue;
-      if (t.unlocked.has(n.id)) continue;
-      pool.push(n.id);
-    }
-    for (let k = 0; k < count && pool.length; k++) {
-      const pickIdx = (Math.random() * pool.length) | 0;
-      const id = pool.splice(pickIdx, 1)[0];
-      t.unlocked.add(id);
-      t.unlockedAt[id] = S.worldSimTime;
-    }
-  }
-  S.seedRespawnTech = seedRespawnTech;
+  // Respawn catch-up seeding lives in raid-intel.js (S.seedRespawnTech — the
+  // load-order winner); this file only calls it from the spawnRespawnedColony
+  // wrapper below.
 
   function isTechUnlocked(col, nodeId) {
     if (!col || !col.tech || !nodeId) return false;
@@ -485,7 +449,6 @@
     if (!r || r.id !== nodeId) return 0;
     return S.clampNum(r.progress, 0, 1);
   }
-  S.techProgressOf = techProgressOf;
 
   function beginResearch(col, nodeId, force = false) {
     if (!canResearchTech(col, nodeId)) return false;
@@ -494,7 +457,6 @@
     col.tech.researching = { id: nodeId, progress: 0 };
     return true;
   }
-  S.beginResearch = beginResearch;
 
   function completeResearch(col) {
     const t = col.tech;
@@ -509,7 +471,6 @@
     }
     return !!node;
   }
-  S.completeResearch = completeResearch;
 
   // ---- Research economy --------------------------------------------------
   // The lab converts food SPENT BY LAB-ASSIGNED WORKERS into points, on the
@@ -650,7 +611,6 @@
       if (id) beginResearch(col, id);
     }
   }
-  S.stepColonyTech = stepColonyTech;
 
   // Per-tick economy/research accrual (called on the coarse cadence).
   function stepColonyTechTick(col, dt) {
@@ -658,9 +618,6 @@
     stepColonyTechEconomy(col, dt);
     stepColonyTechResearch(col, dt);
   }
-  S.stepColonyTechTick = stepColonyTechTick;
-  S.stepColonyTechEconomy = stepColonyTechEconomy;
-  S.stepColonyTechResearch = stepColonyTechResearch;
 
   // ---- Raid hook: steal unspent research points ---------------------------
   // Raiders steal stealFraction of the victim's unspent points; the victim's
@@ -755,7 +712,6 @@
     }
     return false;
   }
-  S.placeResearchLab = placeResearchLab;
 
   // Wire inheritance + respawn seeding + lab placement into colony creation
   // without editing world.js/structures.js:
@@ -794,9 +750,9 @@
       const ok = _origSpawnRespawnedColony();
       if (ok && S.colonies.length > before) {
         const fresh = S.colonies[S.colonies.length - 1];
-        // Anti-snowball respawn seeding (lead merge): S.seedRespawnTech resolves
-        // to raid-intel's version when loaded (riEnabled-guarded), else the core
-        // version. Call it exactly once — no double-seeding.
+        // Anti-snowball respawn seeding (lead merge): S.seedRespawnTech is the
+        // raid-intel.js implementation (riEnabled-guarded, no-op when the tech
+        // engine is off). Call it exactly once — no double-seeding.
         if (typeof S.seedRespawnTech === 'function') { try { S.seedRespawnTech(fresh); } catch (_) {} }
         try { placeResearchLab(fresh); } catch (_) {}
       }

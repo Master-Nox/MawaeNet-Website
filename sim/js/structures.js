@@ -22,10 +22,6 @@
   function isWallKind(k) { return k === K_WALL || k === K_REINF_WALL || k === K_TURRET || k === K_WATCH || k === K_DECOY; }
   function isGateKind(k) { return k === K_GATE || k === K_ONEWAY; }
   function isSolidStructKind(k) { return isWallKind(k) || isGateKind(k); }
-  S.isWallKind = isWallKind;
-  S.isGateKind = isGateKind;
-  S.isSolidStructKind = isSolidStructKind;
-  S.BLOCK_KINDS = { WALL: K_WALL, GATE: K_GATE, HUB: K_HUB, REINF_WALL: K_REINF_WALL, TRAP: K_TRAP, TURRET: K_TURRET, WATCHTOWER: K_WATCH, ONEWAY: K_ONEWAY, DECOY: K_DECOY };
 
   // Structure placement costs by block kind (tech kinds gated by their node IDs).
   function structureCost(kind) {
@@ -101,23 +97,19 @@
     }
     return col._tech;
   }
-  S.getTechState = getTechState;
 
-  // Field structures (acid mortars): NOT block-grid cells. world.fieldStructs[] is the source of truth.
-  if (!S.world.fieldStructs) S.world.fieldStructs = [];
-  S.fieldStructs = S.world.fieldStructs;
+  // Field structures (acid mortars): NOT block-grid cells. world.fieldMortars[] is the source of truth.
+  if (!S.world.fieldMortars) S.world.fieldMortars = [];
   // Spore clouds: lightweight per-cloud circle records (NOT user ink).
   if (!S.world.sporeClouds) S.world.sporeClouds = [];
-  S.sporeClouds = S.world.sporeClouds;
 
   let _globalMortarCount = 0;
   function recountFieldStructs() {
     _globalMortarCount = 0;
-    const fs = S.world.fieldStructs;
+    const fs = S.world.fieldMortars;
     for (let i = 0; i < fs.length; i++) if (fs[i].kind === 'mortar') _globalMortarCount++;
     return _globalMortarCount;
   }
-  S.recountFieldStructs = recountFieldStructs;
 
   // Count own tech structures of a given kind within a colony (cheap scan; capped lists).
   function countTechKind(col, kind) {
@@ -128,7 +120,6 @@
     for (const idx of col.blockCells) if (bk[idx] === kind) n++;
     return n;
   }
-  S.countTechKind = countTechKind;
 
   function techCapForKind(col, kind) {
     const st = S.CFG.sim.structs;
@@ -154,7 +145,6 @@
     if (cap <= 0) return false;
     return countTechKind(col, kind) < cap;
   }
-  S.canBuildTechKind = canBuildTechKind;
 
   // Traps only seed on colony FLOOR cells (owned tendril/hub cells), never on walls/gates.
   function isFloorCellForTrap(col, idx) {
@@ -188,7 +178,6 @@
     S.world.sporeClouds.push(cl);
     return cl;
   }
-  S.spawnSporeCloud = spawnSporeCloud;
 
   // True if (x,y) lies inside any live spore cloud (turret LOS blocker + vision blocker).
   function sporeCloudAt(x, y) {
@@ -200,7 +189,6 @@
     }
     return null;
   }
-  S.sporeCloudAt = sporeCloudAt;
 
   function stepSporeClouds(dt) {
     const cls = S.world.sporeClouds;
@@ -209,7 +197,6 @@
       if (cls[i].life <= 0) cls.splice(i, 1);
     }
   }
-  S.stepSporeClouds = stepSporeClouds;
 
   // Padded 4x4 coarse solid-presence acceleration grid (~920 bytes, L1-resident):
   // Marks any 4x4 sim-cell block within 2 sim cells of a user wall, ant wall (kind 1), or gate (kind 2).
@@ -2013,7 +2000,7 @@
       if (ts.labs) ts.labs.length = 0;
       if (col.tech) col.tech.labCell = null;
       // Field mortars owned by this colony decay with it.
-      const fs = S.world.fieldStructs;
+      const fs = S.world.fieldMortars;
       for (let i = fs.length - 1; i >= 0; i--) {
         if (fs[i].ownerColId === col.id) {
           fs.splice(i, 1);
@@ -3553,7 +3540,6 @@
     stepFarmNetwork(dt);
     stepLabDefenses(dt, cols, rows);
   }
-  S.stepTechStructures = stepTechStructures;
 
   // HOOK workstream B + Art Pass: sync per-colony research lab entities (ts.labs) for
   // entity rendering (Task 3) AND ts.labCells for myco_vault / myco_overclock / myco_traplab defenses.
@@ -3838,7 +3824,7 @@
     recountFieldStructs();
     if (_globalMortarCount >= st.maxMortarsGlobal) return false;
     let mine = 0;
-    for (const m of S.world.fieldStructs) if (m.kind === 'mortar' && m.ownerColId === col.id) mine++;
+    for (const m of S.world.fieldMortars) if (m.kind === 'mortar' && m.ownerColId === col.id) mine++;
     if (mine >= st.maxMortarsPerColony) return false;
     if (col.foodBank < (st.mortarCostFood || 0)) return false;
     col.foodBank -= (st.mortarCostFood || 0);
@@ -3853,17 +3839,16 @@
       cd: 0.6,
       deployT: S.windowSimTime()
     };
-    S.world.fieldStructs.push(m);
+    S.world.fieldMortars.push(m);
     _globalMortarCount++;
     const ts = getTechState(col);
     if (ts) ts.mortars.push(m);
     return true;
   }
-  S.deployMortar = deployMortar;
 
   function stepFieldMortars(dt, cols, rows) {
     const st = S.CFG.sim.structs;
-    const fs = S.world.fieldStructs;
+    const fs = S.world.fieldMortars;
     for (let i = fs.length - 1; i >= 0; i--) {
       const m = fs[i];
       if (m.hp <= 0) {
@@ -3947,7 +3932,7 @@
 
   // Damage to field structures (called from combat when a raider hits the mortar cell).
   function damageFieldStruct(x, y, dmg, hitColId) {
-    const fs = S.world.fieldStructs;
+    const fs = S.world.fieldMortars;
     for (const m of fs) {
       if (m.kind !== 'mortar') continue;
       const dx = x - m.x, dy = y - m.y;
@@ -3961,7 +3946,6 @@
     }
     return false;
   }
-  S.damageFieldStruct = damageFieldStruct;
 
   // --- Farm network (myco_farmnet): connected farms share storage ---
   function stepFarmNetwork(dt) {
