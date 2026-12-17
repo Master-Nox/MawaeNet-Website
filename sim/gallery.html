@@ -85,8 +85,15 @@
     return { program: p, uniforms };
   }
 
+  // Fallback VS if S.VS is undefined (shaders.js may not have loaded yet)
+  const FALLBACK_VS = '#version 300 es\nprecision highp float;\nin vec2 aPos;\nvoid main(){gl_Position=vec4(aPos,0.0,1.0);}';
+  const vs = S.VS || FALLBACK_VS;
   const antProg = program(S.ANT_FS, S.ANT_VS, [[0, 'aCorner'], [1, 'aAnt']]);
-  const structProg = program(S.STRUCT_FS, S.VS, [[0, 'aPos']]);
+  const structProg = program(S.STRUCT_FS, vs, [[0, 'aPos']]);
+  if (!antProg || !structProg) {
+    root.innerHTML = '<p class="err">Shader compile failed. Check console for details.</p>';
+    return;
+  }
   if (!antProg || !structProg) { root.innerHTML = '<p class="err">Shader compile failed — see console.</p>'; return; }
 
   // ---- fullscreen quad VAO (for STRUCT_FS) ----
