@@ -1,0 +1,1982 @@
+/* ==========================================================================
+   MawaeNet Sim — raid-intel.js
+   Raid-intelligence & war workstream: aggro, raid readiness/targeting, war spatial hash, clustering, combat & targeting.
+   ========================================================================== */
+(() => {
+  'use strict';
+  const S = window.SIM;
+  if (!S || !S.glOk) return;
+  const colonyAggro = new Map();
+  S.colonyAggro = colonyAggro;
+  // FEATURE 4c: colony-vs-colony kill attribution. When a colony's aggro entries
+  // all expire while it still has ants, the last colony that damaged it is the
+  // killer. Tracked in triggerAggro + structDmgMap application.
+  const colLastAttacker = new Map();
+  S.colLastAttacker = colLastAttacker;
+  const colNestDmgAccum = new Map();
+  S.colNestDmgAccum = colNestDmgAccum;
+  function recordNestDamageSource(defenderId, attackerId) {
+    if (!defenderId || !attackerId || defenderId === attackerId) return;
+    colLastAttacker.set(defenderId, { attackerId, at: S.worldSimTime });
+    colNestDmgAccum.set(defenderId, (colNestDmgAccum.get(defenderId) || 0) + 1);
+  }
+  function aggroKey(defenderId, attackerId) {
+    return defenderId + ':' + attackerId;
+  }
+  S.aggroKey = aggroKey;
+  function getAggroWindow() {
+    const w = S.CFG.sim.aggroWindow;
+    return Math.max(1, (w !== undefined && w > 0) ? w : (S.CFG.sim.aggroCooldown || 20));
+  }
+  function triggerAggro(defenderCol, attackerCol) {
+    if (!defenderCol || !attackerCol || defenderCol.id === attackerCol.id) return;
+    if (S.areColoniesAllied(defenderCol, attackerCol)) return;
+    colonyAggro.set(aggroKey(defenderCol.id, attackerCol.id), getAggroWindow());
+    recordNestDamageSource(defenderCol.id, attackerCol.id);
+  }
+  S.triggerAggro = triggerAggro;
+  function triggerImpactAggro(defenderCol, attackerCol, ix, iy) {
+    if (!defenderCol) return;
+    if (attackerCol && defenderCol.id !== attackerCol.id && !S.areColoniesAllied(defenderCol, attackerCol)) {
+      triggerAggro(defenderCol, attackerCol);
+    }
+    const helpR = Math.max(4.0, S.CFG.sim.helpCallRadius ?? 12.0);
+    const helpDur = Math.max(2.0, S.CFG.sim.helpFollowTime ?? 8.0);
+    S.depositAlarmPulse(defenderCol, ix, iy, S.CFG.sim.alarmDeposit || 180);
+    S.depositHelpPulse(defenderCol, ix, iy, S.CFG.sim.helpDeposit || 200, helpR);
+    // Directly alert nearby defending soldiers (and archers) so they immediately converge on the impact site
+    const alertR = helpR * 1.65;
+    const alertR2 = alertR * alertR;
+    const ants = defenderCol.ants;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if ((a.role !== 'soldier' && a.role !== 'archer') || a._dead || a.building) continue;
+      const dx = a.x - ix, dy = a.y - iy;
+      if (dx * dx + dy * dy <= alertR2) {
+        if (!a.combatTarget || a.combatTarget._dead || a.combatTarget.hp <= 0) {
+          a.helpTarget = { x: ix, y: iy };
+          a.helpTimer = Math.max(a.helpTimer || 0, helpDur);
+        }
+      }
+    }
+  }
+  S.triggerImpactAggro = triggerImpactAggro;
+  function getAggroRemaining(defenderCol, attackerCol) {
+    if (!defenderCol || !attackerCol || defenderCol.id === attackerCol.id) return 0;
+    return colonyAggro.get(aggroKey(defenderCol.id, attackerCol.id)) || 0;
+  }
+  function clearColonyAggro(colId) {
+    const pfx = colId + ':';
+    const sfx = ':' + colId;
+    for (const k of colonyAggro.keys()) {
+      if (k.startsWith(pfx) || k.endsWith(sfx)) colonyAggro.delete(k);
+    }
+  }
+  S.clearColonyAggro = clearColonyAggro;
+  function getDefendOuterRadius(col) {
+    const defR = Math.max(4, S.CFG.sim.defendRadius || 10);
+    if (col && col._hasRing) {
+      return Math.max(4, S.CFG.sim.wallRingRadius) + Math.max(2, defR * 0.4);
+    }
+    return defR + 2;
+  }
+  S.getDefendOuterRadius = getDefendOuterRadius;
+  function hasActiveAggro(col) {
+    if (!col) return false;
+    if (col.raidState) return true;
+    if (col._intruders && col._intruders.length > 0) return true;
+    if (col._aggroEnemies && col._aggroEnemies.length > 0) return true;
+    if (colonyAggro.size > 0) {
+      const pfx = col.id + ':';
+      for (const [k, v] of colonyAggro.entries()) {
+        if (v > 0 && k.startsWith(pfx)) return true;
+      }
+    }
+    return false;
+  }
+  S.hasActiveAggro = hasActiveAggro;
+  function getStarveBankThreshold() {
+    const t = S.CFG.sim.starveBankThreshold;
+    return Math.max(1, (t !== undefined && t !== null) ? t : S.CFG.sim.foodPerAnt);
+  }
+  S.getStarveBankThreshold = getStarveBankThreshold;
+  function isColonyPopDeclining30s(col) {
+    const hist = col.popHistory;
+    if (!hist || hist.length < 2) return false;
+    const now = col.simTime || 0;
+    let ref = null;
+    for (let i = hist.length - 1; i >= 0; i--) {
+      if (now - hist[i].t >= 25.0) {
+        ref = hist[i];
+        break;
+      }
+    }
+    if (!ref) return false;
+    return col.ants.length < ref.n - Math.max(1, Math.floor(ref.n * 0.02));
+  }
+  S.isColonyPopDeclining30s = isColonyPopDeclining30s;
+  function colonyFoodWealth(targetCol) {
+    let wealth = Math.max(0, targetCol.foodBank || 0);
+    const foods = S.world.foods;
+    const nearR = Math.max(24, (S.CFG.sim.wallRingRadius || 11) + 14);
+    const nearR2 = nearR * nearR;
+    const thresh = S.CFG.sim.obstacleThreshold;
+    const hx = targetCol.home.x, hy = targetCol.home.y;
+    for (let f = 0; f < foods.length; f++) {
+      const fd = foods[f];
+      if (fd.amount <= 0) continue;
+      const dx = fd.x - hx, dy = fd.y - hy;
+      if (dx * dx + dy * dy <= nearR2) {
+        if (!S.world.smokeGrid || S.smokeAt(fd.x, fd.y) <= thresh) {
+          wealth += fd.amount;
+        }
+      }
+    }
+    // Owned farms add high raid value (black farms weighted highest)
+    const wNorm = Math.max(1.0, S.CFG.sim.farmRaidWeightNormal ?? 2.2);
+    const wBlack = Math.max(wNorm, S.CFG.sim.farmRaidWeightBlack ?? 5.0);
+    const ownFarms = targetCol._ownedFarms || S.world.farms;
+    for (let fi = 0; fi < ownFarms.length; fi++) {
+      const fm = ownFarms[fi];
+      if (fm.ownerColId !== targetCol.id || fm.hp <= 0) continue;
+      if (fm.isBlack) {
+        wealth += (fm.pool * (fm.foodValue || 2.0) + 90) * wBlack;
+      } else {
+        wealth += (fm.pool + 40) * wNorm;
+      }
+    }
+    return wealth;
+  }
+  function pickBestEnemyFarmForRaid(targetCol, refX, refY) {
+    if (!targetCol) return null;
+    const ownFarms = targetCol._ownedFarms || S.world.farms;
+    if (ownFarms.length === 0) return null;
+    const wNorm = Math.max(1.0, S.CFG.sim.farmRaidWeightNormal ?? 2.2);
+    const wBlack = Math.max(wNorm, S.CFG.sim.farmRaidWeightBlack ?? 5.0);
+    let bestFm = null, bestScore = -Infinity;
+    for (let fi = 0; fi < ownFarms.length; fi++) {
+      const fm = ownFarms[fi];
+      if (fm.ownerColId !== targetCol.id || fm.hp <= 0) continue;
+      const weight = fm.isBlack ? wBlack : wNorm;
+      const poolBonus = 1.0 + (fm.pool * (fm.foodValue || 1.0)) * 0.04;
+      const dist = Math.hypot(fm.x - refX, fm.y - refY);
+      const score = (weight * 100.0 * poolBonus) / (dist + 18.0);
+      if (score > bestScore) { bestScore = score; bestFm = fm; }
+    }
+    return bestFm;
+  }
+  S.pickBestEnemyFarmForRaid = pickBestEnemyFarmForRaid;
+  function pickRaidTarget(col) {
+    const minWealth = Math.max(1, S.CFG.sim.raidTargetThreshold || 20);
+    const hx = col.home.x, hy = col.home.y;
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < S.colonies.length; i++) {
+      const ec = S.colonies[i];
+      if (ec.id === col.id || ec.ants.length === 0) continue;
+      const w = colonyFoodWealth(ec);
+      if (w <= minWealth) continue;
+      const dist = Math.hypot(ec.home.x - hx, ec.home.y - hy);
+      const score = w / (dist + 25.0);
+      if (score > bestScore) { bestScore = score; best = ec; }
+    }
+    return best;
+  }
+  function getRaidReadiness(col) {
+    if (!col) {
+      return {
+        foodBank: 0, requiredBank: 0, hasBankSurplus: false,
+        soldiers: 0, maxSoldiers: 0, requiredSoldiers: 1, requiredStarveSoldiers: 1,
+        hasArmyReady: false, hasStarveArmy: false, ready: false
+      };
+    }
+    const foodPerAnt = Math.max(1, S.CFG.sim.foodPerAnt || 8);
+    const antCount = col.ants.length;
+    const share = S.clampNum(S.CFG.sim.warriorShare, 0, 1);
+    const maxSoldiers = Math.max(1, Math.floor(antCount * share));
+    const soldiers = S.countSoldiers(col);
+    const bankReserveFactor = Math.max(0, S.CFG.sim.raidBankReserve ?? 1.2);
+    const armyReadiness = S.clampNum(S.CFG.sim.raidArmyReadiness ?? 0.6, 0, 1);
+    const starveArmyMin = S.clampNum(S.CFG.sim.raidStarveArmyMin ?? 0.3, 0, 1);
+    const ampleThresh = Math.max(1, S.CFG.sim.ampleFoodThreshold ?? 40);
+    // Population-scaled surplus food bank requirement: scales with foodPerAnt, population, and raidBankReserve
+    // (capped to an achievable war-chest above active population/building needs so raids remain viable).
+    const popNeedUnits = 4 + antCount * 0.05;
+    const requiredBank = Math.round(Math.max(ampleThresh, foodPerAnt * popNeedUnits) * bankReserveFactor);
+    const requiredSoldiers = Math.max(8, Math.ceil(maxSoldiers * armyReadiness));
+    const requiredStarveSoldiers = Math.max(6, Math.ceil(maxSoldiers * starveArmyMin));
+    const hasBankSurplus = (col.foodBank >= requiredBank);
+    const hasArmyReady = (soldiers >= requiredSoldiers);
+    const hasStarveArmy = (soldiers >= requiredStarveSoldiers);
+    return {
+      foodBank: +col.foodBank.toFixed(2),
+      requiredBank,
+      hasBankSurplus,
+      soldiers,
+      maxSoldiers,
+      requiredSoldiers,
+      requiredStarveSoldiers,
+      hasArmyReady,
+      hasStarveArmy,
+      ready: hasBankSurplus && hasArmyReady
+    };
+  }
+  S.getRaidReadiness = getRaidReadiness;
+  function isPointInEnemySafeZone(col, tx, ty, safeR2) {
+    if (!col || safeR2 <= 0) return false;
+    for (let i = 0; i < S.colonies.length; i++) {
+      const ec = S.colonies[i];
+      if (ec.id === col.id || ec.ants.length === 0) continue;
+      const dx = tx - ec.home.x, dy = ty - ec.home.y;
+      if (dx * dx + dy * dy <= safeR2) return true;
+      const hubs = ec._hubPts;
+      if (hubs) {
+        for (let hi = 0; hi < hubs.length; hi++) {
+          const hdx = tx - hubs[hi].x, hdy = ty - hubs[hi].y;
+          if (hdx * hdx + hdy * hdy <= safeR2) return true;
+        }
+      }
+    }
+    return false;
+  }
+  function isDefendZoneException(col, tgt) {
+    if (!col || !tgt) return false;
+    const dx = tgt.x - col.home.x, dy = tgt.y - col.home.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= col._defendR2) return true;
+    if (col._nestThreatened && d2 <= (col._defendR + 4.0) * (col._defendR + 4.0)) return true;
+    const structCheckR = Math.max(2.5, (S.CFG.sim.structureAttackRadius || 1.2) + 1.5);
+    if (S.hasOwnStructureWithin(col, tgt.x, tgt.y, structCheckR)) return true;
+    // Also exempt enemies actively threatening an owned farm
+    const ownFarms = col._ownedFarms || S.world.farms;
+    if (ownFarms.length > 0) {
+      const fgR = Math.max(3.0, S.CFG.sim.farmGuardRadius ?? 8.0);
+      const fgR2 = fgR * fgR;
+      for (let fi = 0; fi < ownFarms.length; fi++) {
+        const fm = ownFarms[fi];
+        if (fm.ownerColId !== col.id || fm.hp <= 0) continue;
+        const fdx = tgt.x - fm.x, fdy = tgt.y - fm.y;
+        if (fdx * fdx + fdy * fdy <= fgR2) return true;
+      }
+    }
+    return false;
+  }
+  function endColonyRaid(col, applyCooldown = true) {
+    if (col.raidState) {
+      const rs = col.raidState;
+      // Record raid outcome feedback as genome fitness pulses (attacker & defender)
+      if (S.CFG.sim.tacticsEnabled) {
+        const succeeded = (rs.deliveredTotal >= 10 || rs.stolenTotal >= 15);
+        if (succeeded) {
+          S.recordColonyOutcomePulse(col, 0.55, 'raid_success');
+          S.recordColonyOutcomePulse(col, 0.30, 'raid_success');
+        } else {
+          S.recordColonyOutcomePulse(col, -0.40, 'raid_failed');
+          S.recordColonyOutcomePulse(col, 0.25, 'raid_failed');
+        }
+        const defCol = S.findLivingColonyById(rs.targetId);
+        if (defCol) {
+          if (defCol.nestHp >= defCol.maxNestHp * 0.85) {
+            S.recordColonyOutcomePulse(defCol, 0.45, 'survived_raid');
+            S.recordColonyOutcomePulse(defCol, 0.30, 'survived_raid');
+          } else {
+            S.recordColonyOutcomePulse(defCol, 0.45, 'raided_retaliate');
+            S.recordColonyOutcomePulse(defCol, 0.35, 'raided_fortify');
+          }
+        }
+      }
+      col.raidState = null;
+      // Reset raid-announcement flags so the next raid on any target re-announces once.
+      for (const k in col) { if (k.indexOf('_raidAnnounced_') === 0) delete col[k]; }
+      if (applyCooldown) col.raidCooldown = Math.max(0, S.CFG.sim.raidCooldown || 140);
+    }
+    const ants = col.ants;
+    for (let i = 0; i < ants.length; i++) ants[i].raiding = false;
+  }
+  S.endColonyRaid = endColonyRaid;
+  function isTargetOnCooldown(ant, enemyId, nowSim) {
+    const cd = ant.targetCooldowns;
+    if (!cd) return false;
+    const exp = cd.get(enemyId);
+    if (exp === undefined) return false;
+    if (nowSim >= exp) {
+      cd.delete(enemyId);
+      if (cd.size === 0) ant.targetCooldowns = null;
+      return false;
+    }
+    return true;
+  }
+  function addTargetCooldown(ant, enemyId, expireSim) {
+    if (!ant.targetCooldowns) ant.targetCooldowns = new Map();
+    ant.targetCooldowns.set(enemyId, expireSim);
+  }
+
+  const WAR_CELL = 4;
+  S.WAR_CELL = WAR_CELL;
+  S.warGridW = 0;
+  S.warGridH = 0;
+  S.warHead = new Int32Array(0);
+  S.warBucketColMask = new Int32Array(0);
+  let warBucketNbMask = new Int32Array(0);
+  S.warBucketRangeMask = new Int32Array(0);
+  let warBucketRowTmp = new Int32Array(0);
+  S.warRangeRad = 0;
+  let warCap = 1024;
+  S.warNext = new Int32Array(warCap);
+  S.warX = new Float32Array(warCap);
+  S.warY = new Float32Array(warCap);
+  S.warCol = new Int16Array(warCap);
+  let warRole = new Uint8Array(warCap);
+  let warDmg = new Float32Array(warCap);
+  let warMelee = new Uint8Array(warCap);
+  S.warAntRef = new Array(warCap);
+  let warParent = new Int32Array(warCap);
+  let warRank = new Uint8Array(warCap);
+  let warRootToGrp = new Int32Array(warCap);
+  let warAntGrp = new Int32Array(warCap);
+  let warSawEnemy = new Uint8Array(warCap);
+  let warPairCap = 2048;
+  let warPairA = new Int32Array(warPairCap);
+  let warPairB = new Int32Array(warPairCap);
+  // Reusable group combat typed arrays (eliminates 6-7 allocations per sim tick)
+  let _grpCap = 1024;
+  let _grpSoldiers = new Int32Array(_grpCap);
+  let _grpCol = new Int32Array(_grpCap);
+  let _grpOutContacts = new Int32Array(_grpCap);
+  let _grpInDmg = new Float32Array(_grpCap);
+  let _grpOutDmg = new Float32Array(_grpCap);
+  let _grpEngaged = new Uint8Array(_grpCap);
+  let _grpContactedBySoldiers = new Uint8Array(_grpCap);
+  const _seenPairsSet = new Set();
+  const _pairGsA = [];
+  const _pairGsB = [];
+  S._lastPoolCombatStats = { groups: 0, contactPairs: 0, damagedGroups: 0 };
+  function ensureGrpBuffers(n) {
+    if (n > _grpCap) {
+      while (_grpCap < n) _grpCap *= 2;
+      _grpSoldiers = new Int32Array(_grpCap);
+      _grpCol = new Int32Array(_grpCap);
+      _grpOutContacts = new Int32Array(_grpCap);
+      _grpInDmg = new Float32Array(_grpCap);
+      _grpOutDmg = new Float32Array(_grpCap);
+      _grpEngaged = new Uint8Array(_grpCap);
+      _grpContactedBySoldiers = new Uint8Array(_grpCap);
+    }
+    _grpSoldiers.fill(0, 0, n);
+    _grpOutContacts.fill(0, 0, n);
+    _grpInDmg.fill(0, 0, n);
+    _grpEngaged.fill(0, 0, n);
+    _grpContactedBySoldiers.fill(0, 0, n);
+  }
+
+  function ufFind(x) {
+    while (warParent[x] !== x) {
+      warParent[x] = warParent[warParent[x]];
+      x = warParent[x];
+    }
+    return x;
+  }
+  function ufUnion(a, b) {
+    let ra = ufFind(a), rb = ufFind(b);
+    if (ra === rb) return;
+    if (warRank[ra] < warRank[rb]) { const t = ra; ra = rb; rb = t; }
+    warParent[rb] = ra;
+    if (warRank[ra] === warRank[rb]) warRank[ra]++;
+  }
+
+  function ensureWarBuffers(cols, rows, neededAnts) {
+    const gw = Math.max(1, Math.ceil(cols / WAR_CELL));
+    const gh = Math.max(1, Math.ceil(rows / WAR_CELL));
+    if (gw !== S.warGridW || gh !== S.warGridH) {
+      S.warGridW = gw;
+      S.warGridH = gh;
+      S.warHead = new Int32Array(gw * gh);
+      S.warBucketColMask = new Int32Array(gw * gh);
+      warBucketNbMask = new Int32Array(gw * gh);
+      S.warBucketRangeMask = new Int32Array(gw * gh);
+      warBucketRowTmp = new Int32Array(gw * gh);
+    }
+    if (neededAnts > warCap) {
+      while (warCap < neededAnts) warCap *= 2;
+      S.warNext = new Int32Array(warCap);
+      S.warX = new Float32Array(warCap);
+      S.warY = new Float32Array(warCap);
+      S.warCol = new Int16Array(warCap);
+      warRole = new Uint8Array(warCap);
+      warDmg = new Float32Array(warCap);
+      warMelee = new Uint8Array(warCap);
+      S.warAntRef = new Array(warCap);
+      warParent = new Int32Array(warCap);
+      warRank = new Uint8Array(warCap);
+      warRootToGrp = new Int32Array(warCap);
+      warAntGrp = new Int32Array(warCap);
+      warSawEnemy = new Uint8Array(warCap);
+    }
+  }
+
+  function isEnemySolidAt(x, y, ownerVal) {
+    if ((S.antWallCount > 0 || S.antGateCount > 0) && S.world.blockGrid) {
+      const xi = x | 0, yi = y | 0;
+      if (xi >= 0 && yi >= 0 && xi < S.world.cols && yi < S.world.rows) {
+        const idx = yi * S.world.cols + xi;
+        const bOwner = S.world.blockGrid[idx];
+        if (bOwner > 0 && bOwner !== ownerVal) {
+          const kind = S.world.blockKind[idx];
+          if (kind === 1 || kind === 2) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function segmentHitsEnemySolid(x0, y0, x1, y1, ownerVal) {
+    if (S.antWallCount === 0 && S.antGateCount === 0) return false;
+    if (isEnemySolidAt(x1, y1, ownerVal)) return true;
+    if (isEnemySolidAt((x0 + x1) * 0.5, (y0 + y1) * 0.5, ownerVal)) return true;
+    return false;
+  }
+  S.segmentHitsEnemySolid = segmentHitsEnemySolid;
+
+  function addColonyAggression(col, delta) {
+    if (!col || !delta) return;
+    col.aggression = S.clampNum((col.aggression || 0) + delta, 0, 1);
+  }
+  let _defHomeX = new Float32Array(32);
+  let _defHomeY = new Float32Array(32);
+  let _defR2Arr = new Float32Array(32);
+  let _defHasBlk = new Uint8Array(32);
+  let _defMinX = new Float32Array(32);
+  let _defMaxX = new Float32Array(32);
+  let _defMinY = new Float32Array(32);
+  let _defMaxY = new Float32Array(32);
+  let _nestDmgByCol = new Float32Array(32);
+  let _nestThreatened = new Uint8Array(32);
+  let _grpMemHead = new Int32Array(1024);
+  let _grpMemNext = new Int32Array(1024);
+  const _grpSortBuf = [];
+  const _damagedGrpList = [];
+  const _foodNearAnts = [];
+  const _foodDistinctCols = [];
+  const _foodSeenColIds = new Set();
+  const _countedFoodNodes = new Set();
+  const _killNotifiedCols = new Set();
+
+  function stepWarHashAndMasks(cols, rows) {
+    const _tWh0 = performance.now();
+    let totalW = 0;
+    const nCol = S.colonies.length;
+    for (let ci = 0; ci < nCol; ci++) totalW += S.colonies[ci].ants.length;
+    ensureWarBuffers(cols, rows, totalW);
+    S.warHead.fill(-1);
+    S.warBucketColMask.fill(0);
+
+    let wi = 0;
+    const gw = S.warGridW, gh = S.warGridH;
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    const invWarCell = 1 / WAR_CELL;
+    for (let ci = 0; ci < nCol; ci++) {
+      const colBit = ci < 31 ? (1 << ci) : (1 << 31);
+      const ants = S.colonies[ci].ants;
+      const nA = ants.length;
+      for (let ai = 0; ai < nA; ai++) {
+        const a = ants[ai];
+        const ax = a.x, ay = a.y;
+        S.warX[wi] = ax;
+        S.warY[wi] = ay;
+        S.warCol[wi] = ci;
+        warRole[wi] = (a.role === 'soldier') ? 1 : 0;
+        warDmg[wi] = 0;
+        warMelee[wi] = 0;
+        S.warAntRef[wi] = a;
+        let bx = (ax * invWarCell) | 0;
+        if (bx < 0) bx = 0; else if (bx > gwM1) bx = gwM1;
+        let by = (ay * invWarCell) | 0;
+        if (by < 0) by = 0; else if (by > ghM1) by = ghM1;
+        const bIdx = by * gw + bx;
+        S.warNext[wi] = S.warHead[bIdx];
+        S.warHead[bIdx] = wi;
+        S.warBucketColMask[bIdx] |= colBit;
+        wi++;
+      }
+    }
+    // Precompute 3x3 neighborhood colony bitmask AND separable radius-R range bitmask
+    // so peaceful ants skip O(k^2) clustering AND peaceful soldiers/healers skip 49-bucket scans in O(1).
+    const pRangeRad = Math.max(
+      1,
+      Math.ceil((Math.max(1.5, S.CFG.sim.personalAggroRadius ?? 5.0) * 2.0) / WAR_CELL),
+      Math.ceil(Math.max(1.5, S.CFG.sim.healerFleeRadius ?? 6.0) / WAR_CELL)
+    );
+    S.warRangeRad = pRangeRad;
+    for (let by = 0; by < gh; by++) {
+      const ro = by * gw;
+      for (let bx = 0; bx < gw; bx++) {
+        let m3 = S.warBucketColMask[ro + bx];
+        if (bx > 0) m3 |= S.warBucketColMask[ro + bx - 1];
+        if (bx + 1 < gw) m3 |= S.warBucketColMask[ro + bx + 1];
+        warBucketNbMask[ro + bx] = m3;
+        let mR = 0;
+        const rx0 = bx > pRangeRad ? bx - pRangeRad : 0;
+        const rx1 = bx + pRangeRad < gw ? bx + pRangeRad : gwM1;
+        for (let nx = rx0; nx <= rx1; nx++) mR |= S.warBucketColMask[ro + nx];
+        warBucketRowTmp[ro + bx] = mR;
+      }
+    }
+    for (let by = 0; by < gh; by++) {
+      const ro = by * gw;
+      const ry0 = by > pRangeRad ? by - pRangeRad : 0;
+      const ry1 = by + pRangeRad < gh ? by + pRangeRad : ghM1;
+      for (let bx = 0; bx < gw; bx++) {
+        let mR = 0;
+        for (let ny = ry0; ny <= ry1; ny++) mR |= warBucketRowTmp[ny * gw + bx];
+        S.warBucketRangeMask[ro + bx] = mR;
+      }
+    }
+    for (let by = 0; by < gh; by++) {
+      const ro = by * gw;
+      for (let bx = 0; bx < gw; bx++) warBucketRowTmp[ro + bx] = warBucketNbMask[ro + bx];
+    }
+    for (let by = 0; by < gh; by++) {
+      const ro = by * gw;
+      const roU = (by > 0 ? by - 1 : 0) * gw;
+      const roD = (by + 1 < gh ? by + 1 : ghM1) * gw;
+      for (let bx = 0; bx < gw; bx++) {
+        warBucketNbMask[ro + bx] = warBucketRowTmp[ro + bx] | warBucketRowTmp[roU + bx] | warBucketRowTmp[roD + bx];
+      }
+    }
+    S._perf.warHashMs += performance.now() - _tWh0;
+    return wi;
+  }
+  S.stepWarHashAndMasks = stepWarHashAndMasks;
+
+  function stepWarIntrusionAndContention(dt, cols, rows, wi) {
+    const _tWi0 = performance.now();
+    const gw = S.warGridW, gh = S.warGridH;
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    const invWarCell = 1 / WAR_CELL;
+    const nCol = S.colonies.length;
+    const foods = S.world.foods;
+
+    // 1. Defensive intrusion detection: enemy ants within defendOuterR of a colony's home
+    //    OR within personalAggroRadius of ANY colony structure (tendril/hub/wall/gate) trigger aggro.
+    const personalAggroR = Math.max(1.5, S.CFG.sim.personalAggroRadius ?? 5.0);
+    if (_defHomeX.length < nCol) {
+      const nSz = nCol * 2;
+      _defHomeX = new Float32Array(nSz); _defHomeY = new Float32Array(nSz);
+      _defR2Arr = new Float32Array(nSz); _defHasBlk = new Uint8Array(nSz);
+      _defMinX = new Float32Array(nSz); _defMaxX = new Float32Array(nSz);
+      _defMinY = new Float32Array(nSz); _defMaxY = new Float32Array(nSz);
+    }
+    for (let cj = 0; cj < nCol; cj++) {
+      const dc = S.colonies[cj];
+      _defHomeX[cj] = dc.home.x;
+      _defHomeY[cj] = dc.home.y;
+      _defR2Arr[cj] = dc._defendR2;
+      const hb = dc.blockCells.size > 0 ? 1 : 0;
+      _defHasBlk[cj] = hb;
+      if (hb) {
+        _defMinX[cj] = dc._structMinX - personalAggroR;
+        _defMaxX[cj] = dc._structMaxX + 1 + personalAggroR;
+        _defMinY[cj] = dc._structMinY - personalAggroR;
+        _defMaxY[cj] = dc._structMaxY + 1 + personalAggroR;
+      }
+    }
+    for (let i = 0; i < wi; i++) {
+      const ax = S.warX[i], ay = S.warY[i], ci = S.warCol[i];
+      for (let cj = 0; cj < nCol; cj++) {
+        if (cj === ci) continue;
+        const dx = ax - _defHomeX[cj], dy = ay - _defHomeY[cj];
+        const nearHome = (dx * dx + dy * dy <= _defR2Arr[cj]);
+        let nearStruct = false;
+        if (!nearHome && _defHasBlk[cj] &&
+            ax >= _defMinX[cj] && ax <= _defMaxX[cj] &&
+            ay >= _defMinY[cj] && ay <= _defMaxY[cj]) {
+          nearStruct = S.hasOwnStructureWithin(S.colonies[cj], ax, ay, personalAggroR);
+        }
+        if (nearHome || nearStruct) {
+          const defCol = S.colonies[cj];
+          triggerAggro(defCol, S.colonies[ci]);
+          if (!defCol._intruders) defCol._intruders = [];
+          defCol._intruders.push(S.warAntRef[i]);
+          defCol.lastThreatAngle = Math.atan2(dy, dx);
+        }
+      }
+    }
+
+    // 1a. Owned-farm threat detection (LOCAL farm-defense aggro, no telepathy) & enemy farm chewing
+    for (let ci = 0; ci < nCol; ci++) S.colonies[ci]._threatenedFarms = null;
+    if (S.world.farms.length > 0) {
+      const farmGuardR = Math.max(3.0, S.CFG.sim.farmGuardRadius ?? 8.0);
+      const farmGuardR2 = farmGuardR * farmGuardR;
+      const farmAggroRange = Math.max(farmGuardR, S.CFG.sim.farmGuardAggroRange ?? 22.0);
+      const farmSearchCells = Math.max(1, Math.ceil(farmGuardR / WAR_CELL));
+      const farmChewR = Math.max(2.0, (S.CFG.sim.structureAttackRadius || 1.2) + 1.2);
+      const farmChewR2 = farmChewR * farmChewR;
+      const farmChewDps = Math.max(0.5, S.CFG.sim.structureDamagePerSec || 4.0);
+      const farmChewCap = farmChewDps * 5.0 * dt;
+      for (let fi = 0; fi < S.world.farms.length; fi++) {
+        const fm = S.world.farms[fi];
+        fm._threatened = false;
+        fm._threatEnemies = null;
+        if (fm.hp <= 0) continue;
+        const ownerCol = S.findLivingColonyById(fm.ownerColId);
+        let fcx = (fm.x * invWarCell) | 0;
+        if (fcx < 0) fcx = 0; else if (fcx > gwM1) fcx = gwM1;
+        let fcy = (fm.y * invWarCell) | 0;
+        if (fcy < 0) fcy = 0; else if (fcy > ghM1) fcy = ghM1;
+        const fx0 = fcx > farmSearchCells ? fcx - farmSearchCells : 0;
+        const fx1 = fcx + farmSearchCells < gwM1 ? fcx + farmSearchCells : gwM1;
+        const fy0 = fcy > farmSearchCells ? fcy - farmSearchCells : 0;
+        const fy1 = fcy + farmSearchCells < ghM1 ? fcy + farmSearchCells : ghM1;
+        let chewDmg = 0;
+        for (let by = fy0; by <= fy1; by++) {
+          const rOff = by * gw;
+          for (let bx = fx0; bx <= fx1; bx++) {
+            for (let j = S.warHead[rOff + bx]; j !== -1; j = S.warNext[j]) {
+              const ec = S.colonies[S.warCol[j]];
+              if (ec.id === fm.ownerColId) continue;
+              if (ownerCol && S.areColoniesAllied(ownerCol, ec)) continue;
+              const dx = S.warX[j] - fm.x, dy = S.warY[j] - fm.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 > farmGuardR2) continue;
+              const eAnt = S.warAntRef[j];
+              if (eAnt._dead || eAnt.hp <= 0) continue;
+              fm._threatened = true;
+              fm._lastThreatTime = S.worldSimTime;
+              if (!fm._threatEnemies) fm._threatEnemies = [];
+              fm._threatEnemies.push(eAnt);
+              if (ownerCol) triggerAggro(ownerCol, ec);
+              // Enemy soldiers/raiders within chew range damage the farm
+              if (warRole[j] === 1 && d2 <= farmChewR2) {
+                chewDmg += farmChewDps * dt;
+                eAnt.damageDealt = (eAnt.damageDealt || 0) + farmChewDps * dt;
+              }
+            }
+          }
+        }
+        if (chewDmg > 0) {
+          fm.hp = Math.max(0, fm.hp - Math.min(farmChewCap, chewDmg));
+        }
+        if (fm._threatened && ownerCol) {
+          if (!ownerCol._threatenedFarms) ownerCol._threatenedFarms = [];
+          ownerCol._threatenedFarms.push(fm);
+          // Emit LOCAL help pulse around threatened farm (strictly local radius, no telepathy)
+          if ((S.worldSimTime - (fm._lastThreatBeacon || -999)) >= 1.0) {
+            fm._lastThreatBeacon = S.worldSimTime;
+            S.depositHelpPulse(ownerCol, fm.x, fm.y, fm.isBlack ? 220 : 160, farmAggroRange);
+          }
+        }
+      }
+    }
+
+    // 1b. Food-node contention detection
+    const foodWin = Math.max(1.0, S.CFG.sim.foodContentionWindow ?? 10.0);
+    const foodCutoff = S.worldSimTime - foodWin;
+    const foodContendR = Math.max(4.0, S.CFG.sim.foodContentionRadius ?? 6.5);
+    const foodContendR2 = foodContendR * foodContendR;
+    const nodeAggroR = Math.max(S.CFG.sim.defendRadius || 10.0, 12.0);
+    const nodeAggroR2 = nodeAggroR * nodeAggroR;
+    const nodeSearchCells = Math.max(1, Math.ceil(nodeAggroR / WAR_CELL));
+    const aggrEpisodeGain = Math.max(0, S.CFG.sim.aggressionGainEpisode ?? 0.04);
+    const skirmishWin = Math.max(5.0, S.CFG.sim.skirmishWindow ?? 60.0);
+    const skirmishDrawR = Math.max(5.0, S.CFG.sim.skirmishDrawRadius ?? 15.0);
+    const skirmishMinClashes = Math.max(1, Math.round(S.CFG.sim.skirmishMinClashes ?? 2));
+    const skirmishCutoff = S.worldSimTime - skirmishWin;
+    for (let f = 0; f < foods.length; f++) {
+      const fd = foods[f];
+      if (!fd.lastUsers) fd.lastUsers = [];
+      while (fd.lastUsers.length > 0 && fd.lastUsers[0].time < foodCutoff) {
+        fd.lastUsers.shift();
+      }
+      if (!fd.clashTimes) fd.clashTimes = [];
+      while (fd.clashTimes.length > 0 && fd.clashTimes[0] < skirmishCutoff) {
+        fd.clashTimes.shift();
+      }
+      const sNear = {};
+      let fcx = (fd.x * invWarCell) | 0;
+      if (fcx < 0) fcx = 0; else if (fcx > gwM1) fcx = gwM1;
+      let fcy = (fd.y * invWarCell) | 0;
+      if (fcy < 0) fcy = 0; else if (fcy > ghM1) fcy = ghM1;
+      const fx0 = fcx > nodeSearchCells ? fcx - nodeSearchCells : 0;
+      const fx1 = fcx + nodeSearchCells < gwM1 ? fcx + nodeSearchCells : gwM1;
+      const fy0 = fcy > nodeSearchCells ? fcy - nodeSearchCells : 0;
+      const fy1 = fcy + nodeSearchCells < ghM1 ? fcy + nodeSearchCells : ghM1;
+      _foodNearAnts.length = 0;
+      for (let by = fy0; by <= fy1; by++) {
+        const rOff = by * gw;
+        for (let bx = fx0; bx <= fx1; bx++) {
+          for (let j = S.warHead[rOff + bx]; j !== -1; j = S.warNext[j]) {
+            const dx = S.warX[j] - fd.x, dy = S.warY[j] - fd.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= nodeAggroR2) {
+              _foodNearAnts.push(j);
+              if (d2 <= foodContendR2 && warRole[j] === 1) {
+                const cid = S.colonies[S.warCol[j]].id;
+                sNear[cid] = (sNear[cid] || 0) + 1;
+              }
+            }
+          }
+        }
+      }
+      fd._soldiersNear = sNear;
+
+      _foodDistinctCols.length = 0;
+      _foodSeenColIds.clear();
+      const lu = fd.lastUsers;
+      for (let u = 0; u < lu.length; u++) {
+        const cid = lu[u].colonyId;
+        if (_foodSeenColIds.has(cid)) continue;
+        const cObj = S.findLivingColonyById(cid);
+        if (cObj) {
+          _foodSeenColIds.add(cid);
+          _foodDistinctCols.push(cObj);
+        }
+      }
+      if (_foodDistinctCols.length >= 2) {
+        const cb = new Array(_foodDistinctCols.length);
+        for (let a = 0; a < _foodDistinctCols.length; a++) cb[a] = _foodDistinctCols[a].id;
+        fd.contestedBy = cb;
+        fd.skirmishCols = cb.slice();
+        fd.lastContentionTime = S.worldSimTime;
+        for (let a = 0; a < _foodDistinctCols.length; a++) {
+          for (let b = a + 1; b < _foodDistinctCols.length; b++) {
+            triggerAggro(_foodDistinctCols[a], _foodDistinctCols[b]);
+            triggerAggro(_foodDistinctCols[b], _foodDistinctCols[a]);
+          }
+        }
+        for (let a = 0; a < _foodDistinctCols.length; a++) {
+          const cA = _foodDistinctCols[a];
+          const enemies = [];
+          for (let ni = 0; ni < _foodNearAnts.length; ni++) {
+            const j = _foodNearAnts[ni];
+            const ec = S.colonies[S.warCol[j]];
+            if (ec.id !== cA.id && _foodSeenColIds.has(ec.id)) {
+              enemies.push(S.warAntRef[j]);
+            }
+          }
+          if (!cA._contestedNodes) cA._contestedNodes = [];
+          cA._contestedNodes.push({ fd, enemies });
+        }
+      } else if (fd.contestedBy && fd.contestedBy.length >= 2) {
+        if ((fd.contestedDeaths || 0) > 0 && aggrEpisodeGain > 0) {
+          for (let k = 0; k < fd.contestedBy.length; k++) {
+            const cObj = S.findLivingColonyById(fd.contestedBy[k]);
+            if (cObj) addColonyAggression(cObj, aggrEpisodeGain);
+          }
+        }
+        fd.contestedBy = null;
+        fd.contestedDeaths = 0;
+        fd.contestedDeathsByCol = null;
+      }
+      if (fd.amount > 0 && fd.clashTimes.length >= skirmishMinClashes && S.worldSimTime <= (fd.skirmishUntil || 0)) {
+        fd.skirmishActive = true;
+      } else if (fd.amount <= 0 || S.worldSimTime > (fd.skirmishUntil || 0)) {
+        fd.skirmishActive = false;
+        if (!fd.contestedBy || fd.contestedBy.length < 2) fd.skirmishCols = null;
+      }
+      const shouldDrawSkirmish = fd.amount > 0 && (fd.skirmishActive || (fd.contestedBy && fd.contestedBy.length >= 2));
+      if (shouldDrawSkirmish && (S.worldSimTime - (fd._lastSkirmishBeacon || -999)) >= 1.0) {
+        fd._lastSkirmishBeacon = S.worldSimTime;
+        const drawCols = (fd.contestedBy && fd.contestedBy.length >= 2) ? fd.contestedBy : fd.skirmishCols;
+        if (drawCols && drawCols.length >= 2) {
+          const pulseAmt = fd.skirmishActive ? Math.max(120, S.CFG.sim.helpDeposit ?? 200) : Math.max(80, (S.CFG.sim.helpDeposit ?? 200) * 0.65);
+          for (let k = 0; k < drawCols.length; k++) {
+            const cObj = S.findLivingColonyById(drawCols[k]);
+            if (cObj && !cObj._nestThreatened) {
+              S.depositHelpPulse(cObj, fd.x, fd.y, pulseAmt, skirmishDrawR);
+            }
+          }
+        }
+      }
+    }
+
+    // 1c. Trail-guard enemy detection at guarded food nodes
+    const guardEngR = 8.0;
+    const guardEngR2 = guardEngR * guardEngR;
+    const guardSearchCells = Math.max(1, Math.ceil(guardEngR / WAR_CELL));
+    for (let ci = 0; ci < nCol; ci++) {
+      const col = S.colonies[ci];
+      const ants = col.ants;
+      const nA = ants.length;
+      for (let ai = 0; ai < nA; ai++) {
+        const ant = ants[ai];
+        if (!ant.guardRole || ant.role !== 'soldier' || ant.guardState !== 'guard' || !ant.guardNode || ant.guardNode.amount <= 0) continue;
+        if (ant.combatTarget && !ant.combatTarget._dead && ant.combatTarget.hp > 0) continue;
+        const nx = ant.guardNode.x, ny = ant.guardNode.y;
+        let gcx = (nx * invWarCell) | 0;
+        if (gcx < 0) gcx = 0; else if (gcx > gwM1) gcx = gwM1;
+        let gcy = (ny * invWarCell) | 0;
+        if (gcy < 0) gcy = 0; else if (gcy > ghM1) gcy = ghM1;
+        const gx0 = gcx > guardSearchCells ? gcx - guardSearchCells : 0;
+        const gx1 = gcx + guardSearchCells < gwM1 ? gcx + guardSearchCells : gwM1;
+        const gy0 = gcy > guardSearchCells ? gcy - guardSearchCells : 0;
+        const gy1 = gcy + guardSearchCells < ghM1 ? gcy + guardSearchCells : ghM1;
+        const enemyMask = ci < 31 ? ~(1 << ci) : -1;
+        let bestE = null, bestECol = null, bestED2 = Infinity;
+        for (let by = gy0; by <= gy1; by++) {
+          const rOff = by * gw;
+          for (let bx = gx0; bx <= gx1; bx++) {
+            if ((S.warBucketColMask[rOff + bx] & enemyMask) === 0) continue;
+            for (let j = S.warHead[rOff + bx]; j !== -1; j = S.warNext[j]) {
+              if (S.warCol[j] === ci) continue;
+              if (S.areColoniesAllied(col, S.colonies[S.warCol[j]])) continue;
+              const e = S.warAntRef[j];
+              if (e._dead || e.hp <= 0 || isTargetOnCooldown(ant, e.id, S.worldSimTime)) continue;
+              const dxN = S.warX[j] - nx, dyN = S.warY[j] - ny;
+              if (dxN * dxN + dyN * dyN > guardEngR2) continue;
+              const dxA = S.warX[j] - ant.x, dyA = S.warY[j] - ant.y;
+              const d2 = dxA * dxA + dyA * dyA;
+              if (d2 < bestED2) { bestED2 = d2; bestE = e; bestECol = S.colonies[S.warCol[j]]; }
+            }
+          }
+        }
+        if (bestE && bestECol) {
+          triggerAggro(col, bestECol);
+          ant.combatTarget = bestE;
+          ant.chaseOrigin = { x: ant.x, y: ant.y };
+          ant.chaseTime = 0;
+          ant.leashRetreatTimer = 0;
+        }
+      }
+    }
+    S._perf.warIntrusionMs += performance.now() - _tWi0;
+  }
+  S.stepWarIntrusionAndContention = stepWarIntrusionAndContention;
+
+  function stepWarClusterAndCombat(dt, cols, rows, wi, maxAntHp, hpRegen, engR, engR2) {
+    const _tWc0 = performance.now();
+    const gw = S.warGridW, gh = S.warGridH;
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    const invWarCell = 1 / WAR_CELL;
+    const nCol = S.colonies.length;
+    const foods = S.world.foods;
+    let structDmgMap = null;
+
+    const alarmSenseR = Math.max(engR, S.CFG.sim.alarmSenseRadius || 4.0);
+    const alarmSenseR2 = alarmSenseR * alarmSenseR;
+    const alarmDepAmt = Math.max(0, S.CFG.sim.alarmDeposit || 180);
+    const alarmCd = Math.max(0.5, S.CFG.sim.alarmCooldown || 5.0);
+    const searchCells = Math.max(1, Math.ceil(alarmSenseR / WAR_CELL));
+    const dmgRate = Math.max(0, S.CFG.sim.antDamagePerSec);
+    const groupDpsCap = Math.max(dmgRate, S.CFG.sim.groupDpsCap || (dmgRate * 2));
+    const groupAdvScale = Math.max(0, S.CFG.sim.groupAdvScale !== undefined ? S.CFG.sim.groupAdvScale : 0.30);
+    const groupAdvMax = Math.max(1.0, S.CFG.sim.groupAdvMax !== undefined ? S.CFG.sim.groupAdvMax : 1.80);
+    const foodContendR = Math.max(4.0, S.CFG.sim.foodContentionRadius ?? 6.5);
+    const foodContendR2 = foodContendR * foodContendR;
+    const skirmishExp = Math.max(5.0, S.CFG.sim.skirmishExpiry ?? 30.0);
+    const skirmishMinClashes = Math.max(1, Math.round(S.CFG.sim.skirmishMinClashes ?? 2));
+
+    for (let i = 0; i < wi; i++) {
+      warParent[i] = i;
+      warRank[i] = 0;
+      warSawEnemy[i] = 0;
+      warRootToGrp[i] = -1;
+      warMelee[i] = 0;
+      const antI = S.warAntRef[i];
+      if (antI.alarmCooldown > 0) antI.alarmCooldown = Math.max(0, antI.alarmCooldown - dt);
+    }
+
+    let pairCount = 0;
+    for (let i = 0; i < wi; i++) {
+      const ax = S.warX[i], ay = S.warY[i], ci = S.warCol[i], roleI = warRole[i];
+      let cx = (ax * invWarCell) | 0;
+      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+      let cy = (ay * invWarCell) | 0;
+      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+      const colBit = ci < 31 ? (1 << ci) : 0;
+      const enemyMask = ci < 31 ? ~colBit : -1;
+      if (searchCells === 1 && ci < 31 && (warBucketNbMask[cy * gw + cx] & enemyMask) === 0) continue;
+      const x0 = cx > searchCells ? cx - searchCells : 0;
+      const x1 = cx + searchCells < gwM1 ? cx + searchCells : gwM1;
+      const y0 = cy > searchCells ? cy - searchCells : 0;
+      const y1 = cy + searchCells < ghM1 ? cy + searchCells : ghM1;
+      for (let by = y0; by <= y1; by++) {
+        const rowOff = by * gw;
+        const bMinY = by * WAR_CELL, bMaxY = bMinY + WAR_CELL;
+        const bdy = ay < bMinY ? (bMinY - ay) : (ay > bMaxY ? (ay - bMaxY) : 0);
+        const bdy2 = bdy * bdy;
+        if (bdy2 > alarmSenseR2) continue;
+        for (let bx = x0; bx <= x1; bx++) {
+          const bMask = S.warBucketColMask[rowOff + bx];
+          if (bMask === 0) continue;
+          const bMinX = bx * WAR_CELL, bMaxX = bMinX + WAR_CELL;
+          const bdx = ax < bMinX ? (bMinX - ax) : (ax > bMaxX ? (ax - bMaxX) : 0);
+          const bd2 = bdx * bdx + bdy2;
+          const hasEnemyInBucket = (bMask & enemyMask) !== 0;
+          if (!hasEnemyInBucket && bd2 > engR2) continue;
+          if (hasEnemyInBucket && bd2 > alarmSenseR2) continue;
+          for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
+            if (j <= i) break; // warHead linked lists are strictly decreasing in insertion order
+            const dx = S.warX[j] - ax, dy = S.warY[j] - ay;
+            const d2 = dx * dx + dy * dy;
+            if (S.warCol[j] === ci) {
+              if (d2 <= engR2) ufUnion(i, j);
+            } else if (d2 <= alarmSenseR2) {
+              if (S.areColoniesAllied(S.colonies[ci], S.colonies[S.warCol[j]])) continue;
+              if (warRole[j] === 1) warSawEnemy[i] = 1;
+              if (roleI === 1) warSawEnemy[j] = 1;
+              if (d2 <= engR2) {
+                if (pairCount >= warPairCap) {
+                  warPairCap *= 2;
+                  const nA = new Int32Array(warPairCap);
+                  const nB = new Int32Array(warPairCap);
+                  nA.set(warPairA);
+                  nB.set(warPairB);
+                  warPairA = nA;
+                  warPairB = nB;
+                }
+                warPairA[pairCount] = i;
+                warPairB[pairCount] = j;
+                pairCount++;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let numGroups = 0;
+    for (let i = 0; i < wi; i++) {
+      const r = ufFind(i);
+      let g = warRootToGrp[r];
+      if (g === -1) {
+        g = numGroups++;
+        warRootToGrp[r] = g;
+      }
+      warAntGrp[i] = g;
+    }
+
+    ensureGrpBuffers(numGroups);
+    const grpSoldiers = _grpSoldiers;
+    const grpCol = _grpCol;
+    const grpOutContacts = _grpOutContacts;
+    const grpInDmg = _grpInDmg;
+    const grpEngaged = _grpEngaged;
+    const grpContactedBySoldiers = _grpContactedBySoldiers;
+
+    for (let i = 0; i < wi; i++) {
+      const g = warAntGrp[i];
+      grpCol[g] = S.warCol[i];
+      if (warRole[i] === 1) grpSoldiers[g]++;
+    }
+
+    let uniquePairCount = 0;
+    if (pairCount > 0 && numGroups > 1) {
+      _seenPairsSet.clear();
+      _pairGsA.length = 0;
+      _pairGsB.length = 0;
+      const seenPairs = _seenPairsSet;
+      const pairGsA = _pairGsA;
+      const pairGsB = _pairGsB;
+      for (let p = 0; p < pairCount; p++) {
+        const idxA = warPairA[p], idxB = warPairB[p];
+        if (warRole[idxB] === 1) warMelee[idxA] = 1;
+        if (warRole[idxA] === 1) warMelee[idxB] = 1;
+        let gA = warAntGrp[idxA];
+        let gB = warAntGrp[idxB];
+        if (gA === gB) continue;
+        if (gA > gB) { const t = gA; gA = gB; gB = t; }
+        const key = gA * numGroups + gB;
+        if (!seenPairs.has(key)) {
+          seenPairs.add(key);
+          pairGsA.push(gA);
+          pairGsB.push(gB);
+          if (grpSoldiers[gA] > 0) {
+            grpOutContacts[gA]++;
+            grpEngaged[gA] = 1;
+            grpContactedBySoldiers[gB] = 1;
+          }
+          if (grpSoldiers[gB] > 0) {
+            grpOutContacts[gB]++;
+            grpEngaged[gB] = 1;
+            grpContactedBySoldiers[gA] = 1;
+          }
+        }
+      }
+      uniquePairCount = pairGsA.length;
+      if (foods.length > 0 && pairCount > 0) {
+        _countedFoodNodes.clear();
+        for (let p = 0; p < pairCount; p++) {
+          const idxA = warPairA[p];
+          const ax = S.warX[idxA], ay = S.warY[idxA];
+          for (let f = 0; f < foods.length; f++) {
+            if (_countedFoodNodes.has(f)) continue;
+            const fd = foods[f];
+            const dx = ax - fd.x, dy = ay - fd.y;
+            if (dx * dx + dy * dy <= foodContendR2) {
+              fd.totalCombatEvents = (fd.totalCombatEvents || 0) + 1;
+              if (S.worldSimTime - (fd._lastClashRecord || -999) >= 0.5) {
+                fd._lastClashRecord = S.worldSimTime;
+                if (!fd.clashTimes) fd.clashTimes = [];
+                fd.clashTimes.push(S.worldSimTime);
+                if (fd.clashTimes.length >= skirmishMinClashes) {
+                  fd.skirmishUntil = Math.max(fd.skirmishUntil || 0, S.worldSimTime + skirmishExp);
+                  fd.skirmishActive = true;
+                }
+                const cA = S.colonies[S.warCol[idxA]], cB = S.colonies[S.warCol[warPairB[p]]];
+                if (cA && cB && cA.id !== cB.id) {
+                  if (!fd.skirmishCols) fd.skirmishCols = [cA.id, cB.id];
+                  else {
+                    if (fd.skirmishCols.indexOf(cA.id) === -1) fd.skirmishCols.push(cA.id);
+                    if (fd.skirmishCols.indexOf(cB.id) === -1) fd.skirmishCols.push(cB.id);
+                  }
+                }
+              }
+              _countedFoodNodes.add(f);
+            }
+          }
+        }
+      }
+      _grpOutDmg.fill(0, 0, numGroups);
+      const grpOutDmg = _grpOutDmg;
+      for (let p = 0; p < uniquePairCount; p++) {
+        const gA = pairGsA[p], gB = pairGsB[p];
+        const sA = grpSoldiers[gA], sB = grpSoldiers[gB];
+        const effSA = sA > 0 ? (sA / Math.max(1, grpOutContacts[gA])) : 0;
+        const effSB = sB > 0 ? (sB / Math.max(1, grpOutContacts[gB])) : 0;
+        if (sA > 0 && dmgRate > 0) {
+          const advA = Math.min(groupAdvMax, 1.0 + groupAdvScale * Math.log2(Math.max(1.0, effSA / Math.max(1.0, effSB))));
+          const dpsA = Math.min(dmgRate * effSA, groupDpsCap * advA, dmgRate * Math.sqrt(effSA) * advA);
+          const dmgA = dpsA * dt;
+          grpInDmg[gB] += dmgA;
+          grpOutDmg[gA] += dmgA;
+          S.colonies[grpCol[gA]].damageDealt = (S.colonies[grpCol[gA]].damageDealt || 0) + dmgA;
+        }
+        if (sB > 0 && dmgRate > 0) {
+          const advB = Math.min(groupAdvMax, 1.0 + groupAdvScale * Math.log2(Math.max(1.0, effSB / Math.max(1.0, effSA))));
+          const dpsB = Math.min(dmgRate * effSB, groupDpsCap * advB, dmgRate * Math.sqrt(effSB) * advB);
+          const dmgB = dpsB * dt;
+          grpInDmg[gA] += dmgB;
+          grpOutDmg[gB] += dmgB;
+          S.colonies[grpCol[gB]].damageDealt = (S.colonies[grpCol[gB]].damageDealt || 0) + dmgB;
+        }
+      }
+      for (let i = 0; i < wi; i++) {
+        if (warRole[i] !== 1) continue;
+        const g = warAntGrp[i];
+        const outD = grpOutDmg[g];
+        if (outD > 0 && grpSoldiers[g] > 0) {
+          S.warAntRef[i].damageDealt = (S.warAntRef[i].damageDealt || 0) + outD / grpSoldiers[g];
+        }
+      }
+    }
+
+    for (let i = 0; i < wi; i++) {
+      if (warSawEnemy[i] && alarmDepAmt > 0) {
+        const antI = S.warAntRef[i];
+        if (antI.alarmCooldown <= 0) {
+          S.depositAlarmPulse(S.colonies[S.warCol[i]], S.warX[i], S.warY[i], alarmDepAmt);
+          antI.alarmCooldown = alarmCd;
+        }
+      }
+    }
+
+    // 3. Structure & nest core siege damage (soldiers only, contact-adjacent only)
+    const bg = S.world.blockGrid;
+    const bk = S.world.blockKind;
+    const structR = Math.max(0.5, S.CFG.sim.structureAttackRadius);
+    const structR2 = structR * structR;
+    const structDmg = Math.max(0, S.CFG.sim.structureDamagePerSec) * dt;
+    const nestR = Math.max(0.5, S.CFG.sim.nestAttackRadius);
+    const nestR2 = nestR * nestR;
+    const nestDpsCap = Math.max(0, S.CFG.sim.nestDpsCap !== undefined ? S.CFG.sim.nestDpsCap : 14.0);
+    const nestSafeR = Math.max(2.0, S.CFG.sim.nestRegenSafeRadius !== undefined ? S.CFG.sim.nestRegenSafeRadius : 8.0);
+    const nestSafeR2 = nestSafeR * nestSafeR;
+    if (_nestDmgByCol.length < nCol) {
+      _nestDmgByCol = new Float32Array(nCol * 2);
+      _nestThreatened = new Uint8Array(nCol * 2);
+    }
+    const nestDmgByCol = _nestDmgByCol;
+    const nestThreatened = _nestThreatened;
+    nestDmgByCol.fill(0, 0, nCol);
+    nestThreatened.fill(0, 0, nCol);
+
+    const hasNeutralCells = !!(S.world.neutralCells && S.world.neutralCells.size > 0);
+    const colsM1 = cols - 1, rowsM1 = rows - 1;
+    for (let i = 0; i < wi; i++) {
+      if (warRole[i] !== 1) continue;
+      const ax = S.warX[i], ay = S.warY[i], ci = S.warCol[i];
+      const col = S.colonies[ci];
+      const ownerVal = col.index + 1;
+      let hitSolidStruct = false;
+
+      if (structDmg > 0 && bg && bk) {
+        const gx = ax | 0, gy = ay | 0;
+        let bestIdx = -1, bestD2 = Infinity, bestIsGate = false;
+        let bestOwnerVal = 0;
+        const ny0 = gy > 0 ? gy - 1 : 0, ny1 = gy < rowsM1 ? gy + 1 : rowsM1;
+        const nx0 = gx > 0 ? gx - 1 : 0, nx1 = gx < colsM1 ? gx + 1 : colsM1;
+        for (let ny = ny0; ny <= ny1; ny++) {
+          const rowOff = ny * cols;
+          const ddy = (ny + 0.5) - ay;
+          const ddy2 = ddy * ddy;
+          if (ddy2 > structR2) continue;
+          for (let nx = nx0; nx <= nx1; nx++) {
+            const idx = rowOff + nx;
+            const bOwner = bg[idx];
+            if (bOwner === ownerVal) continue;
+            if (bOwner === 0 && !hasNeutralCells) continue;
+            const bKind = bk[idx];
+            if (bOwner === 0 && bKind !== 1 && bKind !== 2) continue;
+            const ddx = (nx + 0.5) - ax;
+            const d2 = ddx * ddx + ddy2;
+            if (d2 > structR2) continue;
+            const isGate = (bKind === 2);
+            if (bestIdx === -1 || (isGate && !bestIsGate) || (isGate === bestIsGate && d2 < bestD2)) {
+              bestIdx = idx;
+              bestD2 = d2;
+              bestIsGate = isGate;
+              bestOwnerVal = bOwner;
+            }
+          }
+        }
+        if (bestIdx !== -1) {
+          if (!structDmgMap) structDmgMap = new Map();
+          const prevD = structDmgMap.get(bestIdx) || 0;
+          structDmgMap.set(bestIdx, Math.min(structDmg * 5, prevD + structDmg));
+          S.warAntRef[i].damageDealt = (S.warAntRef[i].damageDealt || 0) + structDmg;
+          const k = bk[bestIdx];
+          if (k === 1 || k === 2) hitSolidStruct = true;
+          if (bestOwnerVal > 0) {
+            const targetCol = S.colonies[bestOwnerVal - 1];
+            if (targetCol) {
+              triggerAggro(targetCol, col);
+              targetCol.lastThreatAngle = Math.atan2(ay - targetCol.home.y, ax - targetCol.home.x);
+            }
+          }
+        }
+      }
+
+      let hitNest = false;
+      for (let cj = 0; cj < nCol; cj++) {
+        if (cj === ci) continue;
+        const ec = S.colonies[cj];
+        const sdx = ec.home.x - ax, sdy = ec.home.y - ay;
+        const sd2 = sdx * sdx + sdy * sdy;
+        if (sd2 <= nestSafeR2) {
+          nestThreatened[cj] = 1;
+          if (!hitSolidStruct && !hitNest && structDmg > 0 && sd2 <= nestR2) {
+            if (!S.segmentHitsSolidForAnt(ax, ay, ec.home.x, ec.home.y, ownerVal)) {
+              nestDmgByCol[cj] += structDmg;
+              S.warAntRef[i].damageDealt = (S.warAntRef[i].damageDealt || 0) + structDmg;
+              triggerAggro(ec, col);
+              ec.lastThreatAngle = Math.atan2(ay - ec.home.y, ax - ec.home.x);
+              hitNest = true;
+            }
+          }
+        }
+      }
+    }
+
+    // Apply capped nest core DPS & nest HP regen when safe and fed
+    const nestRegenRate = Math.max(0, S.CFG.sim.nestHpRegen !== undefined ? S.CFG.sim.nestHpRegen : 1.5);
+    for (let cj = 0; cj < nCol; cj++) {
+      const col = S.colonies[cj];
+      col._nestThreatened = !!nestThreatened[cj];
+      if (nestDmgByCol[cj] > 0) {
+        const capped = Math.min(nestDmgByCol[cj], nestDpsCap * dt);
+        col.nestHp = Math.max(0, col.nestHp - capped);
+      } else if (!nestThreatened[cj] && col.nestHp > 0 && col.nestHp < col.maxNestHp && col.foodBank > 0 && nestRegenRate > 0) {
+        col.nestHp = Math.min(col.maxNestHp, col.nestHp + nestRegenRate * dt);
+      }
+    }
+
+    // 4. Apply pooled melee damage (weakest-first via zero-alloc CSR linked lists), out-of-contact regen, & prune dead ants
+    const helpDepAmt = Math.max(0, S.CFG.sim.helpDeposit ?? 200);
+    if (_grpMemHead.length < numGroups) {
+      let sz = _grpMemHead.length;
+      while (sz < numGroups) sz *= 2;
+      _grpMemHead = new Int32Array(sz);
+    }
+    if (_grpMemNext.length < wi) {
+      let sz = _grpMemNext.length;
+      while (sz < wi) sz *= 2;
+      _grpMemNext = new Int32Array(sz);
+    }
+    _damagedGrpList.length = 0;
+    for (let g = 0; g < numGroups; g++) {
+      if (grpInDmg[g] > 0) {
+        _grpMemHead[g] = -1;
+        _damagedGrpList.push(g);
+      }
+    }
+    const damagedGroupCount = _damagedGrpList.length;
+    if (damagedGroupCount > 0) {
+      for (let i = 0; i < wi; i++) {
+        const g = warAntGrp[i];
+        if (grpInDmg[g] > 0) {
+          _grpMemNext[i] = _grpMemHead[g];
+          _grpMemHead[g] = i;
+        }
+      }
+      for (let di = 0; di < damagedGroupCount; di++) {
+        const g = _damagedGrpList[di];
+        _grpSortBuf.length = 0;
+        for (let m = _grpMemHead[g]; m !== -1; m = _grpMemNext[m]) {
+          _grpSortBuf.push(m);
+        }
+        const mLen = _grpSortBuf.length;
+        if (mLen === 2) {
+          const a = _grpSortBuf[0], b = _grpSortBuf[1];
+          const aa = S.warAntRef[a], bb = S.warAntRef[b];
+          if (aa.hp > bb.hp || (aa.hp === bb.hp && aa.id > bb.id)) {
+            _grpSortBuf[0] = b; _grpSortBuf[1] = a;
+          }
+        } else if (mLen > 2) {
+          _grpSortBuf.sort((a, b) => {
+            const d = S.warAntRef[a].hp - S.warAntRef[b].hp;
+            return d !== 0 ? d : (S.warAntRef[a].id - S.warAntRef[b].id);
+          });
+        }
+        let rem = grpInDmg[g];
+        for (let k = 0; k < mLen && rem > 1e-7; k++) {
+          const idx = _grpSortBuf[k];
+          const ant = S.warAntRef[idx];
+          const take = ant.hp < rem ? ant.hp : rem;
+          ant.hp -= take;
+          ant.damageTaken = (ant.damageTaken || 0) + take;
+          rem -= take;
+          const victimCol = S.colonies[S.warCol[idx]];
+          victimCol.damageTaken = (victimCol.damageTaken || 0) + take;
+          if (ant.alarmCooldown <= 0 && alarmDepAmt > 0) {
+            S.depositAlarmPulse(victimCol, S.warX[idx], S.warY[idx], alarmDepAmt);
+            ant.alarmCooldown = alarmCd;
+          }
+          if (ant.role === 'soldier' && take > 0 && helpDepAmt > 0) {
+            S.depositHelpPulse(victimCol, S.warX[idx], S.warY[idx], helpDepAmt);
+          }
+        }
+      }
+    }
+    if (hpRegen > 0) {
+      const regenGain = hpRegen * dt;
+      for (let i = 0; i < wi; i++) {
+        const g = warAntGrp[i];
+        if (grpInDmg[g] <= 0 && grpContactedBySoldiers[g] === 0 && S.colonies[S.warCol[i]].foodBank > 0) {
+          const ant = S.warAntRef[i];
+          if (ant.hp < maxAntHp) {
+            const nh = ant.hp + regenGain;
+            ant.hp = nh < maxAntHp ? nh : maxAntHp;
+          }
+        }
+      }
+    }
+    S._lastPoolCombatStats.groups = numGroups;
+    S._lastPoolCombatStats.contactPairs = uniquePairCount;
+    S._lastPoolCombatStats.damagedGroups = damagedGroupCount;
+
+    const aggrKill = Math.max(0, S.CFG.sim.aggressionGain ?? 0.08);
+    const aggrCont = Math.max(0, S.CFG.sim.aggressionGainContested ?? 0.06);
+    const backoffDur = Math.max(1.0, S.CFG.sim.foodContentionBackoff ?? 15.0);
+    const kr2 = (engR + 1.5) * (engR + 1.5);
+    const killerMaxD2 = (engR + 3.0) * (engR + 3.0);
+    for (let ci = 0; ci < nCol; ci++) {
+      const col = S.colonies[ci];
+      const ants = col.ants;
+      for (let ai = ants.length - 1; ai >= 0; ai--) {
+        const ant = ants[ai];
+        if (ant.hp <= 0) {
+          ant._dead = true;
+          ant.combatTarget = null;
+          if (col.activeBuilder === ant) col.activeBuilder = null;
+          if (col.activeWallBuilder === ant) {
+            if (ant.building && S.canPlaceBlock(col, ant.building.x, ant.building.y, 1)) {
+              col.pendingWallTarget = { x: ant.building.x, y: ant.building.y, kind: 1 };
+            }
+            col.activeWallBuilder = null;
+          }
+          ants.splice(ai, 1);
+          col.combatDeaths = (col.combatDeaths || 0) + 1;
+          {
+            let kcx = (ant.x * invWarCell) | 0;
+            if (kcx < 0) kcx = 0; else if (kcx > gwM1) kcx = gwM1;
+            let kcy = (ant.y * invWarCell) | 0;
+            if (kcy < 0) kcy = 0; else if (kcy > ghM1) kcy = ghM1;
+            const kx0 = kcx > 0 ? kcx - 1 : 0, kx1 = kcx < gwM1 ? kcx + 1 : gwM1;
+            const ky0 = kcy > 0 ? kcy - 1 : 0, ky1 = kcy < ghM1 ? kcy + 1 : ghM1;
+            if (helpDepAmt > 0) _killNotifiedCols.clear();
+            let bestKiller = null, bestKillerD2 = killerMaxD2;
+            for (let by = ky0; by <= ky1; by++) {
+              const ro = by * gw;
+              for (let bx = kx0; bx <= kx1; bx++) {
+                for (let j = S.warHead[ro + bx]; j !== -1; j = S.warNext[j]) {
+                  if (S.warCol[j] === ci || warRole[j] !== 1) continue;
+                  const kdx = S.warX[j] - ant.x, kdy = S.warY[j] - ant.y;
+                  const kd2 = kdx * kdx + kdy * kdy;
+                  if (kd2 < bestKillerD2 && S.warAntRef[j] && !S.warAntRef[j]._dead) {
+                    bestKillerD2 = kd2;
+                    bestKiller = S.warAntRef[j];
+                  }
+                  if (helpDepAmt > 0 && kd2 <= kr2) {
+                    const kc = S.warCol[j];
+                    if (!_killNotifiedCols.has(kc)) {
+                      _killNotifiedCols.add(kc);
+                      S.depositHelpPulse(S.colonies[kc], ant.x, ant.y, helpDepAmt);
+                    }
+                  }
+                }
+              }
+            }
+            if (bestKiller) bestKiller.kills = (bestKiller.kills || 0) + 1;
+          }
+          for (let f = 0; f < foods.length; f++) {
+            const fd = foods[f];
+            const fdx = ant.x - fd.x, fdy = ant.y - fd.y;
+            if (fdx * fdx + fdy * fdy <= foodContendR2) {
+              fd.totalDeaths = (fd.totalDeaths || 0) + 1;
+              if (S.worldSimTime - (fd._lastClashRecord || -999) >= 0.5) {
+                fd._lastClashRecord = S.worldSimTime;
+                if (!fd.clashTimes) fd.clashTimes = [];
+                fd.clashTimes.push(S.worldSimTime);
+                if (fd.clashTimes.length >= skirmishMinClashes) {
+                  fd.skirmishUntil = Math.max(fd.skirmishUntil || 0, S.worldSimTime + skirmishExp);
+                  fd.skirmishActive = true;
+                }
+              }
+              fd.contestedUntil = Math.max(fd.contestedUntil || 0, S.worldSimTime + backoffDur);
+              if (!fd.backoffUntil) fd.backoffUntil = {};
+              fd.backoffUntil[col.id] = S.worldSimTime + backoffDur;
+              fd.contestedDeaths = (fd.contestedDeaths || 0) + 1;
+              if (!fd.contestedDeathsByCol) fd.contestedDeathsByCol = {};
+              fd.contestedDeathsByCol[col.id] = (fd.contestedDeathsByCol[col.id] || 0) + 1;
+              addColonyAggression(col, aggrKill);
+              if (fd.contestedBy && fd.contestedBy.length >= 2) {
+                addColonyAggression(col, aggrCont);
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Check enemy structures inside each colony's own defend zone (bbox early-reject)
+    if (bk) {
+      for (let ci = 0; ci < nCol; ci++) {
+        const col = S.colonies[ci];
+        const hx = col.home.x, hy = col.home.y;
+        const defR = col._defendR;
+        const defR2 = col._defendR2;
+        for (let cj = 0; cj < nCol; cj++) {
+          if (cj === ci) continue;
+          const ec = S.colonies[cj];
+          if (ec.blockCells.size === 0) continue;
+          if (hx + defR < ec._structMinX || hx - defR > ec._structMaxX + 1 ||
+              hy + defR < ec._structMinY || hy - defR > ec._structMaxY + 1) continue;
+          for (const idx of ec.blockCells) {
+            const sx = (idx % cols) + 0.5;
+            const sy = ((idx / cols) | 0) + 0.5;
+            const dx = sx - hx, dy = sy - hy;
+            if (dx * dx + dy * dy <= defR2) {
+              triggerAggro(col, ec);
+              if (!col._defendEnemyStructs) col._defendEnemyStructs = [];
+              col._defendEnemyStructs.push({ x: sx, y: sy, isGate: bk[idx] === 2 });
+              col.lastThreatAngle = Math.atan2(dy, dx);
+            }
+          }
+        }
+      }
+    }
+    S._perf.warClusterMs += performance.now() - _tWc0;
+    return structDmgMap;
+  }
+  S.stepWarClusterAndCombat = stepWarClusterAndCombat;
+
+  function stepWarSingleColonyRegen(dt, maxAntHp, hpRegen) {
+    const gain = hpRegen * dt;
+    const nestRegenRate = Math.max(0, S.CFG.sim.nestHpRegen !== undefined ? S.CFG.sim.nestHpRegen : 1.5);
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const col = S.colonies[ci];
+      col._nestThreatened = false;
+      if (col.nestHp > 0 && col.nestHp < col.maxNestHp && col.foodBank > 0 && nestRegenRate > 0) {
+        col.nestHp = Math.min(col.maxNestHp, col.nestHp + nestRegenRate * dt);
+      }
+      const ants = col.ants;
+      for (let ai = 0; ai < ants.length; ai++) {
+        const ant = ants[ai];
+        if (gain > 0 && ant.hp < maxAntHp) ant.hp = Math.min(maxAntHp, ant.hp + gain);
+        if (ant.alarmCooldown > 0) ant.alarmCooldown = Math.max(0, ant.alarmCooldown - dt);
+        ant.combatTarget = null;
+        ant.chaseOrigin = null;
+        ant.chaseTime = 0;
+        ant.leashRetreatTimer = 0;
+        ant.steeringToEnemy = false;
+      }
+    }
+    S._lastPoolCombatStats.groups = 0;
+    S._lastPoolCombatStats.contactPairs = 0;
+    S._lastPoolCombatStats.damagedGroups = 0;
+  }
+  S.stepWarSingleColonyRegen = stepWarSingleColonyRegen;
+
+  function stepWarTargeting(dt, cols, rows, warOn, engR, chaseTimeout, targetCooldown, maxAntHp, structDmgMap) {
+    const _tWt0 = performance.now();
+    const nCol = S.colonies.length;
+    if (warOn && nCol >= 2) {
+      const bkHub = S.world.blockKind;
+      for (let ci = 0; ci < nCol; ci++) {
+        const c = S.colonies[ci];
+        const sz = c.blockCells ? c.blockCells.size : 0;
+        if (c._hubPtsVer === S._blockGridVer && c._hubPtsCount === sz && c._hubPtsCols === cols) continue;
+        let pts = null;
+        if (bkHub && sz > 0) {
+          for (const idx of c.blockCells) {
+            if (bkHub[idx] === 3) {
+              if (!pts) pts = [];
+              pts.push({ x: (idx % cols) + 0.5, y: ((idx / cols) | 0) + 0.5 });
+            }
+          }
+        }
+        c._hubPts = pts;
+        c._hubPtsCount = sz;
+        c._hubPtsCols = cols;
+        c._hubPtsVer = S._blockGridVer;
+      }
+    }
+    const chaseLeashR = Math.max(4.0, S.CFG.sim.chaseLeashRadius ?? 18.0);
+    const chaseLeashR2 = chaseLeashR * chaseLeashR;
+    const enemySafeR = Math.max(0, S.CFG.sim.enemyHomeSafeRadius ?? 12.0);
+    const enemySafeR2 = enemySafeR * enemySafeR;
+    const maxGuardChaseR = Math.max(4.0, (S.CFG.sim.guardNodeRadius ?? 4.5) * 2.0);
+    const maxGuardChaseR2 = maxGuardChaseR * maxGuardChaseR;
+    const selfDefR2 = (engR * 1.5) * (engR * 1.5);
+    const adjSiegeRange = Math.max(24, (S.CFG.sim.wallRingRadius || 11) * 2 + 6);
+    const adjSiegeRange2 = adjSiegeRange * adjSiegeRange;
+    const aggrDecay = Math.max(0, S.CFG.sim.aggressionDecay ?? 0.005);
+    const starveOn = !!(warOn && S.CFG.sim.starveInvasionEnabled && nCol >= 2);
+    const starveThresh = getStarveBankThreshold();
+    const raidAggrMin = S.clampNum(S.CFG.sim.raidAggrMin ?? 0.85, 0.05, 1.0);
+    const raidAggrBonus = Math.max(0, S.CFG.sim.raidAggrBonus ?? 80);
+    const pAggroR = Math.max(1.5, S.CFG.sim.personalAggroRadius ?? 5.0);
+    const pAggroR2 = pAggroR * pAggroR;
+    const pStructLeashR = pAggroR * 2.0;
+    const pStructLeashR2 = pStructLeashR * pStructLeashR;
+    const pKeepR2 = (pAggroR * 1.8) * (pAggroR * 1.8);
+    const helpCallR = Math.max(2.0, S.CFG.sim.helpCallRadius ?? 12.0);
+    const helpFollowDur = Math.max(1.0, S.CFG.sim.helpFollowTime ?? 8.0);
+    const canScanWarHash = !!(warOn && nCol >= 2 && S.warHead && S.warGridW > 0 && S.warGridH > 0);
+    const pSearchCells = Math.max(1, Math.ceil(pStructLeashR / WAR_CELL));
+    const invWarCell = 1 / WAR_CELL;
+    const gw = S.warGridW, gh = S.warGridH, gwM1 = gw - 1, ghM1 = gh - 1;
+    const nodeEngR = Math.max(pAggroR, 8.0);
+    const nodeEngR2 = nodeEngR * nodeEngR;
+
+    for (let ci = 0; ci < nCol; ci++) {
+      const col = S.colonies[ci];
+      col._aggroEnemies = null;
+      col._adjacentSiegeTarget = null;
+      if (warOn && nCol >= 2) {
+        let bestAdj = null, bestAdjD2 = Infinity;
+        for (let cj = 0; cj < nCol; cj++) {
+          if (cj === ci) continue;
+          const ec = S.colonies[cj];
+          if (S.areColoniesAllied(col, ec)) continue;
+          if (getAggroRemaining(col, ec) > 0) {
+            if (!col._aggroEnemies) col._aggroEnemies = [];
+            col._aggroEnemies.push(ec);
+            const adx = ec.home.x - col.home.x, ady = ec.home.y - col.home.y;
+            const ad2 = adx * adx + ady * ady;
+            if (ad2 <= adjSiegeRange2 && ad2 < bestAdjD2) {
+              bestAdjD2 = ad2;
+              bestAdj = ec;
+            }
+          }
+        }
+        col._adjacentSiegeTarget = bestAdj;
+      }
+      const ants = col.ants;
+      const nA = ants.length;
+
+      col.simTime = (col.simTime || 0) + dt;
+      col.popSampleTimer = (col.popSampleTimer || 0) + dt;
+      if (!col.popHistory) col.popHistory = [];
+      if (col.popHistory.length === 0 || col.popSampleTimer >= 5.0) {
+        col.popSampleTimer = 0;
+        col.popHistory.push({ t: col.simTime, n: nA });
+        while (col.popHistory.length > 14 && (col.simTime - col.popHistory[0].t) > 65.0) {
+          col.popHistory.shift();
+        }
+        // FEATURE 4c: population record — only announce when beating the WORLD record
+        if (nA > (col._popRecord || 0)) {
+          col._popRecord = nA;
+          // Check world record
+          if (!S.world._worldPopRecord) S.world._worldPopRecord = 0;
+          if (nA > S.world._worldPopRecord && nA >= 25) {
+            S.world._worldPopRecord = nA;
+            // Throttle: one world-record event per 60 sim-s
+            if (S.worldSimTime - (S.world._lastWorldPopEvent || -999) >= 60.0) {
+              S.world._lastWorldPopEvent = S.worldSimTime;
+              S.pushLiveEvent(col.name + ' set a new world population record (' + nA + ')', S.colColorOf(col), 'pop');
+            }
+          }
+        }
+      }
+      if (col.raidCooldown > 0) col.raidCooldown = Math.max(0, col.raidCooldown - dt);
+      col.raidGraceRemaining = 0;
+      if ((col.aggression || 0) > 0 && aggrDecay > 0) {
+        col.aggression = Math.max(0, col.aggression - aggrDecay * dt);
+      }
+
+      const curAggr = S.clampNum(col.aggression || 0, 0, 1);
+      const readiness = getRaidReadiness(col);
+      col._raidReadiness = readiness;
+      col._raidTargetCol = null;
+      if (!starveOn) {
+        if (col.raidState) endColonyRaid(col, false);
+      } else if (col.raidState) {
+        col.raidState.remaining -= dt;
+        col.raidState.elapsed += dt;
+        const tCol = S.findLivingColonyById(col.raidState.targetId);
+        const starveSatisfied = (col.raidState.reason !== 'aggression' && col.foodBank >= starveThresh);
+        if (!tCol || col.raidState.remaining <= 0 || starveSatisfied) {
+          endColonyRaid(col, true);
+        } else if (col._nestThreatened) {
+          // Local defense recall only: raiders near home peel off to defend, while distant raiders continue their raid without telepathic snap-back.
+          col._raidTargetCol = tCol;
+          const raidRecallR = (col._defendR || 10) + 14.0;
+          const raidRecallR2 = raidRecallR * raidRecallR;
+          for (let ai = 0; ai < nA; ai++) {
+            const a = ants[ai];
+            if (!a.raiding) continue;
+            const rdx = a.x - col.home.x, rdy = a.y - col.home.y;
+            if (rdx * rdx + rdy * rdy <= raidRecallR2) a.raiding = false;
+          }
+        } else {
+          col._raidTargetCol = tCol;
+          const raiderRetreatHp = maxAntHp * S.clampNum(0.35 * (col.tactics ? col.tactics.biases.riskToleranceMult : 1.0), 0.10, 0.50);
+          const raidMobR = (col._defendR || 10) + 14.0;
+          const raidMobR2 = raidMobR * raidMobR;
+          for (let ai = 0; ai < nA; ai++) {
+            const a = ants[ai];
+            if (a.role === 'soldier' && !a.building) {
+              if (a.hp < raiderRetreatHp && !a.carrying) {
+                a.raiding = false;
+                if ((a.leashRetreatTimer || 0) <= 0) a.leashRetreatTimer = 3.0;
+              } else if (!a.raiding && (a.leashRetreatTimer || 0) <= 0) {
+                const rdx = a.x - col.home.x, rdy = a.y - col.home.y;
+                if (rdx * rdx + rdy * rdy <= raidMobR2) a.raiding = true;
+              }
+            } else {
+              a.raiding = false;
+            }
+          }
+        }
+      } else if (!col._nestThreatened && col.raidCooldown <= 0) {
+        const popDeclining = isColonyPopDeclining30s(col);
+        if (col.foodBank < starveThresh && popDeclining) {
+          col.starveTimer = (col.starveTimer || 0) + dt;
+        } else {
+          col.starveTimer = Math.max(0, (col.starveTimer || 0) - dt * 2.0);
+        }
+        const starveTrigger = (col.foodBank < starveThresh && popDeclining && col.starveTimer >= 15.0) && readiness.hasStarveArmy;
+        // aggression lever: high raidAggrMult lowers the raid trigger threshold
+        const raidAggrEff = raidAggrMin / S.clampNum((col.tactics && S.CFG.sim.tacticsEnabled) ? col.tactics.biases.raidAggrMult : 1.0, 0.6, 1.5);
+        const aggrCond = (curAggr >= raidAggrEff) || (curAggr > 0 && popDeclining && col.foodBank < starveThresh + curAggr * raidAggrBonus);
+        const aggrTrigger = aggrCond && readiness.hasBankSurplus && readiness.hasArmyReady;
+        if (starveTrigger || aggrTrigger) {
+          const tCol = pickRaidTarget(col);
+          if (tCol) {
+            const reason = starveTrigger ? 'starve' : 'aggression';
+            const bestRaidFarm = pickBestEnemyFarmForRaid(tCol, col.home.x, col.home.y);
+            const raidTargetType = bestRaidFarm ? (bestRaidFarm.isBlack ? 'black_farm' : 'farm') : 'nest';
+            col.raidState = {
+              targetId: tCol.id,
+              targetFarmId: bestRaidFarm ? bestRaidFarm.id : null,
+              targetType: raidTargetType,
+              remaining: Math.max(5, S.CFG.sim.raidDuration || 45),
+              elapsed: 0,
+              stolenTotal: 0,
+              deliveredTotal: 0,
+              trips: 0,
+              startedAt: S.worldSimTime,
+              reason,
+              bankAtTrigger: +col.foodBank.toFixed(2),
+              requiredBankAtTrigger: readiness.requiredBank,
+              soldiersAtTrigger: readiness.soldiers,
+              maxSoldiersAtTrigger: readiness.maxSoldiers,
+              requiredSoldiersAtTrigger: starveTrigger ? readiness.requiredStarveSoldiers : readiness.requiredSoldiers,
+              aggressionAtTrigger: +curAggr.toFixed(4)
+            };
+            col.lastRaidTrigger = {
+              time: +S.worldSimTime.toFixed(2),
+              reason,
+              targetId: tCol.id,
+              targetFarmId: bestRaidFarm ? bestRaidFarm.id : null,
+              targetType: raidTargetType,
+              foodBank: +col.foodBank.toFixed(2),
+              requiredBank: readiness.requiredBank,
+              soldiers: readiness.soldiers,
+              maxSoldiers: readiness.maxSoldiers,
+              requiredSoldiers: starveTrigger ? readiness.requiredStarveSoldiers : readiness.requiredSoldiers,
+              aggression: +curAggr.toFixed(4)
+            };
+            col.raidCount = (col.raidCount || 0) + 1;
+            col._raidTargetCol = tCol;
+            // FEATURE 4c: announce only the START of a raid, one per raider+target pair.
+            // Re-announcing the same ongoing raid (or a new raid on the same target) is noise.
+            const _raidKey = '_raidAnnounced_' + tCol.id;
+            if (!col[_raidKey]) {
+              col[_raidKey] = true;
+              S.pushLiveEvent(col.name + ' began raiding ' + tCol.name, S.colColorOf(col), 'raid');
+            }
+            const raidMobR = (col._defendR || 10) + 14.0;
+            const raidMobR2 = raidMobR * raidMobR;
+            for (let ai = 0; ai < nA; ai++) {
+              const a = ants[ai];
+              if (a.role === 'soldier' && !a.building) {
+                const rdx = a.x - col.home.x, rdy = a.y - col.home.y;
+                if (rdx * rdx + rdy * rdy <= raidMobR2) {
+                  a.raiding = true;
+                  a.combatTarget = null;
+                  a.chaseOrigin = null;
+                  a.chaseTime = 0;
+                  a.leashRetreatTimer = 0;
+                }
+              } else {
+                a.raiding = false;
+              }
+            }
+          }
+        }
+      }
+
+      if (col._helpBeacons && col._helpBeacons.length > 0) {
+        const cutoff = S.worldSimTime - helpFollowDur;
+        for (let bi = col._helpBeacons.length - 1; bi >= 0; bi--) {
+          if (col._helpBeacons[bi].time < cutoff) col._helpBeacons.splice(bi, 1);
+        }
+      }
+      const helpBeacons = (col._helpBeacons && col._helpBeacons.length > 0) ? col._helpBeacons : null;
+      // Precompute beacon enemy-safe-zone flag once per colony tick (instead of per soldier x per beacon!)
+      if (helpBeacons) {
+        for (let bi = 0; bi < helpBeacons.length; bi++) {
+          const b = helpBeacons[bi];
+          b._inEnemySafe = (!col._nestThreatened && isPointInEnemySafeZone(col, b.x, b.y, enemySafeR2));
+        }
+      }
+
+      if (!warOn || nCol < 2) {
+        for (let ai = 0; ai < nA; ai++) {
+          const ant = ants[ai];
+          ant.combatTarget = null;
+          ant.chaseOrigin = null;
+          ant.chaseTime = 0;
+          ant.leashRetreatTimer = 0;
+          ant.steeringToEnemy = false;
+          ant.helpTarget = null;
+          ant.helpTimer = 0;
+        }
+      } else {
+        const enemyMask = ci < 31 ? ~(1 << ci) : -1;
+        for (let ai = 0; ai < nA; ai++) {
+          const ant = ants[ai];
+          ant.steeringToEnemy = false;
+          if (ant.leashRetreatTimer > 0) {
+            const nl = ant.leashRetreatTimer - dt;
+            ant.leashRetreatTimer = nl > 0 ? nl : 0;
+          }
+          if (ant.role !== 'soldier' || ant.building || ant.carrying || ant.raiding) {
+            ant.combatTarget = null;
+            ant.chaseOrigin = null;
+            ant.chaseTime = 0;
+            ant.helpTarget = null;
+            ant.helpTimer = 0;
+            continue;
+          }
+          const isHoldingGuard = !!(ant.guardRole && ant.guardState === 'guard' && ant.guardNode && ant.guardNode.amount > 0);
+          let tgt = ant.combatTarget;
+          if (tgt) {
+            const tdx = tgt.x - ant.x, tdy = tgt.y - ant.y;
+            const td2 = tdx * tdx + tdy * tdy;
+            const defendExempt = isDefendZoneException(col, tgt);
+            let leashBroken = false;
+            let leashReason = null;
+            if (!defendExempt && !tgt._dead && tgt.hp > 0) {
+              if (isHoldingGuard) {
+                const gtx = tgt.x - ant.guardNode.x, gty = tgt.y - ant.guardNode.y;
+                const gax = ant.x - ant.guardNode.x, gay = ant.y - ant.guardNode.y;
+                if (gtx * gtx + gty * gty > maxGuardChaseR2 || gax * gax + gay * gay > maxGuardChaseR2) {
+                  leashBroken = true;
+                  leashReason = 'guard_radius';
+                }
+              } else {
+                if (!ant.chaseOrigin) ant.chaseOrigin = { x: ant.x, y: ant.y };
+                const odx = tgt.x - ant.chaseOrigin.x, ody = tgt.y - ant.chaseOrigin.y;
+                const adx = ant.x - ant.chaseOrigin.x, ady = ant.y - ant.chaseOrigin.y;
+                if (odx * odx + ody * ody > chaseLeashR2 || adx * adx + ady * ady > chaseLeashR2) {
+                  leashBroken = true;
+                  leashReason = 'chase_leash';
+                } else if (isPointInEnemySafeZone(col, tgt.x, tgt.y, enemySafeR2)) {
+                  leashBroken = true;
+                  leashReason = 'enemy_home_safe';
+                }
+              }
+            }
+            if (leashBroken) {
+              col.leashDisengages = (col.leashDisengages || 0) + 1;
+              col.lastLeashDisengage = {
+                time: +S.worldSimTime.toFixed(2),
+                antId: ant.id,
+                reason: leashReason,
+                distFromOrigin: ant.chaseOrigin ? +Math.sqrt((tgt.x - ant.chaseOrigin.x) ** 2 + (tgt.y - ant.chaseOrigin.y) ** 2).toFixed(2) : 0,
+                distToTarget: +Math.sqrt(td2).toFixed(2)
+              };
+              addTargetCooldown(ant, tgt.id, S.worldSimTime + targetCooldown);
+              ant.combatTarget = null;
+              ant.chaseOrigin = null;
+              ant.chaseTime = 0;
+              ant.helpTarget = null;
+              ant.helpTimer = 0;
+              ant.leashRetreatTimer = 3.0;
+              tgt = null;
+            } else {
+              let inLeash = defendExempt || (td2 <= pKeepR2);
+              if (!inLeash && td2 <= pStructLeashR2 && S.hasOwnStructureWithin(col, tgt.x, tgt.y, pAggroR * 1.4)) {
+                inLeash = true;
+              }
+              if (!inLeash && isHoldingGuard) {
+                const gdx = tgt.x - ant.guardNode.x, gdy = tgt.y - ant.guardNode.y;
+                if (gdx * gdx + gdy * gdy <= maxGuardChaseR2) inLeash = true;
+              }
+              if (!inLeash && col._contestedNodes) {
+                for (let cni = 0; cni < col._contestedNodes.length; cni++) {
+                  const cfd = col._contestedNodes[cni].fd;
+                  const cdx = tgt.x - cfd.x, cdy = tgt.y - cfd.y;
+                  if (cdx * cdx + cdy * cdy <= 196.0) { inLeash = true; break; }
+                }
+              }
+              if (tgt._dead || tgt.hp <= 0 || !inLeash || isTargetOnCooldown(ant, tgt.id, S.worldSimTime)) {
+                ant.combatTarget = null;
+                ant.chaseOrigin = null;
+                ant.chaseTime = 0;
+                tgt = null;
+              } else if (td2 <= 1.0) {
+                ant.chaseTime = 0;
+              } else {
+                ant.chaseTime += dt;
+                if (ant.chaseTime >= chaseTimeout) {
+                  addTargetCooldown(ant, tgt.id, S.worldSimTime + targetCooldown);
+                  ant.combatTarget = null;
+                  ant.chaseOrigin = null;
+                  ant.chaseTime = 0;
+                  tgt = null;
+                }
+              }
+            }
+          }
+          if (!tgt && canScanWarHash) {
+            let scx = (ant.x * invWarCell) | 0;
+            if (scx < 0) scx = 0; else if (scx > gwM1) scx = gwM1;
+            let scy = (ant.y * invWarCell) | 0;
+            if (scy < 0) scy = 0; else if (scy > ghM1) scy = ghM1;
+            if (ci >= 31 || pSearchCells > S.warRangeRad || (S.warBucketRangeMask[scy * gw + scx] & enemyMask) !== 0) {
+              const sx0 = scx > pSearchCells ? scx - pSearchCells : 0;
+              const sx1 = scx + pSearchCells < gwM1 ? scx + pSearchCells : gwM1;
+              const sy0 = scy > pSearchCells ? scy - pSearchCells : 0;
+              const sy1 = scy + pSearchCells < ghM1 ? scy + pSearchCells : ghM1;
+              let antNearOwnStruct = -1;
+              let bestT = null, bestTCol = null, bestD2 = pStructLeashR2 + 1e-6;
+              const retreating = ant.leashRetreatTimer > 0;
+              for (let by = sy0; by <= sy1; by++) {
+                const rOff = by * gw;
+                for (let bx = sx0; bx <= sx1; bx++) {
+                  if ((S.warBucketColMask[rOff + bx] & enemyMask) === 0) continue;
+                  for (let j = S.warHead[rOff + bx]; j !== -1; j = S.warNext[j]) {
+                    if (S.warCol[j] === ci) continue;
+                    if (S.areColoniesAllied(col, S.colonies[S.warCol[j]])) continue;
+                    const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 >= bestD2) continue;
+                    const e = S.warAntRef[j];
+                    if (e._dead || e.hp <= 0) continue;
+                    if (d2 > pAggroR2) {
+                      if (antNearOwnStruct === -1) {
+                        antNearOwnStruct = S.hasOwnStructureWithin(col, ant.x, ant.y, pAggroR) ? 1 : 0;
+                      }
+                      if (antNearOwnStruct === 0) continue;
+                      if (!S.hasOwnStructureWithin(col, S.warX[j], S.warY[j], pAggroR)) continue;
+                    }
+                    if (isTargetOnCooldown(ant, e.id, S.worldSimTime)) continue;
+                    const eDefend = isDefendZoneException(col, e);
+                    if (retreating && !eDefend && d2 > selfDefR2) continue;
+                    if (!eDefend && !isHoldingGuard && isPointInEnemySafeZone(col, S.warX[j], S.warY[j], enemySafeR2)) continue;
+                    bestD2 = d2; bestT = e; bestTCol = S.colonies[S.warCol[j]];
+                  }
+                }
+              }
+              if (bestT && bestTCol) {
+                triggerAggro(col, bestTCol);
+                if (!col._aggroEnemies) col._aggroEnemies = [bestTCol];
+                ant.combatTarget = bestT;
+                ant.chaseOrigin = { x: ant.x, y: ant.y };
+                ant.chaseTime = 0;
+                ant.leashRetreatTimer = 0;
+                ant.helpTarget = null;
+                ant.helpTimer = 0;
+                tgt = bestT;
+              }
+            }
+          }
+          // Local nest-priority & local farm-defense target acquisition (respects no-telepathy)
+          if (!tgt && ant.leashRetreatTimer <= 0) {
+            const nestDefR = (col._defendR || 10) + 12.0;
+            const dHome2 = (ant.x - col.home.x) ** 2 + (ant.y - col.home.y) ** 2;
+            const nearNestForPriority = col._nestThreatened && (dHome2 <= nestDefR * nestDefR);
+            if (nearNestForPriority && col._intruders && col._intruders.length > 0) {
+              // Nest threat wins over farm threats for nearby soldiers
+              let bestN = null, bestND2 = Infinity;
+              for (let ii = 0; ii < col._intruders.length; ii++) {
+                const e = col._intruders[ii];
+                if (e._dead || e.hp <= 0) continue;
+                const ehx = e.x - col.home.x, ehy = e.y - col.home.y;
+                if (ehx * ehx + ehy * ehy > (col._defendR + 6.0) ** 2) continue;
+                const d2 = (e.x - ant.x) ** 2 + (e.y - ant.y) ** 2;
+                if (d2 < bestND2) { bestND2 = d2; bestN = e; }
+              }
+              if (bestN) {
+                ant.combatTarget = bestN;
+                ant.chaseOrigin = { x: ant.x, y: ant.y };
+                ant.chaseTime = 0;
+                ant.leashRetreatTimer = 0;
+                ant.helpTarget = null;
+                ant.helpTimer = 0;
+                tgt = bestN;
+              }
+            } else if (col._threatenedFarms && col._threatenedFarms.length > 0) {
+              // LOCAL farm-defense aggro: only soldiers within farmGuardAggroRange of a threatened owned farm respond
+              const fAggroR = Math.max(8.0, S.CFG.sim.farmGuardAggroRange ?? 22.0);
+              const fAggroR2 = fAggroR * fAggroR;
+              let bestT = null, bestScore = -Infinity;
+              for (let fi = 0; fi < col._threatenedFarms.length; fi++) {
+                const fm = col._threatenedFarms[fi];
+                if (!fm._threatEnemies || fm._threatEnemies.length === 0) continue;
+                const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
+                const fd2 = fdx * fdx + fdy * fdy;
+                if (fd2 > fAggroR2) continue;
+                const prio = fm.isBlack ? 2.2 : 1.0;
+                for (let k = 0; k < fm._threatEnemies.length; k++) {
+                  const e = fm._threatEnemies[k];
+                  if (e._dead || e.hp <= 0) continue;
+                  if (isTargetOnCooldown(ant, e.id, S.worldSimTime)) continue;
+                  const ed2 = (e.x - ant.x) ** 2 + (e.y - ant.y) ** 2;
+                  const sc = prio / (Math.sqrt(ed2) + 2.0);
+                  if (sc > bestScore) { bestScore = sc; bestT = e; }
+                }
+              }
+              if (bestT) {
+                ant.combatTarget = bestT;
+                ant.chaseOrigin = { x: ant.x, y: ant.y };
+                ant.chaseTime = 0;
+                ant.leashRetreatTimer = 0;
+                ant.helpTarget = null;
+                ant.helpTimer = 0;
+                tgt = bestT;
+              }
+            }
+          }
+          if (!tgt && ant.leashRetreatTimer <= 0 && col._contestedNodes && col._contestedNodes.length > 0) {
+            let bestT = null, bestD2 = Infinity;
+            for (let cni = 0; cni < col._contestedNodes.length; cni++) {
+              const cn = col._contestedNodes[cni];
+              const ndx = cn.fd.x - ant.x, ndy = cn.fd.y - ant.y;
+              if (ndx * ndx + ndy * ndy > nodeEngR2) continue;
+              for (let k = 0; k < cn.enemies.length; k++) {
+                const e = cn.enemies[k];
+                if (e._dead || e.hp <= 0) continue;
+                if (isTargetOnCooldown(ant, e.id, S.worldSimTime)) continue;
+                if (!isDefendZoneException(col, e) && !isHoldingGuard && isPointInEnemySafeZone(col, e.x, e.y, enemySafeR2)) continue;
+                const dx = e.x - ant.x, dy = e.y - ant.y;
+                const d2 = dx * dx + dy * dy;
+                if (d2 <= nodeEngR2 && d2 < bestD2) { bestD2 = d2; bestT = e; }
+              }
+            }
+            if (bestT) {
+              ant.combatTarget = bestT;
+              ant.chaseOrigin = { x: ant.x, y: ant.y };
+              ant.chaseTime = 0;
+              ant.leashRetreatTimer = 0;
+              ant.helpTarget = null;
+              ant.helpTimer = 0;
+              tgt = bestT;
+            }
+          }
+          if (!tgt) {
+            if (ant.helpTimer > 0) {
+              const nh = ant.helpTimer - dt;
+              ant.helpTimer = nh > 0 ? nh : 0;
+              if (ant.helpTimer <= 0) ant.helpTarget = null;
+            }
+            if (helpBeacons && ant.leashRetreatTimer <= 0) {
+              let bestB = null, bestBD2 = Infinity;
+              for (let bi = 0; bi < helpBeacons.length; bi++) {
+                const b = helpBeacons[bi];
+                if (b._inEnemySafe) continue;
+                const bR = b.radius > 0 ? b.radius : helpCallR;
+                const bR2 = bR * bR;
+                const hdx = b.x - ant.x, hdy = b.y - ant.y;
+                const hd2 = hdx * hdx + hdy * hdy;
+                if (hd2 <= bR2 && hd2 > 2.25 && hd2 < bestBD2) {
+                  bestBD2 = hd2;
+                  bestB = b;
+                }
+              }
+              if (bestB) {
+                if (!ant.helpTarget) {
+                  ant.helpTarget = { x: bestB.x, y: bestB.y };
+                  ant.helpTimer = helpFollowDur;
+                } else {
+                  const cdx = ant.helpTarget.x - ant.x, cdy = ant.helpTarget.y - ant.y;
+                  const curD2 = cdx * cdx + cdy * cdy;
+                  if (bestBD2 < curD2 * 0.85 || (S.worldSimTime - bestB.time) < 0.5) {
+                    ant.helpTarget.x = bestB.x;
+                    ant.helpTarget.y = bestB.y;
+                    ant.helpTimer = helpFollowDur;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (warOn && nCol === 1 && S.world.neutralCells && S.world.neutralCells.size > 0) {
+      const bg = S.world.blockGrid;
+      const bk = S.world.blockKind;
+      const structR = Math.max(0.5, S.CFG.sim.structureAttackRadius);
+      const structR2 = structR * structR;
+      const structDmg = Math.max(0, S.CFG.sim.structureDamagePerSec) * dt;
+      if (bg && bk && structDmg > 0) {
+        const col = S.colonies[0];
+        const ants = col.ants;
+        for (let ai = 0; ai < ants.length; ai++) {
+          const ant = ants[ai];
+          if (ant.role !== 'soldier' || ant._dead) continue;
+          const gx = ant.x | 0, gy = ant.y | 0;
+          let bestIdx = -1, bestD2 = Infinity;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = gy + dy;
+            if (ny < 0 || ny >= rows) continue;
+            const rowOff = ny * cols;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = gx + dx;
+              if (nx < 0 || nx >= cols) continue;
+              const idx = rowOff + nx;
+              if (bg[idx] !== 0 || (bk[idx] !== 1 && bk[idx] !== 2)) continue;
+              const ddx = (nx + 0.5) - ant.x, ddy = (ny + 0.5) - ant.y;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 <= structR2 && d2 < bestD2) { bestD2 = d2; bestIdx = idx; }
+            }
+          }
+          if (bestIdx !== -1) {
+            if (!structDmgMap) structDmgMap = new Map();
+            const prevD = structDmgMap.get(bestIdx) || 0;
+            structDmgMap.set(bestIdx, Math.min(structDmg * 5, prevD + structDmg));
+            ant.damageDealt = (ant.damageDealt || 0) + structDmg;
+          }
+        }
+      }
+    }
+    S._perf.warTargetMs += performance.now() - _tWt0;
+    return structDmgMap;
+  }
+  S.stepWarTargeting = stepWarTargeting;
+})();
