@@ -275,7 +275,9 @@
   }
   function riEnabled() {
     const c = riCfg();
-    return !!(c && c.enabled !== false);
+    if (!c || c.enabled === false) return false;
+    if (S.CFG && S.CFG.sim && S.CFG.sim.techEnabled === false) return false;
+    return true;
   }
   // Core tech engine is being built in parallel; `col.tech` and
   // `S.isTechUnlocked` may not exist. Every use is guarded.
@@ -419,7 +421,7 @@
   //     wall, probe left/right along the wall for a gap/corridor within sight
   //     for up to wallHugMaxTime; only chew if boxed in or Saboteur. Returns
   //     {x,y} slide goal, or null => caller should chew the wall.
-  function raidWallHugSlide(ant, ownerVal) {
+  function raidWallHugSlide(ant, ownerVal, dt) {
     if (!riEnabled()) return null;
     const c = riCfg();
     if (ant._wallHugT === undefined) ant._wallHugT = 0;
@@ -428,7 +430,9 @@
       ant._wallHugT = c.wallHugMaxTime !== undefined ? c.wallHugMaxTime : 3.5;
       ant._wallHugSide = (Math.random() < 0.5) ? 1 : -1;
     }
-    ant._wallHugT -= 0.05; // coarse decay per call; caller ticks at substep cadence
+    // dt-based decay: caller passes the substep dt so the wall-hug window is
+    // measured in sim seconds, not per-call counts (lead merge fix).
+    ant._wallHugT -= (dt > 0 ? dt : 0.05);
     if (ant._wallHugT <= 0) { ant._wallHugT = 0; return null; } // gave up: chew
     const probeD = c.wallHugProbeDist !== undefined ? c.wallHugProbeDist : 2.5;
     // Tangent basis perpendicular to the ant's facing direction.

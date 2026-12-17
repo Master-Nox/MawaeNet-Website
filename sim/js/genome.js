@@ -447,13 +447,26 @@
   S.canResearchTech = canResearchTech;
 
   // Cost escalates with total unlocked: base * (1 + 0.20 * unlocked.size).
+  function techDepthOf(nodeId) {
+    const n = S.TECH_BY_ID[nodeId];
+    return n ? (n.depth | 0) : 0;
+  }
+  S.techDepthOf = techDepthOf;
+
   function techCostOf(col, nodeId) {
     if (!col || !col.tech) return 0;
     const node = S.TECH_BY_ID[nodeId];
     if (!node) return 0;
     const base = Number(S.CFG.sim.techCost && S.CFG.sim.techCost[nodeId]) || 0;
     const scale = 1 + (S.CFG.sim.techCostScale ?? 0.20) * col.tech.unlocked.size;
-    return base * scale;
+    // Blueprint-steal catch-up (lead merge): after a raid steals the colony's
+    // tech, its already-unlocked nodes get a temporary discount so it can
+    // recover. Guarded: no-op until raid-intel sets the window.
+    let disc = 1;
+    if (typeof S.techStealDiscountFor === 'function') {
+      try { disc = S.techStealDiscountFor(col); } catch (_) { disc = 1; }
+    }
+    return base * scale * disc;
   }
   S.techCostOf = techCostOf;
 
@@ -659,8 +672,15 @@
 
   // Blueprint-steal discount: fraction off the victim's already-unlocked nodes.
   function techStealDiscountFor(victim) {
-    if (!victim || !victim.tech) return 0;
-    return S.CFG.sim.techStealDiscount ?? 0.50;
+    if (!victim || !victim.tech) return 1;
+    // Raid-intel window (lead merge): the discount only applies during the
+    // catch-up window set by applyBlueprintDiscount after a lab steal.
+    if (victim._blueprintDiscountUntil !== undefined &&
+        S.worldSimTime < victim._blueprintDiscountUntil &&
+        victim._blueprintDiscount !== undefined) {
+      return victim._blueprintDiscount;
+    }
+    return 1;
   }
   S.techStealDiscountFor = techStealDiscountFor;
 
@@ -761,7 +781,10 @@
       const ok = _origSpawnRespawnedColony();
       if (ok && S.colonies.length > before) {
         const fresh = S.colonies[S.colonies.length - 1];
-        seedRespawnTech(fresh);
+        // Anti-snowball respawn seeding (lead merge): S.seedRespawnTech resolves
+        // to raid-intel's version when loaded (riEnabled-guarded), else the core
+        // version. Call it exactly once — no double-seeding.
+        if (typeof S.seedRespawnTech === 'function') { try { S.seedRespawnTech(fresh); } catch (_) {} }
         try { placeResearchLab(fresh); } catch (_) {}
       }
       return ok;

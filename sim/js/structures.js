@@ -2573,6 +2573,11 @@
           const tIdx = rowOff + cx;
           if (bk[tIdx] !== 1) continue;
           if (S.hasWalls && S.wallAtSim(cx + 0.5, cy + 0.5)) continue;
+          // Own-wall tunnel ban (spec §5, lead merge): once the colony has
+          // fort_maze/fort_reinforced, its own tech walls are forbidden to chew —
+          // ants must use gates/corridors instead. Guarded: inert until
+          // raid-intel's ban check exists.
+          if (typeof S.raidTunnelBanCheck === 'function' && S.raidTunnelBanCheck(col, tIdx)) continue;
           const wx = cx + 0.5 - ax, wy = cy + 0.5 - ay;
           if (wx * wx + wy * wy > maxDPlusSq) continue;
           // Wall thickness along the goal direction: count consecutive wall cells.

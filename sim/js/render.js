@@ -157,12 +157,18 @@
         } else if (isHealer) {
           // Deterministic per-ant pulse phase derived from ant.id (0..127 -> 0..2pi)
           angleBin = (a.id * 17) & 127;
+        } else if (typeof S.isTechUnitRole === 'function' && S.isTechUnitRole(role)) {
+          // Tech units (scout/leader/shieldguard/broodmother/hatchery/saboteur):
+          // use heading like soldiers so they face their movement direction.
+          angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
         }
         // Convert sim coords (y-up, cell units) -> CSS px (y-down)
         antData[o]     = a.x * cellSize;
         antData[o + 1] = viewH - a.y * cellSize;
         antData[o + 2] = colorSlot + angleBin * 64.0;
-        antData[o + 3] = (a.carrySeed === 'black' ? 256.0 : (a.carrySeed === 'normal' ? 128.0 : 0.0))
+        antData[o + 3] = (typeof S.packAntW === 'function')
+          ? S.packAntW(a, dmg)
+          : (a.carrySeed === 'black' ? 256.0 : (a.carrySeed === 'normal' ? 128.0 : 0.0))
                        + (isArcher ? 64.0 : 0.0)
                        + (isRaider ? 32.0 : 0.0)
                        + (isGuard ? 16.0 : 0.0)

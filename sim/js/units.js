@@ -1186,6 +1186,14 @@
     const thx = raidTargetCol.home.x, thy = raidTargetCol.home.y;
     let rtx = thx, rty = thy;
     let targetingFarm = false;
+    // Stage-2 raid objective (spec §6, lead merge): when the raid recorded a
+    // specific objective inside the victim, steer to it instead of re-targeting
+    // farms. Guarded: inert until raid-intel's objective system exists.
+    if (typeof S.raidObjectiveSteer === 'function' && S.raidObjectiveSteer(ant, raidTargetCol)) {
+      rtx = ant.raidObjectiveX;
+      rty = ant.raidObjectiveY;
+      targetingFarm = true; // inside-the-ring semantics: don't chase gates for it
+    } else {
     // Prioritize enemy farms (black farms highest, then normal farms) as raid targets
     const bestFarm = S.pickBestEnemyFarmForRaid(raidTargetCol, ant.x, ant.y);
     if (bestFarm) {
@@ -1257,6 +1265,7 @@
           }
         }
       }
+    }
     }
     const ra = Math.atan2(rty - ant.y, rtx - ant.x);
     ant.a += S.wrapAngle(ra - ant.a) * S.clampNum(9.0 * subDt, 0, 0.92)
@@ -3034,7 +3043,10 @@
 
         // 3. Move + solid wall / foreign-gate & world boundary bounce
         const auraMoveMult = (ant.auraBuff > 0 && S.CFG.sim.units) ? (S.CFG.sim.units.leaderAuraSpeedMult || 1.18) : 1.0;
-        const effStep = stepLen * moveScale * auraMoveMult;
+        // Trap slow (spec, lead merge): enemies crossing an enemy trap floor are slowed.
+        // Guarded: inert (mult 1) until structures' trap system stamps the ant.
+        const trapMult = (typeof S.trapSlowMult === 'function') ? S.trapSlowMult(col, ant) : 1;
+        const effStep = stepLen * moveScale * auraMoveMult * trapMult;
         const moveCa = Math.cos(ant.a);
         const moveSa = Math.sin(ant.a);
         const nx = ant.x + moveCa * effStep;
@@ -3042,6 +3054,21 @@
         let angleChanged = false;
         if (anySolid && !tunneling && S.segmentHitsSolidForAnt(ant.x, ant.y, nx, ny, ownerVal)) {
           if ((isWarFighter || isRaider) && S.segmentHitsEnemySolid(ant.x, ant.y, nx, ny, ownerVal)) {
+            // Wall-hug tangent slide (spec §5, lead merge): a raider blocked by an
+            // enemy wall probes along the wall for a gap for up to wallHugMaxTime;
+            // only when boxed in does it revert to the chew/bounce behavior.
+            // Guarded: inert until raid-intel's wall-hug system exists.
+            let hugged = false;
+            if (isRaider && typeof S.raidWallHugSlide === 'function') {
+              const slide = S.raidWallHugSlide(ant, ownerVal, subDt);
+              if (slide && !S.segmentHitsSolidForAnt(ant.x, ant.y, slide.x, slide.y, ownerVal)) {
+                ant.a = Math.atan2(slide.y - ant.y, slide.x - ant.x);
+                ant.x = slide.x;
+                ant.y = slide.y;
+                hugged = true;
+              }
+            }
+            if (!hugged) {
             const hx1 = ant.x + moveCa * (effStep * 0.5);
             const hy1 = ant.y + moveSa * (effStep * 0.5);
             if (!S.segmentHitsSolidForAnt(ant.x, ant.y, hx1, hy1, ownerVal)) {
@@ -3055,6 +3082,7 @@
             }
             ant.a += (Math.random() - 0.5) * 0.35;
             angleChanged = true;
+            }
           } else {
             const lx = ant.x + (moveCa * COS_11 + moveSa * SIN_11) * effStep;
             const ly = ant.y + (moveSa * COS_11 - moveCa * SIN_11) * effStep;
@@ -3188,7 +3216,9 @@
                 if (fm.ownerColId !== raidTargetCol.id || fm.pool < 1.0) continue;
                 const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
                 if (fdx * fdx + fdy * fdy <= 7.84) {
-                  const stealMax = Math.max(1, S.CFG.sim.raidCarry || 5);
+                  // Vault (myco_vault) reduces stolen fraction 30%->10% (lead merge).
+                  const vaultFrac = S.CFG.sim.structs && S.CFG.sim.structs.vaultTheftFrac;
+                  const stealMax = Math.max(1, Math.round((S.CFG.sim.raidCarry || 5) * (raidTargetCol.tech && raidTargetCol.tech.unlocked.has('myco_vault') && vaultFrac ? vaultFrac / 0.30 : 1)));
                   const stolenUnits = Math.min(stealMax, Math.floor(fm.pool));
                   if (stolenUnits > 0) {
                     fm.pool = Math.max(0, fm.pool - stolenUnits);
@@ -3213,10 +3243,18 @@
             if (!stoleFood && raidTargetCol.foodBank > 0) {
               const tdx = raidTargetCol.home.x - ant.x, tdy = raidTargetCol.home.y - ant.y;
               if (tdx * tdx + tdy * tdy <= 9.0 && !S.segmentHitsSolidForAnt(ant.x, ant.y, raidTargetCol.home.x, raidTargetCol.home.y, ownerVal)) {
-                const stealMax = Math.max(1, S.CFG.sim.raidCarry || 5);
+                // Vault (myco_vault) reduces stolen fraction 30%->10% (lead merge).
+                const vaultFrac = S.CFG.sim.structs && S.CFG.sim.structs.vaultTheftFrac;
+                const stealMax = Math.max(1, Math.round((S.CFG.sim.raidCarry || 5) * (raidTargetCol.tech && raidTargetCol.tech.unlocked.has('myco_vault') && vaultFrac ? vaultFrac / 0.30 : 1)));
                 const stolen = Math.min(stealMax, raidTargetCol.foodBank);
                 if (stolen > 0) {
                   raidTargetCol.foodBank = Math.max(0, raidTargetCol.foodBank - stolen);
+                  // Lab siphon (lead merge): steal research points from the victim's
+                  // lab pool and apply the blueprint-steal catch-up discount.
+                  if (raidTargetCol.tech && raidTargetCol.tech.researchPts > 0 && typeof S.stealResearchPoints === 'function') {
+                    S.stealResearchPoints(raidTargetCol, Math.ceil(stolen * (S.CFG.sim.techStealFraction || 0.30)));
+                    if (typeof S.applyBlueprintDiscount === 'function') S.applyBlueprintDiscount(raidTargetCol);
+                  }
                   ant.carrying = true;
                   ant.carryAmount = stolen;
                   ant.raidStolenFrom = raidTargetCol.id;
