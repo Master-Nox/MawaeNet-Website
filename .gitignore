@@ -1,0 +1,4 @@
+# Live data — not for the repo (mounted volume on prox3)
+persistent/
+# Local scratch
+*.log
