@@ -275,7 +275,71 @@
       tunnelDamagePerCell: 10.0,   // HP removed per chew cycle (fixed; wall dies after ~4 cycles)
       tunnelDetourRatio: 1.5,      // if a detour is <= this x straight-line, go around instead of tunneling
       ownWallTunnelPenalty: 8.0,   // cost multiplier for chewing the colony's OWN walls (heavily discouraged default)
-      tunnelSenseR: 26.0           // sim cells: wall search radius around a blocked forager
+      tunnelSenseR: 26.0,          // sim cells: wall search radius around a blocked forager
+      // --- Tech structures (Workstream B; gated on S.isTechUnlocked, inert until core lands) ---
+      structs: {
+        // Reinforced walls (fort_reinforced): 3x wall HP, anti-tunnel, raiders prefer walking around
+        reinforcedHpMult: 3.0,
+        reinforcedTunnelCostMult: 6.0, // chewing cost multiplier on a reinforced wall (anti-tunnel)
+        // Traps (fort_traps): floor tiles on colony floors; damage+slow enemies crossing
+        trapHp: 25,                // trap durability (chewed away by enemies standing on it)
+        trapDamagePerSec: 14.0,    // HP/sim-s damage to enemies standing on the trap cell
+        trapSlowFactor: 0.45,      // speed multiplier applied to enemies on a trap cell
+        trapTouchRadius: 0.9,      // sim cells: contact radius around a trap cell center
+        trapCooldown: 0.35,        // sim seconds between trap damage ticks per ant
+        maxTrapsPerColony: 14,
+        // Turret (fort_turret): LOS-gated auto-attack, coarse tick + spatial hash, cannot shoot through walls
+        turretCostFood: 90,        // expensive (food) placement cost
+        turretHp: 120,             // destroyable HP
+        turretRange: 12.0,         // sim cells firing range
+        turretDamagePerShot: 16.0, // acid burst per shot
+        turretCooldown: 0.9,       // sim seconds between shots
+        turretTickInterval: 0.35,  // coarse tick (0.25-0.5s per spec)
+        maxTurretsPerColony: 4,    // cap active turrets per colony
+        // Watchtower (fort_watchtower): early vision + wide alarm relay
+        watchtowerCostFood: 40,
+        watchtowerHp: 90,
+        watchtowerVisionRadius: 20.0, // sim cells: vision/alarm reach (wide)
+        watchtowerAlarmDeposit: 240,  // alarm pulse strength relayed by the tower
+        watchtowerAlarmInterval: 2.0, // sim seconds between alarm relays while enemies visible
+        maxWatchtowersPerColony: 3,
+        // One-way gates (fort_oneway): friendlies exit, enemies trapped
+        onewayCostFood: 26,
+        onewayHp: 95,
+        maxOnewaysPerColony: 4,
+        // Decoy beacon (fort_decoy): pheromone lure pulling raiders into the killbox
+        decoyCostFood: 50,
+        decoyHp: 70,
+        decoyLureRadius: 26.0,     // sim cells: pull radius for raiders
+        decoyLureDeposit: 150,     // lure pheromone pulse strength
+        decoyDepositInterval: 1.5, // sim seconds between lure pulses
+        maxDecoysPerColony: 2,
+        // Acid mortar (proj_mortar): forward-deployed field structure (NOT a block-grid cell)
+        mortarCostFood: 60,        // deployment cost (food from owner colony bank)
+        mortarHp: 140,             // destructible
+        mortarRange: 30.0,         // sim cells: high-arc shell reach (ignores LOS walls)
+        mortarDamage: 20.0,        // splash damage per shell
+        mortarSplashRadius: 3.0,   // sim cells impact splash
+        mortarCooldown: 2.6,       // sim seconds between shells (slow high-arc)
+        maxMortarsPerColony: 2,    // spec cap: 2/colony
+        maxMortarsGlobal: 16,      // spec cap: 16 globally
+        mortarDecayDelay: 20.0,    // sim seconds after the owner's raid ends before auto-decay
+        // Spore cloud (proj_smoke): temporary LOCAL cloud breaking turret LOS for 8s
+        cloudRadius: 4.5,          // sim cells per cloud
+        cloudLifeSec: 8.0,         // spec: breaks turret LOS for 8s
+        maxClouds: 8,              // per-colony active cloud cap
+        // Farm network (myco_farmnet): connected farms share storage & route food
+        farmnetBalanceRate: 0.35,  // fraction of surplus pool moved per second between connected farms
+        farmnetLinkRadius: 26.0,   // sim cells: farms within this distance of a colony hub are "connected"
+        // Myco Vat (myco_overclock): second distributed lab — handled by core research; structure flag only
+        // Hardened vault lab (myco_vault): fortified shell + alarm + theft 30%->10%
+        vaultTheftFrac: 0.10,      // stolen fraction with vaulted labs (vs 0.30 default)
+        vaultShellHp: 160,         // fortified shell HP bonus around the lab cell
+        // Volatile spores (myco_traplab): spore burst when raiders hit a vaulted lab
+        volatileBurstDamage: 12.0, // HP burst damage to raiders on the lab shell
+        volatileBurstRadius: 3.5,  // sim cells burst radius
+        volatileBurstCooldown: 3.0 // sim seconds between bursts per lab
+      }
     },
 
     // --- colonies (multi-colony capable; ships with 1 enabled) ------------
