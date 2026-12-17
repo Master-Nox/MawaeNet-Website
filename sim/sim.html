@@ -732,6 +732,9 @@
       foodAmount: 200,         // trips before a food source depletes
       foodRegrow: 7.0,         // food units/sim-sec regrown per active food node up to maxAmount
       foodRespawnDelay: 30,    // sim seconds before a depleted natural food source respawns elsewhere
+      naturalFoodLifeMin: 60,  // min sim-sec lifetime of a naturally-spawned food node before it withers
+      naturalFoodLifeMax: 180, // max sim-sec lifetime (randomized per node); spawner/farm food is exempt
+      naturalFoodWitherFade: 6,// sim-sec shrink/fade animation before a withered node is removed
       pherGain: 0.85,          // pheromone contribution to smoke field
       pherUploadEvery: 2,      // upload pheromone texture every N frames
       simSpeed: 0.5,           // global time multiplier (sim + smoke drift)
@@ -931,6 +934,10 @@
       farmTendDuration: 2.0,       // sim seconds of worker tending to fully refresh a farm
       farmRepairPerTend: 15.0,     // HP restored to a damaged farm when tended (food-free repair instinct)
       farmPlantTime: 2.5,          // sim seconds for a builder to plant a banked seed into a farm
+      farmSizeW: 4,               // farm footprint width in sim cells (rectangular plot, larger = sprawl)
+      farmSizeH: 3,               // farm footprint height in sim cells
+      farmMinSpacing: 9.0,        // min center-to-center distance between farms (their own little structures)
+      farmSpacingFromSpawner: 6.0,// min center distance farm <-> natural spawner
       // --- Special black seed (boss spider drop) & black farm ---
       blackFarmFoodPerSec: 4.0,    // 2.0x normal farm food production rate (units/sim-sec)
       blackFoodValue: 2.0,         // food units delivered per 1 unit harvested from a black farm (nutritious 2x value)
@@ -942,7 +949,11 @@
       farmGuardRadius: 8.0,        // sim cells: enemy within this distance of an owned farm triggers LOCAL farm-defense aggro
       farmGuardAggroRange: 22.0,   // sim cells: max distance from threatened farm for own soldiers to locally converge (no telepathy)
       farmRaidWeightNormal: 2.2,   // raid target priority weight for enemy normal farms
-      farmRaidWeightBlack: 5.0     // highest raid target priority weight for enemy black farms
+      farmRaidWeightBlack: 5.0,    // highest raid target priority weight for enemy black farms
+      // --- Tunneling through ant-built walls (foragers/workers only) ---
+      tunnelPerCellTime: 0.8,      // sim seconds to tunnel through one ant-wall cell
+      tunnelDetourRatio: 1.5,      // if a detour is <= this x straight-line, go around instead of tunneling
+      tunnelSenseR: 26.0           // sim cells: wall search radius around a blocked forager
     },
 
     // --- colonies (multi-colony capable; ships with 1 enabled) ------------
@@ -1215,12 +1226,14 @@
   uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
   uniform vec4  uFoods[${MAX_FOODS}];  // xy = CSS px (y-down), z = frac remaining, w = seed
   uniform float uFoodVis[${MAX_FOODS}];// 0 = occluded by dense smoke, 1 = clear
+  uniform float uFoodWither[${MAX_FOODS}]; // 0 = fresh, >0 = withering: shrink/fade factor (1 -> 0)
   uniform int   uFoodCount;
   uniform vec3  uFoodColor;            // linear rgb
   uniform vec4  uSpawners[${MAX_SPAWNERS}]; // xy = CSS px (y-down), z = hasFood (0..1), w = seed
   uniform int   uSpawnerCount;
   uniform vec4  uFarms[${MAX_FARMS}];  // xy = CSS px (y-down), z = poolFrac (0..1), w = seed
   uniform vec4  uFarmMeta[${MAX_FARMS}]; // x = isBlack (0/1), y = hpFrac (0..1), z = productivity (0..1), w = colIdx
+  uniform vec2  uFarmWH[${MAX_FARMS}];   // farm footprint in CSS px (x = width, y = height)
   uniform int   uFarmCount;
   uniform vec4  uSeeds[${MAX_SEEDS}];  // xy = CSS px (y-down), z = isBlack (0/1), w = seed
   uniform int   uSeedCount;
@@ -1290,7 +1303,7 @@
       }
     }
 
-    // --- 0b. Ant-built FARMS (normal cultivated green mound vs BLACK purple-black shimmering mound)
+    // --- 0b. Ant-built FARMS (rectangular plots: normal green vs BLACK purple-black)
     for (int i = 0; i < ${MAX_FARMS}; i++) {
       if (i >= uFarmCount) break;
       vec4 fm = uFarms[i];
@@ -1300,36 +1313,39 @@
       float hpFrac = clamp(meta.y, 0.0, 1.0);
       float prod = clamp(meta.z, 0.0, 1.0);
       int fColIdx = clamp(int(meta.w + 0.5), 0, ${MAX_COLONIES - 1});
-      float baseR = isBlack ? 15.5 : 13.5;
-      if (abs(dp.x) > baseR * 1.3 || abs(dp.y) > baseR * 1.3) continue;
-      float dist = length(dp);
-      float ang = atan(dp.y, dp.x);
-      float petal = 1.0 + 0.10 * sin(ang * (isBlack ? 6.0 : 5.0) + fm.w);
-      float r = baseR * petal;
-      float cov = 1.0 - dist / max(r, 1.0);
-      if (cov > 0.0) {
+      // Farm footprint in CSS px (sim cells * cellSize)
+      float fw = max(8.0, uFarmWH[i].x);
+      float fh = max(8.0, uFarmWH[i].y);
+      vec2 half2 = vec2(fw, fh) * 0.5;
+      if (abs(dp.x) > half2.x * 1.3 || abs(dp.y) > half2.y * 1.3) continue;
+      vec2 adp = abs(dp);
+      // Rounded-rectangle coverage (soft edge via dither threshold t)
+      float edgeX = 1.0 - adp.x / max(half2.x, 1.0);
+      float edgeY = 1.0 - adp.y / max(half2.y, 1.0);
+      float cov = min(edgeX, edgeY);
+      // subtle internal furrow rows for texture
+      float furrow = 0.04 * sin(dp.y * 0.9 + fm.w);
+      if (cov > furrow) {
         if (isBlack) {
-          // Dark purple-black mound with subtle animated violet shimmer
-          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + ang * 3.0 + fm.w);
+          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + dp.x * 0.4 + fm.w);
           vec3 coreCol = mix(vec3(0.06, 0.015, 0.11), vec3(0.18, 0.05, 0.28), shimmer * 0.55 + fm.z * 0.45);
           vec3 edgeCol = mix(vec3(0.32, 0.08, 0.54), vec3(0.64, 0.26, 0.90), shimmer);
-          if (cov > 0.42 + (t - 0.5) * 0.20) {
+          if (cov > 0.30 + (t - 0.5) * 0.16) {
             outLinear = mix(vec3(0.16, 0.10, 0.12), coreCol, 0.35 + 0.65 * prod);
             alpha = 1.0;
-          } else if (cov > t * 0.44) {
+          } else if (cov > t * 0.34) {
             outLinear = mix(uAntColors[fColIdx] * 0.45, edgeCol, 0.78) * (0.45 + 0.55 * hpFrac);
             alpha = 1.0;
           }
         } else {
-          // Normal cultivated farm: mossy green mound with colony-tinted rim & pool highlight
-          vec3 healthyCore = mix(vec3(0.18, 0.36, 0.15), vec3(0.38, 0.68, 0.24), fm.z);
+          vec3 healthyCore = mix(vec3(0.18, 0.36, 0.15), vec3(0.38, 0.68, 0.24), prod);
           vec3 witherCore = vec3(0.30, 0.24, 0.14);
           vec3 coreCol = mix(witherCore, healthyCore, prod);
           vec3 rimCol = mix(vec3(0.24, 0.42, 0.18), uAntColors[fColIdx], 0.32);
-          if (cov > 0.44 + (t - 0.5) * 0.20) {
+          if (cov > 0.32 + (t - 0.5) * 0.16) {
             outLinear = coreCol * (0.55 + 0.45 * hpFrac);
             alpha = 1.0;
-          } else if (cov > t * 0.46) {
+          } else if (cov > t * 0.36) {
             outLinear = rimCol * (0.50 + 0.50 * prod);
             alpha = 1.0;
           }
@@ -1345,7 +1361,9 @@
       if (fd.z <= 0.0) continue;
       float vis = uFoodVis[i];
       if (vis <= 0.01) continue;
-      float baseR = mix(7.0, 22.0, sqrt(clamp(fd.z, 0.0, 1.0)));
+      float wf = uFoodWither[i]; // >0 while withering: shrink + fade out
+      float witherScale = (wf > 0.0) ? clamp(1.0 - wf, 0.05, 1.0) : 1.0;
+      float baseR = mix(7.0, 22.0, sqrt(clamp(fd.z, 0.0, 1.0))) * witherScale;
       vec2 dp = cellPos - fd.xy;
       float maxR = baseR * 1.32;
       if (abs(dp.x) > maxR || abs(dp.y) > maxR) continue;
@@ -1356,6 +1374,7 @@
                  + 0.12 * cos(ang * 5.0 - fd.w * 1.7);
       float r = baseR * lump;
       float cov = (1.0 - dist / max(r, 1.0)) * vis;
+      if (wf > 0.0) cov *= clamp(1.0 - wf * 0.85, 0.0, 1.0);
       if (cov > bestFoodCov) bestFoodCov = cov;
     }
 
@@ -3759,9 +3778,11 @@
   const antColorData = new Float32Array(MAX_COLONIES * 3);
   const foodData = new Float32Array(MAX_FOODS * 4);
   const foodVisData = new Float32Array(MAX_FOODS);
+  const foodWitherData = new Float32Array(MAX_FOODS);
   const spawnerData = new Float32Array(MAX_SPAWNERS * 4);
   const farmData = new Float32Array(MAX_FARMS * 4);
   const farmMetaData = new Float32Array(MAX_FARMS * 4);
+  const farmWHData = new Float32Array(MAX_FARMS * 2);
   const seedData = new Float32Array(MAX_SEEDS * 4);
   let nextSpawnerId = 1;
   let nextSeedId = 1;
@@ -5892,6 +5913,32 @@
     return true;
   }
 
+  // Tunneling removal: a forager chewed through an ant-built wall cell. Removes the
+  // cell exactly like a decay death (decrement wall count, dirty caches) without the
+  // wallDeficit rebuild incentive. Never touches user-drawn walls (wallGrid).
+  function destroyTunneledWallCell(col, x, y, idx) {
+    if (!col || !world.blockGrid || !world.blockKind) return false;
+    if (idx === undefined) {
+      const cols2 = world.cols;
+      idx = (y | 0) * cols2 + (x | 0);
+    }
+    if (world.blockGrid[idx] === 0 || world.blockKind[idx] !== 1) return false;
+    col.blockCells.delete(idx);
+    world.blockGrid[idx] = 0;
+    world.blockKind[idx] = 0;
+    world.blockHp[idx] = 0;
+    world.blockSmokeTime[idx] = 0;
+    antWallCount = Math.max(0, antWallCount - 1);
+    col.tunnelledCount = (col.tunnelledCount || 0) + 1;
+    blockTexDirty = true;
+    wallFlowDirty = true;
+    _solidCoarseDirty = true;
+    recomputeColonyHealth(col);
+    checkColonyConnectivity(col);
+    wake();
+    return true;
+  }
+
   function seedColonyBlocks(col) {
     if (!world.blockGrid) return;
     const cols = world.cols, rows = world.rows;
@@ -6833,6 +6880,7 @@
       maxAmount: CFG.sim.foodAmount,
       seed: sp.seed,
       spawnerId: sp.id,
+      natural: false, // spawner food never withers (only natural random spawns do)
       lastUsers: [],
       contestedUntil: 0,
       contestedBy: null,
@@ -6936,6 +6984,49 @@
     return n;
   }
 
+  // Rectangular farm plot geometry: footprint in sim cells and center-to-center spacing rules.
+  function farmDims(isBlack) {
+    const w = Math.max(2, Math.round(CFG.sim.farmSizeW || 4));
+    const h = Math.max(2, Math.round(CFG.sim.farmSizeH || 3));
+    return isBlack ? { w: Math.max(2, w - 1), h: Math.max(2, h - 1) } : { w, h };
+  }
+  function farmMinSpacing() {
+    return Math.max(4, CFG.sim.farmMinSpacing || 9);
+  }
+  // True if the w x h rectangular plot centered on (cx, cy) is clear for planting.
+  function farmSpotClear(cx, cy, w, h) {
+    const cols = world.cols, rows = world.rows;
+    const thresh = CFG.sim.obstacleThreshold;
+    const bg = world.blockGrid;
+    const x0 = cx - w / 2, y0 = cy - h / 2;
+    const x1 = cx + w / 2, y1 = cy + h / 2;
+    if (x0 < 2 || y0 < 2 || x1 > cols - 2 || y1 > rows - 2) return false;
+    const minSep = farmMinSpacing();
+    const minSep2 = minSep * minSep;
+    for (let fi = 0; fi < world.farms.length; fi++) {
+      const ef = world.farms[fi];
+      const ed = farmDims(ef.isBlack);
+      const need = (minSep + (ed.w + w) * 0.25);
+      const dx = cx - ef.x, dy = cy - ef.y;
+      if (dx * dx + dy * dy < need * need) return false;
+    }
+    const spSep = Math.max(4, CFG.sim.farmSpacingFromSpawner || 6);
+    for (let si = 0; si < world.spawners.length; si++) {
+      const sp = world.spawners[si];
+      const dx = cx - sp.x, dy = cy - sp.y;
+      if (dx * dx + dy * dy < spSep * spSep) return false;
+    }
+    for (let gy = y0 | 0; gy < y1; gy++) {
+      for (let gx = x0 | 0; gx < x1; gx++) {
+        const fx = gx + 0.5, fy = gy + 0.5;
+        if (bg && bg[gy * cols + gx] !== 0) return false;
+        if (wallAtSim(fx, fy)) return false;
+        if (world.smokeGrid && smokeAt(fx, fy) > thresh * 0.92) return false;
+      }
+    }
+    return true;
+  }
+
   function pickFarmPlacementCell(col) {
     if (!col) return null;
     const cols = world.cols, rows = world.rows;
@@ -6944,6 +7035,7 @@
     const anchors = hubs.length > 0 ? hubs : [{ x: col.home.x, y: col.home.y }];
     const radii = [6.5, 8.5, 10.5, 13.0, 5.2];
     const bg = world.blockGrid;
+    const dims = farmDims(false);
     for (let ai = 0; ai < anchors.length; ai++) {
       const anc = anchors[ai];
       const baseAng = Math.random() * Math.PI * 2;
@@ -6961,20 +7053,8 @@
           // Not too close to colony home center
           const dhx = fx - col.home.x, dhy = fy - col.home.y;
           if (dhx * dhx + dhy * dhy < 20.25) continue; // >= 4.5 cells
-          // Not too close to any existing farm or spawner
-          let clash = false;
-          for (let fi = 0; fi < world.farms.length; fi++) {
-            const ef = world.farms[fi];
-            const dx = fx - ef.x, dy = fy - ef.y;
-            if (dx * dx + dy * dy < 25.0) { clash = true; break; }
-          }
-          if (clash) continue;
-          for (let si = 0; si < world.spawners.length; si++) {
-            const sp = world.spawners[si];
-            const dx = fx - sp.x, dy = fy - sp.y;
-            if (dx * dx + dy * dy < 16.0) { clash = true; break; }
-          }
-          if (clash) continue;
+          // Rectangular plot must fit clear, with min spacing to other farms/spawners
+          if (!farmSpotClear(fx, fy, dims.w, dims.h)) continue;
           return { x: gx + 0.5, y: gy + 0.5 };
         }
       }
@@ -6985,11 +7065,14 @@
   function plantFarm(col, x, y, isBlack = false) {
     if (!col || world.farms.length >= MAX_FARMS) return null;
     const cols = world.cols, rows = world.rows;
-    const fx = clampNum(x, 2.5, Math.max(2.5, cols - 2.5));
-    const fy = clampNum(y, 2.5, Math.max(2.5, rows - 2.5));
-    const maxHp = Math.max(10, isBlack ? (CFG.sim.blackFarmHp || 75) : (CFG.sim.farmHp || 60));
-    const poolMax = Math.max(10, isBlack ? (CFG.sim.blackFarmPoolMax || 80) : (CFG.sim.farmPoolMax || 60));
-    const foodPerSec = Math.max(0.2, isBlack ? (CFG.sim.blackFarmFoodPerSec || 4.0) : (CFG.sim.farmFoodPerSec || 2.0));
+    const dims = farmDims(isBlack);
+    const wCells = dims.w, hCells = dims.h;
+    const fx = clampNum(x, wCells / 2 + 1.5, Math.max(wCells / 2 + 1.5, cols - wCells / 2 - 1.5));
+    const fy = clampNum(y, hCells / 2 + 1.5, Math.max(hCells / 2 + 1.5, rows - hCells / 2 - 1.5));
+    const maxHp = Math.max(10, Math.round((isBlack ? (CFG.sim.blackFarmHp || 75) : (CFG.sim.farmHp || 60)) * (wCells * hCells) / 12));
+    const poolMax = Math.max(10, Math.round((isBlack ? (CFG.sim.blackFarmPoolMax || 80) : (CFG.sim.farmPoolMax || 60)) * (wCells * hCells) / 12));
+    // Per-cell food output: bigger farm = more food, but bigger footprint to tend.
+    const foodPerSec = Math.max(0.2, (isBlack ? (CFG.sim.blackFarmFoodPerSec || 4.0) : (CFG.sim.farmFoodPerSec || 2.0)) * (wCells * hCells) / 12);
     const foodValue = Math.max(1.0, isBlack ? (CFG.sim.blackFoodValue || 2.0) : 1.0);
     const tendInterval = Math.max(5.0, isBlack ? (CFG.sim.blackFarmTendInterval || 22.0) : (CFG.sim.farmTendInterval || 45.0));
     const witherTime = Math.max(tendInterval + 5.0, isBlack ? (CFG.sim.blackFarmWitherTime || 65.0) : (CFG.sim.farmWitherTime || 120.0));
@@ -6999,6 +7082,8 @@
       ownerColIdx: col.index,
       x: fx,
       y: fy,
+      w: wCells,
+      h: hCells,
       isBlack: !!isBlack,
       hp: maxHp,
       maxHp,
@@ -7167,12 +7252,19 @@
       }
       if (fx === undefined) { fx = bestFx; fy = bestFy; }
     }
+    const lifeMin = Math.max(1, CFG.sim.naturalFoodLifeMin ?? 60);
+    const lifeMax = Math.max(lifeMin + 1, CFG.sim.naturalFoodLifeMax ?? 180);
     world.foods.push({
       x: fx,
       y: fy,
       amount: CFG.sim.foodAmount,
       maxAmount: CFG.sim.foodAmount,
       seed: Math.random() * Math.PI * 2,
+      natural: true,
+      age: 0,
+      life: lifeMin + Math.random() * (lifeMax - lifeMin),
+      withering: false,
+      witherLeft: 0,
       lastUsers: [],
       contestedUntil: 0,
       contestedBy: null,
@@ -8254,8 +8346,26 @@
     const foodRegrow = CFG.sim.foodRegrow;
     const foodMargin = Math.min(6, Math.floor(Math.min(cols, rows) * 0.2));
     const nFoods = foods.length;
-    for (let f = 0; f < nFoods; f++) {
+    for (let f = nFoods - 1; f >= 0; f--) {
       const fd = foods[f];
+      // Naturally-spawned nodes wither after a randomized lifetime (spawner/farm food exempt)
+      if (fd.natural) {
+        fd.age = (fd.age || 0) + dt;
+        if (fd.withering) {
+          fd.witherLeft -= dt;
+          if (fd.witherLeft <= 0) {
+            foods.splice(f, 1);
+            if (fd.spawnerId == null) scheduleFoodRespawn();
+          }
+          continue;
+        }
+        const lifeMax = Math.max(1, CFG.sim.naturalFoodLifeMax);
+        if (fd.age >= fd.life) {
+          fd.withering = true;
+          fd.witherLeft = Math.max(0.5, CFG.sim.naturalFoodWitherFade);
+          continue;
+        }
+      }
       if (fd.spawnerId != null) continue; // spawner-linked foods are grown & relocated by stepSpawnersAndFarms
       if (foodRegrow > 0 && fd.amount > 0 && fd.amount < fd.maxAmount) {
         fd.amount = Math.min(fd.maxAmount, fd.amount + foodRegrow * dt);
@@ -11843,6 +11953,108 @@
     return moveScale;
   }
   // Returns 1 if a non-avoided food was within foodPreR (or carrying), 0 if definitely far from all foods.
+  // ---------------------------------------------------------------------------
+  // Tunneling: foragers/workers chew through ant-built walls when the detour is
+  // long. User-drawn walls (wallGrid) are NEVER tunnelable. No pathfinding: a
+  // simple geometric cost estimate decides tunnel-vs-go-around.
+  // ---------------------------------------------------------------------------
+  function tunnelableWallCellIdx(x, y, cols, rows) {
+    if (!world.blockGrid || !world.blockKind) return -1;
+    if (x < 0 || y < 0 || x >= cols || y >= rows) return -1;
+    const idx = y * cols + x;
+    // kind 1 = ant-built wall (tunnelable); gates (2) and structures (0/3) are not.
+    if (world.blockKind[idx] !== 1) return -1;
+    if (hasWalls && wallAtSim(x + 0.5, y + 0.5)) return -1; // user-drawn walls: never tunnel
+    return idx;
+  }
+
+  function _foodsContains(fd) {
+    for (let i = 0; i < world.foods.length; i++) if (world.foods[i] === fd) return true;
+    return false;
+  }
+
+  // Pick the food/farm goal this forager would head to (remembered target first).
+  function _tunnelGoal(col, ant) {
+    if (ant.target && ant.target.amount > 0 && _foodsContains(ant.target)) {
+      return { x: ant.target.x, y: ant.target.y };
+    }
+    if (ant.carrying) return null;
+    let best = null, bestD2 = Infinity;
+    const senseR = Math.max(4, CFG.sim.tunnelSenseR || 26);
+    for (let f = 0; f < world.foods.length; f++) {
+      const fd = world.foods[f];
+      if (!fd || fd.amount <= 0) continue;
+      if (hasWalls && wallAtSim(fd.x, fd.y)) continue;
+      const d2 = (fd.x - ant.x) * (fd.x - ant.x) + (fd.y - ant.y) * (fd.y - ant.y);
+      if (d2 < bestD2 && d2 <= senseR * senseR) { bestD2 = d2; best = { x: fd.x, y: fd.y }; }
+    }
+    if (best) return best;
+    if (world.farms.length > 0) {
+      for (let fi = 0; fi < world.farms.length; fi++) {
+        const fm = world.farms[fi];
+        if (fm.ownerColId !== col.id || fm.pool < 1.0 || fm.hp <= 0) continue;
+        const d2 = (fm.x - ant.x) * (fm.x - ant.x) + (fm.y - ant.y) * (fm.y - ant.y);
+        if (d2 < bestD2 && d2 <= senseR * senseR) { bestD2 = d2; best = { x: fm.x, y: fm.y }; }
+      }
+    }
+    return best;
+  }
+
+  // Cost-benefit decision: if a tunnelable ant-wall cell sits between the forager
+  // and its goal and the walking detour is long relative to tunneling, tunnel it.
+  // Straight-line geometric estimate only (no A*). Returns {x,y,idx} cell to chew.
+  function findTunnelTarget(col, ant) {
+    if (!world.blockGrid || !world.blockKind) return null;
+    if (ant.role === 'soldier') return null; // only foragers/workers tunnel
+    const goal = _tunnelGoal(col, ant);
+    if (!goal) return null;
+    const cols = world.cols, rows = world.rows;
+    const gx = goal.x, gy = goal.y;
+    const straight = Math.hypot(gx - ant.x, gy - ant.y);
+    if (straight < 1.0) return null;
+    const dirx = (gx - ant.x) / straight, diry = (gy - ant.y) / straight;
+    // Cheap gate: only scan for tunnels when the straight line to the goal is blocked.
+    const probeD = Math.min(2.5, straight);
+    if (!isSolidForAnt(ant.x + dirx * probeD, ant.y + diry * probeD, col.index + 1)) return null;
+    const senseR = Math.max(4, CFG.sim.tunnelSenseR || 26);
+    const perCell = Math.max(0.05, CFG.sim.tunnelPerCellTime || 0.8);
+    const detourRatio = Math.max(1.0, CFG.sim.tunnelDetourRatio || 1.5);
+    const speed = Math.max(1, col.spec.speed || 20);
+    // Scan a corridor toward the goal for the nearest tunnelable wall cell.
+    const maxD = Math.min(straight, senseR);
+    const steps = Math.max(2, Math.ceil(maxD));
+    for (let s = 1; s <= steps; s++) {
+      const d = (s / steps) * maxD;
+      const px = ant.x + dirx * d, py = ant.y + diry * d;
+      const bx = px | 0, by = py | 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const cx = bx + ox, cy = by + oy;
+          const tIdx = tunnelableWallCellIdx(cx, cy, cols, rows);
+          if (tIdx < 0) continue;
+          const wx = cx + 0.5 - ant.x, wy = cy + 0.5 - ant.y;
+          const wd = Math.hypot(wx, wy);
+          if (wd > maxD + 1.5) continue;
+          // Wall thickness along the goal direction: count consecutive wall cells.
+          let thick = 1;
+          for (let t = 1; t <= 4; t++) {
+            const nx2 = cx + Math.round(dirx) * t, ny2 = cy + Math.round(diry) * t;
+            if (tunnelableWallCellIdx(nx2, ny2, cols, rows) >= 0) thick++; else break;
+          }
+          // Cost model: tunnel time (chew all `thick` cells) vs a detour of
+          // detourRatio * straight-line distance. Short detour -> go around.
+          const tunnelTime = thick * perCell;
+          const detourWalk = (straight * detourRatio) / speed;
+          if (detourWalk <= tunnelTime) {
+            return null; // cheap detour: prefer walking around
+          }
+          return { x: cx, y: cy, idx: tIdx, thick };
+        }
+      }
+    }
+    return null;
+  }
+
   function steerForagerAnt(
     col, ant, subDt, sqrtSubDt, A, hx, hy, cols, rows, ownerVal, thresh, obsDist, obsStrength,
     ringR, foodSenseR, foodSenseR2, invFoodSenseR, foodPreR2, homeSenseR2, invHomeSenseR,
@@ -13064,6 +13276,50 @@
           }
         }
 
+        // 2b. Tunneling: a blocked forager/worker chews through an ant-built wall
+        //     (never user-drawn walls) when the cost-benefit says tunnel beats detour.
+        if (role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell && anySolid) {
+          const tun = findTunnelTarget(col, ant);
+          if (tun) {
+            ant.tunnelCell = tun;
+            ant.tunnelTime = 0;
+          }
+        }
+        let tunneling = false;
+        if (ant.tunnelCell) {
+          const tun = ant.tunnelCell;
+          const tIdx = tun.idx;
+          // Re-validate: cell must still be an ant-built wall (not rebuilt over, not user wall)
+          if (!world.blockGrid || world.blockKind[tIdx] !== 1 || world.blockGrid[tIdx] === 0 ||
+              (hasWalls && wallAtSim(tun.x + 0.5, tun.y + 0.5))) {
+            ant.tunnelCell = null;
+            ant.tunnelTime = 0;
+          } else {
+            tunneling = true;
+            moveScale = 0.08; // nearly stationary while chewing
+            // Face the wall cell
+            const tcx = tun.x + 0.5 - ant.x, tcy = tun.y + 0.5 - ant.y;
+            const tAng = Math.atan2(tcy, tcx);
+            ant.a += wrapAngle(tAng - ant.a) * clampNum(10.0 * subDt, 0, 0.9);
+            ant.tunnelTime = (ant.tunnelTime || 0) + subDt;
+            const chewPerCell = Math.max(0.05, CFG.sim.tunnelPerCellTime || 0.8);
+            if (ant.tunnelTime >= chewPerCell) {
+              ant.tunnelTime = 0;
+              const curHp = world.blockHp[tIdx] || 0;
+              const dmg = Math.max(1, curHp); // one cell per chew cycle
+              const newHp = curHp - dmg;
+              if (newHp <= 0) {
+                destroyTunneledWallCell(col, tun.x, tun.y, tIdx);
+                ant.tunnelCell = null;
+              } else {
+                world.blockHp[tIdx] = newHp;
+                col.health = Math.max(0, col.health - dmg);
+                recomputeColonyHealth(col);
+              }
+            }
+          }
+        }
+
         // 3. Move + solid wall / foreign-gate & world boundary bounce
         const effStep = stepLen * moveScale;
         const moveCa = Math.cos(ant.a);
@@ -13071,7 +13327,7 @@
         const nx = ant.x + moveCa * effStep;
         const ny = ant.y + moveSa * effStep;
         let angleChanged = false;
-        if (anySolid && segmentHitsSolidForAnt(ant.x, ant.y, nx, ny, ownerVal)) {
+        if (anySolid && !tunneling && segmentHitsSolidForAnt(ant.x, ant.y, nx, ny, ownerVal)) {
           if ((isWarFighter || isRaider) && segmentHitsEnemySolid(ant.x, ant.y, nx, ny, ownerVal)) {
             const hx1 = ant.x + moveCa * (effStep * 0.5);
             const hy1 = ant.y + moveSa * (effStep * 0.5);
@@ -13368,6 +13624,11 @@
             const headingOut = (dxH * cDep + dyH * sDep) >= 0;
             const nv = pherExitCur[gi] + exitDepositAmt * (headingOut ? 1.25 : 0.75);
             pherExitCur[gi] = nv < 255 ? nv : 255;
+          }
+          // Tunneling ants mark the chewed route with food-trail pheromone, like normal foragers.
+          if (tunneling && pherCur && depositAmt > 1e-6 && !ant.carrying) {
+            const nv = pherCur[gi] + depositAmt * 0.6;
+            pherCur[gi] = nv < 255 ? nv : 255;
           }
         }
       }
@@ -13967,6 +14228,9 @@
       const cover = smokeAt(fd.x, fd.y);
       const tCov = clampNum((cover - 0.52) / (0.85 - 0.52), 0, 1);
       foodVisData[foodCount] = 1.0 - smoothstep(tCov);
+      foodWitherData[foodCount] = fd.withering
+        ? clampNum(1.0 - (fd.witherLeft || 0) / Math.max(0.5, CFG.sim.naturalFoodWitherFade), 0, 1)
+        : 0.0;
       foodCount++;
     }
 
@@ -14029,6 +14293,9 @@
       farmMetaData[fo + 1] = clampNum(fm.hp / Math.max(1, fm.maxHp), 0, 1);
       farmMetaData[fo + 2] = clampNum(fm.productivity, 0, 1);
       farmMetaData[fo + 3] = (fm.ownerColIdx >= 0 ? fm.ownerColIdx : 0) % MAX_COLONIES;
+      const fwo = farmCount << 1;
+      farmWHData[fwo]     = (fm.w || 3) * cellSize;
+      farmWHData[fwo + 1] = (fm.h || 3) * cellSize;
       farmCount++;
     }
 
@@ -14242,12 +14509,14 @@
       gl.uniform3f(ou.uCam, cam.x, cam.y, cam.zoom);
       gl.uniform4fv(ou.uFoods, foodData);
       gl.uniform1fv(ou.uFoodVis, foodVisData);
+      gl.uniform1fv(ou.uFoodWither, foodWitherData);
       gl.uniform1i(ou.uFoodCount, foodCount);
       gl.uniform3fv(ou.uFoodColor, parseColor(CFG.sim.foodColor));
       gl.uniform4fv(ou.uSpawners, spawnerData);
       gl.uniform1i(ou.uSpawnerCount, spawnerCount);
       gl.uniform4fv(ou.uFarms, farmData);
       gl.uniform4fv(ou.uFarmMeta, farmMetaData);
+      gl.uniform2fv(ou.uFarmWH, farmWHData);
       gl.uniform1i(ou.uFarmCount, farmCount);
       gl.uniform4fv(ou.uSeeds, seedData);
       gl.uniform1i(ou.uSeedCount, seedCount);
@@ -16078,6 +16347,12 @@
   // Public devtools / page hooks
   window.smokeRipple = (x, y, s) => spawnRipple(x, y, s);
   window.smokeFood = (x, y) => spawnFood(x, y);
+  // Test/dev hooks: plant a farm directly at a sim-space position (bypasses seed banking)
+  window.smokePlantFarm = (colIdx, x, y, isBlack) => {
+    const col = colonies[colIdx];
+    return col ? plantFarm(col, x, y, !!isBlack) : null;
+  };
+  window.smokeFarmMetrics = () => ({ ..._farmMetrics });
   window.smokeWorld = {
     world,
     colonies,
