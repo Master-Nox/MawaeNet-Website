@@ -260,27 +260,430 @@
     }
     return false;
   }
+  // ==========================================================================
+  // === HOOK: RAID-INTEL WORKSTREAM (spec §5/§6/§7) — raid intelligence ====
+  // Stage-2 objective targeting, defense-reward helpers, threat-bearing
+  // histogram, peacetime baffle mazes, wall-hug slide + own-wall tunnel-ban
+  // hooks (units.js/structures.js call these behind guards), and the
+  // anti-snowball blueprint-discount / respawn-seeding hooks.
+  // Parallel-core coordination: every `col.tech` / `S.isTechUnlocked` /
+  // `stealResearchPoints` usage is feature-guarded; nothing in this block
+  // assumes the core tech engine exists yet.
+  // ==========================================================================
+  function riCfg() {
+    return (S.CFG && S.CFG.sim && S.CFG.sim.raidIntel) || null;
+  }
+  function riEnabled() {
+    const c = riCfg();
+    return !!(c && c.enabled !== false);
+  }
+  // Core tech engine is being built in parallel; `col.tech` and
+  // `S.isTechUnlocked` may not exist. Every use is guarded.
+  function techUnlocked(col, nodeId) {
+    if (!col || !nodeId) return false;
+    if (typeof S.isTechUnlocked === 'function') {
+      try { return !!S.isTechUnlocked(col, nodeId); } catch (_) { return false; }
+    }
+    const t = col.tech;
+    return !!(t && t.unlocked && t.unlocked.has && t.unlocked.has(nodeId));
+  }
+  S.techUnlocked = techUnlocked;
+
+  // ---------------------------------------------------------------------
+  // Stage-2 raid objective (spec §6): pick the target INSIDE the victim.
+  // Score = value + confidence * depthBonus - wallAndTurretExposure.
+  // ---------------------------------------------------------------------
+  // Fallback combat strength until spider.js exports getColonyCombatStrength
+  // (same soldier+archer HP sum the spec requires Leaders/Archers to count in).
+  function _fallbackCombatStrength(col) {
+    let hp = 0;
+    const ants = col && col.ants;
+    if (!ants) return 0;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if (!a._dead && a.hp > 0 && (a.role === 'soldier' || a.role === 'archer')) hp += a.hp;
+    }
+    return hp;
+  }
+  function colonyCombatStrength(col) {
+    if (typeof S.getColonyCombatStrength === 'function') {
+      try { return S.getColonyCombatStrength(col); } catch (_) { /* fall through */ }
+    }
+    return _fallbackCombatStrength(col);
+  }
+  S.colonyCombatStrength = colonyCombatStrength;
+
+  function pickRaidObjective(attCol, vicCol) {
+    const c = riCfg();
+    if (!riEnabled() || !attCol || !vicCol) return null;
+    const aggressionLever = S.clampNum(
+      (attCol.tactics && attCol.tactics.biases && attCol.tactics.biases.raidAggrMult) || 1.0,
+      S.clampNum(c.aggressionLeverMin !== undefined ? c.aggressionLeverMin : 0.6, 0.1, 3),
+      S.clampNum(c.aggressionLeverMax !== undefined ? c.aggressionLeverMax : 1.5, 0.1, 3)
+    );
+    const attStr = colonyCombatStrength(attCol);
+    const defStr = colonyCombatStrength(vicCol);
+    const confidence = S.clampNum(Math.log2(Math.max(0.01, attStr) / Math.max(1, defStr)) * aggressionLever, 0, 1);
+    const cand = [];
+    // outer_farm: nearest healthy owned farm (outer perimeter = cheapest target)
+    const farms = vicCol._ownedFarms || S.world.farms;
+    let bestFarm = null, bestFarmD2 = Infinity;
+    for (let fi = 0; fi < farms.length; fi++) {
+      const fm = farms[fi];
+      if (fm.ownerColId !== vicCol.id || fm.hp <= 0) continue;
+      const d2 = (fm.x - vicCol.home.x) * (fm.x - vicCol.home.x) + (fm.y - vicCol.home.y) * (fm.y - vicCol.home.y);
+      if (d2 < bestFarmD2) { bestFarmD2 = d2; bestFarm = fm; }
+    }
+    if (bestFarm) cand.push({ type: 'farm', x: bestFarm.x, y: bestFarm.y });
+    // research_lab: guarded by `col.tech` (parallel core engine); lab structure
+    // cells are kind 3 hubs near home until the core workstream adds a lab kind.
+    if (techUnlocked(vicCol, 'myco_lab')) {
+      const hubs = vicCol._hubPts;
+      if (hubs && hubs.length > 0) {
+        let h0 = hubs[0], hd2 = Infinity;
+        for (let hi = 0; hi < hubs.length; hi++) {
+          const d2 = (hubs[hi].x - vicCol.home.x) ** 2 + (hubs[hi].y - vicCol.home.y) ** 2;
+          if (d2 < hd2) { hd2 = d2; h0 = hubs[hi]; }
+        }
+        cand.push({ type: 'lab', x: h0.x, y: h0.y });
+      }
+    }
+    // core_nest: always a candidate (deepest, most valuable)
+    cand.push({ type: 'core', x: vicCol.home.x, y: vicCol.home.y });
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < cand.length; i++) {
+      const cd = cand[i];
+      const value = cd.type === 'core' ? (c.objValueCore !== undefined ? c.objValueCore : 2.2)
+        : cd.type === 'lab' ? (c.objValueLab !== undefined ? c.objValueLab : 1.5)
+        : (c.objValueFarm !== undefined ? c.objValueFarm : 1.0);
+      const depthBonus = cd.type === 'core' ? (c.objDepthBonusCore !== undefined ? c.objDepthBonusCore : 0.5)
+        : cd.type === 'lab' ? (c.objDepthBonusLab !== undefined ? c.objDepthBonusLab : 0.25)
+        : (c.objDepthBonusFarm !== undefined ? c.objDepthBonusFarm : 0.0);
+      const distHome = Math.hypot(cd.x - vicCol.home.x, cd.y - vicCol.home.y);
+      const exposure = Math.min(
+        c.objExposureMax !== undefined ? c.objExposureMax : 1.2,
+        distHome * (c.objExposurePerCell !== undefined ? c.objExposurePerCell : 0.02)
+      );
+      const score = value + confidence * depthBonus - exposure;
+      if (score > bestScore) { bestScore = score; best = cd; }
+    }
+    if (!best) return null;
+    return {
+      objectiveType: best.type,
+      objectiveX: +best.x.toFixed(2),
+      objectiveY: +best.y.toFixed(2),
+      confidence: +confidence.toFixed(3),
+      attackerStrength: Math.round(attStr),
+      defenderStrength: Math.round(defStr)
+    };
+  }
+  S.pickRaidObjective = pickRaidObjective;
+
+  // ---------------------------------------------------------------------
+  // Defense-reward helpers (spec §6): mobilized HP bookkeeping.
+  // ---------------------------------------------------------------------
+  function raidMobilizeMaintenance(col) {
+    const rs = col.raidState;
+    if (!rs) return;
+    let hp = 0;
+    const ants = col.ants;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if (a.raiding && !a._dead && a.hp > 0) hp += a.hp;
+    }
+    rs.mobilizedHp = hp;
+  }
+  S.raidMobilizeMaintenance = raidMobilizeMaintenance;
+
+  // ---------------------------------------------------------------------
+  // Guarded hooks for units.js (raider steering) & structures.js (tunneling)
+  // owned by PARALLEL subagents. They call these behind `typeof` guards;
+  // after merge the lead wires the call sites.
+  // ---------------------------------------------------------------------
+  // (a) RAIDER OBJECTIVE STEERING — units.js should call this at the top of
+  //     steerRaiderAnt; when it returns true, use ant.raidObjectiveX/Y as the
+  //     raider's goal instead of unconditionally re-targeting farms.
+  function raidObjectiveSteer(ant, raidTargetCol) {
+    if (!riEnabled() || !raidTargetCol || !raidTargetCol.raidState) return false;
+    const rs = raidTargetCol.raidState;
+    if (rs.objectiveX === undefined || rs.objectiveY === undefined) return false;
+    const dx = rs.objectiveX - ant.x, dy = rs.objectiveY - ant.y;
+    if (dx * dx + dy * dy < 1.0) return false; // arrived: normal behavior resumes
+    ant.raidObjectiveX = rs.objectiveX;
+    ant.raidObjectiveY = rs.objectiveY;
+    return true;
+  }
+  S.raidObjectiveSteer = raidObjectiveSteer;
+
+  // (b) WALL-HUG TANGENT SLIDE (spec §5): when a raider is blocked by an enemy
+  //     wall, probe left/right along the wall for a gap/corridor within sight
+  //     for up to wallHugMaxTime; only chew if boxed in or Saboteur. Returns
+  //     {x,y} slide goal, or null => caller should chew the wall.
+  function raidWallHugSlide(ant, ownerVal) {
+    if (!riEnabled()) return null;
+    const c = riCfg();
+    if (ant._wallHugT === undefined) ant._wallHugT = 0;
+    if (ant._wallHugT <= 0) {
+      if (!ant.raiding) return null;
+      ant._wallHugT = c.wallHugMaxTime !== undefined ? c.wallHugMaxTime : 3.5;
+      ant._wallHugSide = (Math.random() < 0.5) ? 1 : -1;
+    }
+    ant._wallHugT -= 0.05; // coarse decay per call; caller ticks at substep cadence
+    if (ant._wallHugT <= 0) { ant._wallHugT = 0; return null; } // gave up: chew
+    const probeD = c.wallHugProbeDist !== undefined ? c.wallHugProbeDist : 2.5;
+    // Tangent basis perpendicular to the ant's facing direction.
+    const fx = Math.cos(ant.a), fy = Math.sin(ant.a);
+    const tx = -fy * ant._wallHugSide, ty = fx * ant._wallHugSide;
+    // Probe A: straight along the tangent. Probe B: tangent + slight outward
+    // (wall-following) component. If either probe is free, slide toward it.
+    for (let p = 0; p < 2; p++) {
+      const bx = p === 0 ? tx : tx + fx * 0.4;
+      const by = p === 0 ? ty : ty + fy * 0.4;
+      const bl = Math.hypot(bx, by) || 1;
+      const px = ant.x + (bx / bl) * probeD, py = ant.y + (by / bl) * probeD;
+      if (!S.isSolidForAnt(px, py, ownerVal)) return { x: px, y: py };
+    }
+    return null; // boxed in: caller chews
+  }
+  S.raidWallHugSlide = raidWallHugSlide;
+
+  // (c) OWN-WALL TUNNEL BAN (spec §5): structures.js tunnelableWallCellIdx
+  //     should call this after computing idx; return true to forbid. Ban applies
+  //     to the colony's OWN fort_maze/fort_reinforced walls (future kinds 4/5,
+  //     or kind 1 while fort_maze/fort_reinforced are unlocked) — workers use
+  //     gates/corridors instead. Enemy walls and plain own perimeter walls
+  //     stay tunnelable (the existing ownWallTunnelPenalty still discourages).
+  function raidTunnelBanCheck(col, idx) {
+    if (!riEnabled()) return false;
+    const c = riCfg();
+    if (c.ownWallTunnelBan === false) return false;
+    if (!col || idx < 0 || !S.world.blockGrid) return false;
+    const ownerVal = col.index + 1;
+    if (S.world.blockGrid[idx] !== ownerVal) return false; // enemy/neutral walls allowed
+    if (!S.world.blockKind) return false;
+    const k = S.world.blockKind[idx];
+    if (k === 4 || k === 5) return true; // fort_maze / fort_reinforced (future kinds)
+    if (k === 1 && (techUnlocked(col, 'fort_maze') || techUnlocked(col, 'fort_reinforced'))) return true;
+    return false;
+  }
+  S.raidTunnelBanCheck = raidTunnelBanCheck;
+
+  // ---------------------------------------------------------------------
+  // Threat-bearing histogram (spec §5): 8 bins per colony, O(1) update per
+  // intruder detection, coarse decay on the war cadence.
+  // ---------------------------------------------------------------------
+  function threatBinUpdate(col, x, y) {
+    if (!riEnabled()) return;
+    if (!col._threatBins) {
+      col._threatBins = new Float32Array(8);
+      col._threatBinTotal = 0;
+    }
+    let bi = Math.round(Math.atan2(y - col.home.y, x - col.home.x) / (Math.PI / 4)) & 7;
+    if (bi < 0) bi += 8;
+    col._threatBins[bi] += 1;
+    col._threatBinTotal = (col._threatBinTotal || 0) + 1;
+    if (col._threatBinTotal > 512) {
+      // coarse renormalize (rare): halve everything, keeps bins O(1)-update
+      for (let i = 0; i < 8; i++) col._threatBins[i] *= 0.5;
+      col._threatBinTotal *= 0.5;
+    }
+  }
+  S.threatBinUpdate = threatBinUpdate;
+  function threatBinsDecay(col, dt) {
+    if (!col._threatBins) return;
+    const f = Math.exp(-dt * 0.05);
+    let tot = 0;
+    for (let i = 0; i < 8; i++) { col._threatBins[i] *= f; tot += col._threatBins[i]; }
+    col._threatBinTotal = tot;
+  }
+  function hottestThreatBin(col) {
+    const b = col._threatBins;
+    if (!b) return -1;
+    let bi = -1, bv = 0;
+    for (let i = 0; i < 8; i++) if (b[i] > bv) { bv = b[i]; bi = i; }
+    return bi;
+  }
+  S.hottestThreatBin = hottestThreatBin;
+
+  // ---------------------------------------------------------------------
+  // Proactive peacetime baffle mazes (spec §5): fort_maze unlocked + peacetime
+  // => build short 3-5 cell wings perpendicular to the hottest threat bearing,
+  // offset 2-4 cells in front of turret/gate anchors. ONE cheap raycast per
+  // candidate cell (outside every own turret muzzle >= muzzleR, corridor kept
+  // clear). No per-candidate BFS. Builds during PEACETIME only (never mid-raid).
+  // ---------------------------------------------------------------------
+  function baffleAnchorCells(col) {
+    // Anchors: gates (kind 2) today; turret cells (future fort_turret kind)
+    // get picked up automatically once structures.js adds them.
+    const out = [];
+    if (!S.world.blockGrid || !S.world.blockKind) return out;
+    for (const idx of col.blockCells) {
+      const k = S.world.blockKind[idx];
+      if (k !== 2 && k !== 6) continue; // 2 = gate, 6 = turret (future)
+      out.push(idx);
+    }
+    return out;
+  }
+  function baffleCellOk(col, x, y, muzzleR) {
+    const cols = S.world.cols, rows = S.world.rows;
+    if (x < 1 || y < 1 || x >= cols - 1 || y >= rows - 1) return false;
+    const idx = y * cols + x;
+    if (S.world.blockGrid[idx] !== 0) return false; // must be empty
+    if (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2) return false;
+    if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
+    // Outside every own turret/gate muzzle + corridor in front of the anchor
+    // LOS cone kept clear (one cheap pass over anchors).
+    const anchors = baffleAnchorCells(col);
+    for (let ai = 0; ai < anchors.length; ai++) {
+      const ax = (anchors[ai] % cols) + 0.5, ay = ((anchors[ai] / cols) | 0) + 0.5;
+      const dx = x + 0.5 - ax, dy = y + 0.5 - ay;
+      if (dx * dx + dy * dy < muzzleR * muzzleR) return false;
+    }
+    return true;
+  }
+  function stepBaffleMazes(dt) {
+    if (!riEnabled()) return;
+    const c = riCfg();
+    if (c.baffleEnabled === false) return;
+    const interval = Math.max(2.0, c.baffleBuildInterval !== undefined ? c.baffleBuildInterval : 20.0);
+    const muzzleR = Math.max(1.5, c.baffleTurretMuzzleR !== undefined ? c.baffleTurretMuzzleR : 2.0);
+    const maxCells = Math.max(1, c.baffleMaxPerColony !== undefined ? c.baffleMaxPerColony : 6);
+    const minLen = Math.max(2, c.baffleMinLen !== undefined ? c.baffleMinLen : 3);
+    const maxLen = Math.max(minLen, c.baffleMaxLen !== undefined ? c.baffleMaxLen : 5);
+    const offMin = Math.max(1, c.baffleOffsetMin !== undefined ? c.baffleOffsetMin : 2);
+    const offMax = Math.max(offMin, c.baffleOffsetMax !== undefined ? c.baffleOffsetMax : 4);
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const col = S.colonies[ci];
+      if (!col._threatBins) continue;
+      if (!techUnlocked(col, 'fort_maze')) continue;       // core engine guard
+      if (col.raidState) continue;                          // PEACETIME only
+      col._baffleTimer = (col._baffleTimer || 0) + dt;
+      if (col._baffleTimer < interval) continue;
+      col._baffleTimer = 0;
+      const bi = hottestThreatBin(col);
+      if (bi < 0) continue;
+      const anchors = baffleAnchorCells(col);
+      if (anchors.length === 0) continue;
+      const cols = S.world.cols;
+      const bearing = bi * (Math.PI / 4);
+      const ux = Math.cos(bearing), uy = Math.sin(bearing);
+      const px = -uy, py = ux; // perpendicular: wing runs across the threat path
+      // Deterministic anchor choice: nearest anchor to the hottest bearing ray.
+      let anchor = anchors[0], bestScore = Infinity;
+      for (let ai = 0; ai < anchors.length; ai++) {
+        const ax = (anchors[ai] % cols) + 0.5, ay = ((anchors[ai] / cols) | 0) + 0.5;
+        const dx = ax - col.home.x, dy = ay - col.home.y;
+        const along = dx * ux + dy * uy;
+        const across = Math.abs(dx * px + dy * py);
+        const sc = across * 2 + Math.abs(along - (S.CFG.sim.wallRingRadius || 11)) * 0.1;
+        if (sc < bestScore) { bestScore = sc; anchor = anchors[ai]; }
+      }
+      const axc = anchor % cols, ayc = (anchor / cols) | 0;
+      // Anchor facing = direction from home through the anchor (threat side).
+      const fdx = axc + 0.5 - col.home.x, fdy = ayc + 0.5 - col.home.y;
+      const fl = Math.hypot(fdx, fdy) || 1;
+      const fx = fdx / fl, fy = fdy / fl;
+      const offset = offMin + Math.floor(Math.random() * (offMax - offMin + 1));
+      const wingLen = minLen + Math.floor(Math.random() * (maxLen - minLen + 1));
+      let placed = 0;
+      for (let s = 0; s < wingLen && placed < maxCells; s++) {
+        const t = s - ((wingLen - 1) / 2); // centered wing
+        const cx = Math.round(axc + fx * offset + px * t);
+        const cy = Math.round(ayc + fy * offset + py * t);
+        if (!baffleCellOk(col, cx, cy, muzzleR)) continue;
+        if (S.placeBlockCell(col, cx, cy, false, 1)) {
+          placed++;
+          col._baffleBuilt = (col._baffleBuilt || 0) + 1;
+        }
+      }
+    }
+  }
+  S.stepBaffleMazes = stepBaffleMazes;
+
+  // ---------------------------------------------------------------------
+  // Anti-snowball hooks (spec §7). The core tech engine owns researchPts;
+  // these are guarded application points the lead wires after merge.
+  // ---------------------------------------------------------------------
+  // (d) Blueprint-steal discount: when raiders steal research from the victim,
+  //     apply +50% discount to the victim's ALREADY-UNLOCKED nodes (catch-up).
+  //     Core calls this with the victim colony; returns the cost multiplier
+  //     (0.5 = unlocked nodes cost half) and stores the window on the colony.
+  function applyBlueprintDiscount(victimCol, unlockedSet) {
+    if (!riEnabled() || !victimCol) return 1.0;
+    const unlocked = (unlockedSet && unlockedSet.size !== undefined)
+      ? unlockedSet
+      : (victimCol.tech && victimCol.tech.unlocked) || null;
+    if (!unlocked || unlocked.size === 0) return 1.0;
+    // Store a transient discount multiplier the core cost function reads.
+    victimCol._blueprintDiscountUntil = S.worldSimTime + 120.0; // 2-min catch-up window
+    victimCol._blueprintDiscount = 0.5; // +50% cheaper on unlocked nodes
+    return 0.5;
+  }
+  S.applyBlueprintDiscount = applyBlueprintDiscount;
+  // (e) Respawn tech seeding: on respawn in a mature world, seed a fresh colony
+  //     with min(2, medianUnlockedDepth) random low-tier nodes. Core calls this
+  //     right after createColony; guarded no-op until col.tech exists.
+  function seedRespawnTech(newCol) {
+    if (!riEnabled() || !newCol) return 0;
+    const t = newCol.tech;
+    if (!t || !t.unlocked || typeof t.unlocked.has !== 'function') return 0; // core guard
+    const depths = [];
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const ct = S.colonies[ci].tech;
+      if (!ct || !ct.unlocked) continue;
+      let d = 0;
+      for (const id of ct.unlocked) {
+        if (typeof S.techDepthOf === 'function') { try { d = Math.max(d, S.techDepthOf(id)); } catch (_) {} }
+      }
+      depths.push(d);
+    }
+    if (depths.length === 0) return 0;
+    depths.sort((a, b) => a - b);
+    const medDepth = depths[depths.length >> 1];
+    const seedN = Math.min(2, medDepth);
+    let seeded = 0;
+    for (let i = 0; i < seedN; i++) {
+      const lowTier = ['myco_lab', 'fort_watchtower', 'proj_sappers', 'brood_scout'];
+      const pick = lowTier[(Math.random() * lowTier.length) | 0];
+      if (!t.unlocked.has(pick)) { t.unlocked.add(pick); seeded++; }
+    }
+    return seeded;
+  }
+  S.seedRespawnTech = seedRespawnTech;
+
   function endColonyRaid(col, applyCooldown = true) {
     if (col.raidState) {
       const rs = col.raidState;
-      // Record raid outcome feedback as genome fitness pulses (attacker & defender)
+      // Record raid outcome feedback as genome fitness pulses (attacker & defender).
+      // FIX (spec §6): previously recordColonyOutcomePulse was called TWICE per outcome
+      // and nest-HP loss (>15%) awarded a POSITIVE +0.80 total (raided_retaliate +
+      // raidFailed). Now: exactly ONE pulse per outcome, nest-HP loss is NEGATIVE, and
+      // the defender's survived_raid pulse scales with how much HP the raid mobilized.
       if (S.CFG.sim.tacticsEnabled) {
+        const ri = S.CFG.sim.raidIntel || {};
+        const cap = S.clampNum(ri.pulseCap !== undefined ? ri.pulseCap : 1.5, -1.5, 1.5);
         const succeeded = (rs.deliveredTotal >= 10 || rs.stolenTotal >= 15);
         if (succeeded) {
-          S.recordColonyOutcomePulse(col, 0.55, 'raid_success');
-          S.recordColonyOutcomePulse(col, 0.30, 'raid_success');
+          S.recordColonyOutcomePulse(col, S.clampNum(ri.pulseAttackSuccess !== undefined ? ri.pulseAttackSuccess : 0.55, -cap, cap), 'raid_success');
         } else {
-          S.recordColonyOutcomePulse(col, -0.40, 'raid_failed');
-          S.recordColonyOutcomePulse(col, 0.25, 'raid_failed');
+          S.recordColonyOutcomePulse(col, -S.clampNum(ri.pulseAttackFail !== undefined ? ri.pulseAttackFail : 0.40, 0, cap), 'raid_failed');
         }
         const defCol = S.findLivingColonyById(rs.targetId);
         if (defCol) {
-          if (defCol.nestHp >= defCol.maxNestHp * 0.85) {
-            S.recordColonyOutcomePulse(defCol, 0.45, 'survived_raid');
-            S.recordColonyOutcomePulse(defCol, 0.30, 'survived_raid');
+          const nestLostFrac = 1.0 - S.clampNum(defCol.nestHp / Math.max(1, defCol.maxNestHp), 0, 1);
+          if (nestLostFrac > (1.0 - S.clampNum(ri.pulseNestHpFrac !== undefined ? ri.pulseNestHpFrac : 0.85, 0, 1))) {
+            // Defender lost >15% nest HP to the raid: NEGATIVE fitness pulse (bug fix).
+            S.recordColonyOutcomePulse(defCol, -S.clampNum(ri.pulseNestLoss !== undefined ? ri.pulseNestLoss : 0.55, 0, cap), 'raided_nest_loss');
           } else {
-            S.recordColonyOutcomePulse(defCol, 0.45, 'raided_retaliate');
-            S.recordColonyOutcomePulse(defCol, 0.35, 'raided_fortify');
+            // Survived: scale by how much combat HP the raid actually mobilized against
+            // the colony at raid start — defending a 5x raid is worth more than a nibble.
+            const survBase = S.clampNum(ri.pulseSurviveBase !== undefined ? ri.pulseSurviveBase : 0.20, 0, cap);
+            const survScale = S.clampNum(ri.pulseSurviveScale !== undefined ? ri.pulseSurviveScale : 0.80, 0, cap);
+            const mobilized = Math.max(0, rs.mobilizedHp || 0);
+            const defStrAtStart = Math.max(1, rs.defenderStrengthAtStart || 1);
+            const ratio = S.clampNum(mobilized / defStrAtStart, 0, 1.5);
+            const pulse = S.clampNum(survBase + survScale * ratio, -cap, cap);
+            S.recordColonyOutcomePulse(defCol, pulse, 'survived_raid');
           }
         }
       }
@@ -597,6 +1000,8 @@
           if (!defCol._intruders) defCol._intruders = [];
           defCol._intruders.push(S.warAntRef[i]);
           defCol.lastThreatAngle = Math.atan2(dy, dx);
+          // RAID-INTEL: O(1) threat-bearing histogram update for baffle mazes (spec §5).
+          threatBinUpdate(defCol, ax, ay);
         }
       }
     }
@@ -1524,6 +1929,7 @@
       } else if (col.raidState) {
         col.raidState.remaining -= dt;
         col.raidState.elapsed += dt;
+        raidMobilizeMaintenance(col); // spec §6: track mobilizedHp for the defense pulse
         const tCol = S.findLivingColonyById(col.raidState.targetId);
         const starveSatisfied = (col.raidState.reason !== 'aggression' && col.foodBank >= starveThresh);
         if (!tCol || col.raidState.remaining <= 0 || starveSatisfied) {
@@ -1577,10 +1983,21 @@
             const reason = starveTrigger ? 'starve' : 'aggression';
             const bestRaidFarm = pickBestEnemyFarmForRaid(tCol, col.home.x, col.home.y);
             const raidTargetType = bestRaidFarm ? (bestRaidFarm.isBlack ? 'black_farm' : 'farm') : 'nest';
+            // Stage-2 (spec §6): pick an objective INSIDE the victim (farm/lab/core)
+            // and record the defender's combat strength at raid start for the
+            // mobilized-HP-scaled survived_raid pulse.
+            const obj = riEnabled() ? pickRaidObjective(col, tCol) : null;
+            const defStrAtStart = riEnabled() ? colonyCombatStrength(tCol) : 0;
             col.raidState = {
               targetId: tCol.id,
               targetFarmId: bestRaidFarm ? bestRaidFarm.id : null,
               targetType: raidTargetType,
+              objectiveType: obj ? obj.objectiveType : null,
+              objectiveX: obj ? obj.objectiveX : null,
+              objectiveY: obj ? obj.objectiveY : null,
+              objectiveConfidence: obj ? obj.confidence : null,
+              mobilizedHp: 0,
+              defenderStrengthAtStart: defStrAtStart,
               remaining: Math.max(5, S.CFG.sim.raidDuration || 45),
               elapsed: 0,
               stolenTotal: 0,
@@ -1975,6 +2392,12 @@
         }
       }
     }
+    // RAID-INTEL coarse cadence (spec §5): threat-bin decay + peacetime baffle
+    // mazes. O(colonies) per frame; baffle placement is interval-gated inside.
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      threatBinsDecay(S.colonies[ci], dt);
+    }
+    stepBaffleMazes(dt);
     S._perf.warTargetMs += performance.now() - _tWt0;
     return structDmgMap;
   }
