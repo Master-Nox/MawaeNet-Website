@@ -1081,13 +1081,15 @@
 
   // ---------------------------------------------------------------- shaders
   const VS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
   in vec2 aPos;
   void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
   // Pass 1: domain-warped fBm smoke field (pheromones rendered via unified map in Pass 3a, never injected into razzmatazz smoke)
   const FIELD_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
 
   uniform vec2  uResolution;   // CSS pixels of viewport
   uniform float uCell;         // dither cell size in CSS pixels
@@ -1112,7 +1114,6 @@
   uniform float uWallFlow;     // deflection warp strength in uv units
   uniform float uWallFadeFloor;// ambient smoke floor multiplier near/behind walls
   uniform int   uHasWalls;     // 0 = fast path (no walls), 1 = wall-aware flow
-  uniform vec4  uNests[${MAX_COLONIES}];   // xy = CSS px (y-down), z = colonyIdx, w = population fraction
   out vec4 outColor;
 
   vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -1260,7 +1261,7 @@
 
   // Pass 2: Bayer-dithered palette / linear-space scalar ramp quantization
   const DITHER_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
   precision highp int;
 
   uniform sampler2D uField;
@@ -1273,20 +1274,15 @@
   uniform int   uPaletteCount;
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   vec3 toSrgb(vec3 c) {
@@ -1321,50 +1317,39 @@
     outColor = vec4(toSrgb(mix(uBackground, uWave, m)), 1.0);
   }`;
 
-  // Pass 3b: dither-grid-aligned food overlay (dull-green food blobs)
+  // Pass 3b-1: dither-grid-aligned ground overlay (spawners, farms, food blobs)
+  // Kept well under GLES 3.0 MAX_FRAGMENT_UNIFORM_VECTORS (224 min / 256 Adreno) by:
+  // - packing food vis + wither into uFoods.z and farm WH + pool + black + colIdx into uFarms/uFarmMeta
+  // - splitting loose seeds, heal beams, and acid projectiles into VFX_FS (Pass 3b-2)
   const OVERLAY_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
   precision highp int;
 
   uniform vec2  uResolution;           // CSS pixels
   uniform float uCellDevice;           // dither cell size in device px
   uniform float uCellCss;              // dither cell size in CSS px
   uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
-  uniform vec4  uFoods[${MAX_FOODS}];  // xy = CSS px (y-down), z = frac remaining, w = seed
-  uniform float uFoodVis[${MAX_FOODS}];// 0 = occluded by dense smoke, 1 = clear
-  uniform float uFoodWither[${MAX_FOODS}]; // 0 = fresh, >0 = withering: shrink/fade factor (1 -> 0)
+  uniform vec4  uFoods[${MAX_FOODS}];  // xy = CSS px (y-down), z = round(baseR*64) + effVis(0..0.998), w = seed
   uniform int   uFoodCount;
   uniform vec3  uFoodColor;            // linear rgb
   uniform vec4  uSpawners[${MAX_SPAWNERS}]; // xy = CSS px (y-down), z = hasFood (0..1), w = seed
   uniform int   uSpawnerCount;
-  uniform vec4  uFarms[${MAX_FARMS}];  // xy = CSS px (y-down), z = poolFrac (0..1), w = seed
-  uniform vec4  uFarmMeta[${MAX_FARMS}]; // x = isBlack (0/1), y = hpFrac (0..1), z = productivity (0..1), w = colIdx
-  uniform vec2  uFarmWH[${MAX_FARMS}];   // farm footprint in CSS px (x = width, y = height)
+  uniform vec4  uFarms[${MAX_FARMS}];  // xy = CSS px (y-down), zw = footprint width/height in CSS px
+  uniform vec4  uFarmMeta[${MAX_FARMS}]; // x = isBlack*64 + colIdx + poolFrac(0..0.998), y = hpFrac, z = productivity, w = seed
   uniform int   uFarmCount;
-  uniform vec4  uSeeds[${MAX_SEEDS}];  // xy = CSS px (y-down), z = isBlack (0/1), w = seed
-  uniform int   uSeedCount;
   uniform vec3  uAntColors[${MAX_COLONIES}]; // linear rgb per colony
-  uniform vec4  uHealBeams[${MAX_HEAL_BEAMS}]; // xy = healer CSS px, zw = target CSS px (y-down)
-  uniform int   uHealBeamCount;
-  uniform vec4  uAcidProjs[${MAX_ACID_PROJS}]; // xy = CSS px (y-down), z = radius CSS px, w = splatFrac (0 = flying, >0 = impact splat)
-  uniform int   uAcidProjCount;
   uniform float uTime;
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   vec3 toSrgb(vec3 c) {
@@ -1415,13 +1400,16 @@
       vec4 fm = uFarms[i];
       vec4 meta = uFarmMeta[i];
       vec2 dp = cellPos - fm.xy;
-      bool isBlack = (meta.x > 0.5);
+      float metaXInt = floor(meta.x);
+      bool isBlack = (metaXInt >= 63.5);
+      int fColIdx = clamp(int(metaXInt - (isBlack ? 64.0 : 0.0) + 0.5), 0, ${MAX_COLONIES - 1});
+      float poolFrac = fract(meta.x);
       float hpFrac = clamp(meta.y, 0.0, 1.0);
       float prod = clamp(meta.z, 0.0, 1.0);
-      int fColIdx = clamp(int(meta.w + 0.5), 0, ${MAX_COLONIES - 1});
+      float fSeed = meta.w;
       // Farm footprint in CSS px (sim cells * cellSize)
-      float fw = max(8.0, uFarmWH[i].x);
-      float fh = max(8.0, uFarmWH[i].y);
+      float fw = max(8.0, fm.z);
+      float fh = max(8.0, fm.w);
       vec2 half2 = vec2(fw, fh) * 0.5;
       if (abs(dp.x) > half2.x * 1.3 || abs(dp.y) > half2.y * 1.3) continue;
       vec2 adp = abs(dp);
@@ -1430,11 +1418,11 @@
       float edgeY = 1.0 - adp.y / max(half2.y, 1.0);
       float cov = min(edgeX, edgeY);
       // subtle internal furrow rows for texture
-      float furrow = 0.04 * sin(dp.y * 0.9 + fm.w);
+      float furrow = 0.04 * sin(dp.y * 0.9 + fSeed);
       if (cov > furrow) {
         if (isBlack) {
-          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + dp.x * 0.4 + fm.w);
-          vec3 coreCol = mix(vec3(0.06, 0.015, 0.11), vec3(0.18, 0.05, 0.28), shimmer * 0.55 + fm.z * 0.45);
+          float shimmer = 0.5 + 0.5 * sin(uTime * 4.5 + dp.x * 0.4 + fSeed);
+          vec3 coreCol = mix(vec3(0.06, 0.015, 0.11), vec3(0.18, 0.05, 0.28), shimmer * 0.55 + poolFrac * 0.45);
           vec3 edgeCol = mix(vec3(0.32, 0.08, 0.54), vec3(0.64, 0.26, 0.90), shimmer);
           if (cov > 0.30 + (t - 0.5) * 0.16) {
             outLinear = mix(vec3(0.16, 0.10, 0.12), coreCol, 0.35 + 0.65 * prod);
@@ -1459,17 +1447,14 @@
       }
     }
 
-    // --- 1. Food blobs (dull green, lumpy, shrinking with remaining amount)
+    // --- 1. Food blobs (dull green, lumpy, shrinking with remaining amount + wither)
     float bestFoodCov = 0.0;
     for (int i = 0; i < ${MAX_FOODS}; i++) {
       if (i >= uFoodCount) break;
       vec4 fd = uFoods[i];
-      if (fd.z <= 0.0) continue;
-      float vis = uFoodVis[i];
-      if (vis <= 0.01) continue;
-      float wf = uFoodWither[i]; // >0 while withering: shrink + fade out
-      float witherScale = (wf > 0.0) ? clamp(1.0 - wf, 0.05, 1.0) : 1.0;
-      float baseR = mix(7.0, 22.0, sqrt(clamp(fd.z, 0.0, 1.0))) * witherScale;
+      float baseR = floor(fd.z) / 64.0;
+      float effVis = fract(fd.z);
+      if (baseR <= 0.01 || effVis <= 0.01) continue;
       vec2 dp = cellPos - fd.xy;
       float maxR = baseR * 1.32;
       if (abs(dp.x) > maxR || abs(dp.y) > maxR) continue;
@@ -1479,8 +1464,7 @@
                  + 0.18 * sin(ang * 3.0 + fd.w)
                  + 0.12 * cos(ang * 5.0 - fd.w * 1.7);
       float r = baseR * lump;
-      float cov = (1.0 - dist / max(r, 1.0)) * vis;
-      if (wf > 0.0) cov *= clamp(1.0 - wf * 0.85, 0.0, 1.0);
+      float cov = (1.0 - dist / max(r, 1.0)) * effVis;
       if (cov > bestFoodCov) bestFoodCov = cov;
     }
 
@@ -1493,6 +1477,56 @@
         alpha = 1.0;
       }
     }
+
+    if (alpha < 0.5) discard;
+    outColor = vec4(toSrgb(outLinear), alpha);
+  }`;
+
+  // Pass 3b-2: dither-grid-aligned loose seeds, healing beams, and acid projectiles/splats
+  const VFX_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+
+  uniform vec2  uResolution;           // CSS pixels
+  uniform float uCellDevice;           // dither cell size in device px
+  uniform float uCellCss;              // dither cell size in CSS px
+  uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
+  uniform vec4  uSeeds[${MAX_SEEDS}];  // xy = CSS px (y-down), z = isBlack (0/1), w = seed
+  uniform int   uSeedCount;
+  uniform vec4  uHealBeams[${MAX_HEAL_BEAMS}]; // xy = healer CSS px, zw = target CSS px (y-down)
+  uniform int   uHealBeamCount;
+  uniform vec4  uAcidProjs[${MAX_ACID_PROJS}]; // xy = CSS px (y-down), z = radius CSS px, w = splatFrac (0 = flying, >0 = impact splat)
+  uniform int   uAcidProjCount;
+  uniform float uTime;
+  out vec4 outColor;
+
+  float threshold(vec2 cell) {
+    ivec2 c = ivec2(mod(cell, 8.0));
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
+  }
+
+  vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
+    vec2 screenPosDown = vec2(
+      (cell.x + 0.5) * uCellCss,
+      uResolution.y - (cell.y + 0.5) * uCellCss
+    );
+    vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
+    float t = threshold(cell);
+
+    vec3 outLinear = vec3(0.0);
+    float alpha = 0.0;
 
     // --- 1b. Loose dropped SEEDS on the ground (normal olive-gold pip, BLACK spider seed violet-obsidian diamond)
     for (int i = 0; i < ${MAX_SEEDS}; i++) {
@@ -1593,7 +1627,8 @@
   //        - worker: 0
   //   w  = isRaider*32 + isGuard*16 + isSoldier*8 + isHealer*4 + carry*2 + dmgFrac*0.99
   const ANT_VS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
   in vec2 aCorner;
   in vec4 aAnt;
   uniform vec2  uResolution;           // CSS pixels
@@ -1625,7 +1660,7 @@
   }`;
 
   const ANT_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
   precision highp int;
 
   uniform vec2  uResolution;           // CSS pixels
@@ -1637,20 +1672,15 @@
   flat in vec4  vAnt;
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   vec3 toSrgb(vec3 c) {
@@ -1797,7 +1827,8 @@
 
   // Pass 3a: colony blocks + nest mounds — drawn UNDER ants/food so traffic visibly converges on them.
   const NEST_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
 
   uniform vec2  uResolution;           // CSS pixels
   uniform float uCellDevice;
@@ -1806,9 +1837,7 @@
   uniform vec3  uSelAnt;               // xy = selected ant world CSS px (y-down), z = active (>0.5)
   uniform int   uNestCount;
   uniform vec4  uNests[${MAX_COLONIES}]; // xy = CSS px (y-down), z = colonyIdx, w = population fraction
-  uniform float uNestAggro[${MAX_COLONIES}]; // 0..1 per-colony aggression meter
-  uniform float uNestAllied[${MAX_COLONIES}]; // 1.0 if colony is in active temporary alliance
-  uniform float uNestTactic[${MAX_COLONIES}]; // FEATURE 4b: dominant tactic idx (0..5, -1 = none)
+  uniform vec3  uNestMeta[${MAX_COLONIES}]; // x = aggro (0..1), y = allied (0/1), z = dominant tactic idx (0..5, -1 = none)
   uniform int   uHoverColony;            // hovered colony index in uNests (-1 = none)
   uniform int   uHubCount;
   uniform vec4  uHubs[${MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
@@ -1821,20 +1850,15 @@
   uniform float uSimCellSize;          // world.cellSize in CSS px
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   vec3 toSrgb(vec3 c) {
@@ -1968,7 +1992,8 @@
       float r = mix(13.0, 26.0, clamp(n.w, 0.0, 1.0));   // mound grows with population
       vec3 col = uAntColors[clamp(int(n.z + 0.5), 0, ${MAX_COLONIES - 1})];
       // FEATURE 4b: nest pulse-rate modulation keyed to dominant tactic
-      float tac = uNestTactic[i];
+      vec3 nmeta = uNestMeta[i];
+      float tac = nmeta.z;
       if (tac >= -0.5) {
         float tacIdx = clamp(tac, 0.0, 5.0);
         float pulseRate = 1.2 + tacIdx * 0.9;          // 1.2 .. 5.7 Hz
@@ -1986,7 +2011,7 @@
         }
       }
       // Subtle pixel-art aggression meter bar just below the nest mound when aggression > 0.02
-      float aggr = clamp(uNestAggro[i], 0.0, 1.0);
+      float aggr = clamp(nmeta.x, 0.0, 1.0);
       if (aggr > 0.02) {
         float barY = r + max(5.0, uCellCss);
         float barHalfW = 14.0;
@@ -2004,7 +2029,7 @@
         }
       }
       // Subtle alliance badge above nest mound when colony is in an active temporary boss alliance
-      if (uNestAllied[i] > 0.5) {
+      if (nmeta.y > 0.5) {
         vec2 adp = dp - vec2(0.0, -(r + max(7.0, uCellCss * 1.15)));
         float diamond = abs(adp.x) + abs(adp.y);
         float aPulse = 0.78 + 0.22 * sin(uTime * 5.2);
@@ -2050,7 +2075,8 @@
 
   // Pass 2b: solid user-drawn walls (neutral gray ridges, never drift)
   const WALL_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
 
   uniform vec2      uResolution;
   uniform float     uCellDevice;
@@ -2060,20 +2086,15 @@
   uniform vec3      uWallTints[${MAX_COLONIES}]; // linear rgb per colony (claim tint)
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   void main() {
@@ -2120,7 +2141,7 @@
 
   // Pass 3b3: giant black glitch-effect boss spider + mini-bosses (only runs when spider event is active)
   const SPIDER_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
   precision highp int;
 
   uniform vec2  uResolution;
@@ -2137,20 +2158,15 @@
   uniform int   uMiniCount;
   out vec4 outColor;
 
-  const float bayer8[64] = float[64](
-      0., 48., 12., 60.,  3., 51., 15., 63.,
-     32., 16., 44., 28., 35., 19., 47., 31.,
-      8., 56.,  4., 52., 11., 59.,  7., 55.,
-     40., 24., 36., 20., 43., 27., 39., 23.,
-      2., 50., 14., 62.,  1., 49., 13., 61.,
-     34., 18., 46., 30., 33., 17., 45., 29.,
-     10., 58.,  6., 54.,  9., 57.,  5., 53.,
-     42., 26., 38., 22., 41., 25., 37., 21.
-  );
-
   float threshold(vec2 cell) {
     ivec2 c = ivec2(mod(cell, 8.0));
-    return bayer8[c.y * 8 + c.x] / 64.0;
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
   }
 
   float hash12(vec2 p) {
@@ -2363,7 +2379,8 @@
 
   // Pass 3c: lightweight fullscreen blit for low-res dither-cell overlay FBO
   const BLIT_FS = `#version 300 es
-  precision mediump float;
+  precision highp float;
+  precision highp int;
   uniform sampler2D uOverlay;
   uniform ivec2 uFieldSize;
   uniform float uCellDevice;
@@ -2385,23 +2402,37 @@
     return diff;
   }
 
-  function compile(gl, type, src) {
+  function compile(gl, type, src, progName = 'unknown') {
     const sh = gl.createShader(type);
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      console.error('shader compile failed:', gl.getShaderInfoLog(sh));
+      const log = String(gl.getShaderInfoLog(sh) || 'empty-shader-log').trim();
+      const stage = (type === gl.VERTEX_SHADER) ? 'VS' : 'FS';
+      console.error('shader compile failed [' + progName + ':' + stage + ']:', log);
+      try {
+        if (window.__mawaeDiag) {
+          if (!window.__mawaeDiag.shaderErrors) window.__mawaeDiag.shaderErrors = [];
+          window.__mawaeDiag.shaderErrors.push({ prog: progName, stage, log: log.slice(0, 400) });
+          window.__mawaeDiag.errs.push('SHADER ' + progName + ':' + stage + ' ' + log.slice(0, 180));
+        }
+      } catch (_) {}
       gl.deleteShader(sh);
       return null;
     }
     return sh;
   }
 
-  function buildProgram(gl, fragSrc, vertSrc = VS, attribs = [[0, 'aPos']]) {
-    const vs = compile(gl, gl.VERTEX_SHADER, vertSrc);
-    const fs = compile(gl, gl.FRAGMENT_SHADER, fragSrc);
+  function buildProgram(gl, fragSrc, vertSrc = VS, attribs = [[0, 'aPos']], progName = 'unknown') {
+    const vs = compile(gl, gl.VERTEX_SHADER, vertSrc, progName);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, fragSrc, progName);
     const prog = gl.createProgram();
-    if (!vs || !fs || !prog) return null;
+    if (!vs || !fs || !prog) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      if (prog) gl.deleteProgram(prog);
+      return null;
+    }
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     for (const [loc, name] of attribs) gl.bindAttribLocation(prog, loc, name);
@@ -2409,7 +2440,15 @@
     gl.deleteShader(vs);
     gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.error('program link failed:', gl.getProgramInfoLog(prog));
+      const log = String(gl.getProgramInfoLog(prog) || 'empty-program-log').trim();
+      console.error('program link failed [' + progName + ']:', log);
+      try {
+        if (window.__mawaeDiag) {
+          if (!window.__mawaeDiag.shaderErrors) window.__mawaeDiag.shaderErrors = [];
+          window.__mawaeDiag.shaderErrors.push({ prog: progName, stage: 'LINK', log: log.slice(0, 400) });
+          window.__mawaeDiag.errs.push('LINK ' + progName + ' ' + log.slice(0, 180));
+        }
+      } catch (_) {}
       gl.deleteProgram(prog);
       return null;
     }
@@ -2572,7 +2611,7 @@
   const LIVE_EVENT_CAP = 50;
   // DIAG: self-capture harness — records render-path state + errors so a black
   // canvas can be diagnosed from a screenshot of the events panel.
-  window.__mawaeDiag = { errs: [], lost: 0, restored: 0, shaderFail: null };
+  window.__mawaeDiag = { errs: [], lost: 0, restored: 0, shaderFail: null, shaderErrors: [], failedProgs: [], glLimits: null };
   window.addEventListener('error', (e) => {
     try {
       window.__mawaeDiag.errs.push('ERR: ' + (e.message || '?') + ' @' + (e.filename || '?').split('/').pop() + ':' + (e.lineno || '?'));
@@ -2824,18 +2863,52 @@
     try { window.__mawaeDiag.restored++; } catch (_) {}
   }, false);
 
-  const fieldProg = buildProgram(gl, FIELD_FS);
-  const ditherProg = buildProgram(gl, DITHER_FS);
-  const overlayProg = buildProgram(gl, OVERLAY_FS);
-  const antProg = buildProgram(gl, ANT_FS, ANT_VS, [[0, 'aCorner'], [1, 'aAnt']]);
-  const nestProg = buildProgram(gl, NEST_FS);
-  const wallProg = buildProgram(gl, WALL_FS);
-  const spiderProg = buildProgram(gl, SPIDER_FS);
-  const blitProg = buildProgram(gl, BLIT_FS);
-  if (!fieldProg || !ditherProg || !overlayProg || !antProg || !wallProg || !blitProg) {
+  try {
+    if (window.__mawaeDiag) {
+      window.__mawaeDiag.glLimits = {
+        maxFragUniVecs: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS),
+        maxFragUniComps: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_COMPONENTS),
+        maxVertUniVecs: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
+        maxTexUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS),
+        maxTexSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        renderer: gl.getParameter(gl.RENDERER),
+        version: gl.getParameter(gl.VERSION)
+      };
+    }
+  } catch (_) {}
+
+  const fieldProg = buildProgram(gl, FIELD_FS, VS, [[0, 'aPos']], 'fieldProg');
+  const ditherProg = buildProgram(gl, DITHER_FS, VS, [[0, 'aPos']], 'ditherProg');
+  const overlayProg = buildProgram(gl, OVERLAY_FS, VS, [[0, 'aPos']], 'overlayProg');
+  const vfxProg = buildProgram(gl, VFX_FS, VS, [[0, 'aPos']], 'vfxProg');
+  const antProg = buildProgram(gl, ANT_FS, ANT_VS, [[0, 'aCorner'], [1, 'aAnt']], 'antProg');
+  const nestProg = buildProgram(gl, NEST_FS, VS, [[0, 'aPos']], 'nestProg');
+  const wallProg = buildProgram(gl, WALL_FS, VS, [[0, 'aPos']], 'wallProg');
+  const spiderProg = buildProgram(gl, SPIDER_FS, VS, [[0, 'aPos']], 'spiderProg');
+  const blitProg = buildProgram(gl, BLIT_FS, VS, [[0, 'aPos']], 'blitProg');
+  const _failedProgs = [
+    ['fieldProg', fieldProg],
+    ['ditherProg', ditherProg],
+    ['overlayProg', overlayProg],
+    ['vfxProg', vfxProg],
+    ['antProg', antProg],
+    ['nestProg', nestProg],
+    ['wallProg', wallProg],
+    ['spiderProg', spiderProg],
+    ['blitProg', blitProg]
+  ].filter(([, p]) => !p).map(([name]) => name);
+  if (_failedProgs.length > 0) {
     window.__noGl = true;
-    try { window.__mawaeDiag.shaderFail = 'shader-compile/link failed'; } catch (_) {}
-    console.warn('MawaeNet sim: WebGL2 shaders failed, falling back to canvas-2D');
+    window.__noGlReason = 'shader-fail:' + _failedProgs.join(',');
+    try {
+      if (window.__mawaeDiag) {
+        window.__mawaeDiag.failedProgs = _failedProgs;
+        const firstErr = window.__mawaeDiag.shaderErrors && window.__mawaeDiag.shaderErrors[0];
+        window.__mawaeDiag.shaderFail = _failedProgs.join(',') +
+          (firstErr ? ' [' + firstErr.stage + ': ' + firstErr.log.slice(0, 160) + ']' : '');
+      }
+    } catch (_) {}
+    console.warn('MawaeNet sim: WebGL2 shaders failed (' + _failedProgs.join(', ') + '), falling back to canvas-2D');
     var _oldC = canvas;
     var _newC = document.createElement('canvas');
     host.replaceChild(_newC, _oldC);
@@ -4136,21 +4209,16 @@
   const _lastRenderSync = { simTotal: 0, renderedTotal: 0, perColony: [] };
   const antColorData = new Float32Array(MAX_COLONIES * 3);
   const foodData = new Float32Array(MAX_FOODS * 4);
-  const foodVisData = new Float32Array(MAX_FOODS);
-  const foodWitherData = new Float32Array(MAX_FOODS);
   const spawnerData = new Float32Array(MAX_SPAWNERS * 4);
   const farmData = new Float32Array(MAX_FARMS * 4);
   const farmMetaData = new Float32Array(MAX_FARMS * 4);
-  const farmWHData = new Float32Array(MAX_FARMS * 2);
   const seedData = new Float32Array(MAX_SEEDS * 4);
   let nextSpawnerId = 1;
   let nextSeedId = 1;
   let nextFarmId = 1;
   const _farmMetrics = { planted: 0, blackPlanted: 0, withered: 0, destroyed: 0, totalTends: 0, totalRepairs: 0 };
   const nestData = new Float32Array(MAX_COLONIES * 4);
-  const nestAggroData = new Float32Array(MAX_COLONIES);
-  const nestAlliedData = new Float32Array(MAX_COLONIES);
-  const nestTacticData = new Float32Array(MAX_COLONIES);
+  const nestMetaData = new Float32Array(MAX_COLONIES * 3);
   let hoveredColonyId = null;
   function getHoveredColonyIndex() {
     if (hoveredColonyId === null) return -1;
@@ -15547,18 +15615,25 @@
     for (let i = 0; i < world.foods.length && foodCount < MAX_FOODS; i++) {
       const fd = world.foods[i];
       if (fd.amount <= 0) continue;
-      const o = foodCount << 2;
-      foodData[o]     = fd.x * cellSize;
-      foodData[o + 1] = viewH - fd.y * cellSize;
-      foodData[o + 2] = clampNum(fd.amount / Math.max(1, fd.maxAmount), 0, 1);
-      foodData[o + 3] = fd.seed;
       // Food renders under smoke: dense ambient smoke or painted ink occludes food
       const cover = smokeAt(fd.x, fd.y);
       const tCov = clampNum((cover - 0.52) / (0.85 - 0.52), 0, 1);
-      foodVisData[foodCount] = 1.0 - smoothstep(tCov);
-      foodWitherData[foodCount] = fd.withering
+      const vis = 1.0 - smoothstep(tCov);
+      if (vis <= 0.01) continue;
+      const wf = fd.withering
         ? clampNum(1.0 - (fd.witherLeft || 0) / Math.max(0.5, CFG.sim.naturalFoodWitherFade), 0, 1)
         : 0.0;
+      const frac = clampNum(fd.amount / Math.max(1, fd.maxAmount), 0, 1);
+      const witherScale = wf > 0 ? clampNum(1.0 - wf, 0.05, 1.0) : 1.0;
+      const baseR = (7.0 + (22.0 - 7.0) * Math.sqrt(frac)) * witherScale;
+      const effVis = vis * (wf > 0 ? clampNum(1.0 - wf * 0.85, 0, 1) : 1.0);
+      if (effVis <= 0.01) continue;
+      const o = foodCount << 2;
+      foodData[o]     = fd.x * cellSize;
+      foodData[o + 1] = viewH - fd.y * cellSize;
+      // Pack baseR (1/64 px resolution in integer part) + effVis (0..0.998 in fractional part)
+      foodData[o + 2] = Math.round(clampNum(baseR, 0.05, 63.0) * 64.0) + clampNum(effVis, 0.0, 0.998);
+      foodData[o + 3] = fd.seed;
       foodCount++;
     }
 
@@ -15613,17 +15688,16 @@
       const fm = world.farms[i];
       if (fm.hp <= 0) continue;
       const fo = farmCount << 2;
+      const fColIdx = (fm.ownerColIdx >= 0 ? fm.ownerColIdx : 0) % MAX_COLONIES;
+      const poolFrac = clampNum(fm.pool / Math.max(1, fm.poolMax), 0, 0.998);
       farmData[fo]     = fm.x * cellSize;
       farmData[fo + 1] = viewH - fm.y * cellSize;
-      farmData[fo + 2] = clampNum(fm.pool / Math.max(1, fm.poolMax), 0, 1);
-      farmData[fo + 3] = fm.seed;
-      farmMetaData[fo]     = fm.isBlack ? 1.0 : 0.0;
+      farmData[fo + 2] = (fm.w || 3) * cellSize;
+      farmData[fo + 3] = (fm.h || 3) * cellSize;
+      farmMetaData[fo]     = (fm.isBlack ? 64.0 : 0.0) + fColIdx + poolFrac;
       farmMetaData[fo + 1] = clampNum(fm.hp / Math.max(1, fm.maxHp), 0, 1);
       farmMetaData[fo + 2] = clampNum(fm.productivity, 0, 1);
-      farmMetaData[fo + 3] = (fm.ownerColIdx >= 0 ? fm.ownerColIdx : 0) % MAX_COLONIES;
-      const fwo = farmCount << 1;
-      farmWHData[fwo]     = (fm.w || 3) * cellSize;
-      farmWHData[fwo + 1] = (fm.h || 3) * cellSize;
+      farmMetaData[fo + 3] = fm.seed;
       farmCount++;
     }
 
@@ -15796,9 +15870,10 @@
       nestData[o + 2] = ci;
       const nestRefPop = (CFG.sim.maxAntsPerColony > 0 && Number.isFinite(CFG.sim.maxAntsPerColony)) ? CFG.sim.maxAntsPerColony : 320;
       nestData[o + 3] = clampNum(col.ants.length / nestRefPop, 0, 1);
-      nestAggroData[nestCount] = clampNum(col.aggression || 0, 0, 1);
-      nestAlliedData[nestCount] = col._alliedWithBoss ? 1.0 : 0.0;
-      nestTacticData[nestCount] = dominantTacticIdx(col);
+      const nmo = nestCount * 3;
+      nestMetaData[nmo]     = clampNum(col.aggression || 0, 0, 1);
+      nestMetaData[nmo + 1] = col._alliedWithBoss ? 1.0 : 0.0;
+      nestMetaData[nmo + 2] = dominantTacticIdx(col);
       nestCount++;
       if (bkRender) {
         if (col._renderHubVer !== _blockGridVer || col._renderHubCols !== world.cols) {
@@ -15849,9 +15924,7 @@
     }
     gl.uniform1i(nu.uNestCount, nestCount);
     gl.uniform4fv(nu.uNests, nestData);
-    gl.uniform1fv(nu.uNestAggro, nestAggroData);
-    gl.uniform1fv(nu.uNestAllied, nestAlliedData);
-    gl.uniform1fv(nu.uNestTactic, nestTacticData);
+    gl.uniform3fv(nu.uNestMeta, nestMetaData);
     gl.uniform1i(nu.uHoverColony, getHoveredColonyIndex());
     gl.uniform1i(nu.uHubCount, hubCount);
     gl.uniform4fv(nu.uHubs, hubData);
@@ -15869,8 +15942,8 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     _perf.glDrawCalls++;
 
-    // Pass 3b: spawners + farms + food + loose seeds + healer beam + acid projectile overlay (quantized to dither grid) into overlayFbo
-    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0 || seedCount > 0 || healBeamCount > 0 || acidProjCount > 0) {
+    // Pass 3b-1: spawners + farms + food overlay (quantized to dither grid) into overlayFbo
+    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0) {
       gl.useProgram(overlayProg.program);
       const ou = overlayProg.uniforms;
       gl.uniform2f(ou.uResolution, size.w, size.h);
@@ -15878,24 +15951,34 @@
       gl.uniform1f(ou.uCellCss, size.cellCss);
       gl.uniform3f(ou.uCam, cam.x, cam.y, cam.zoom);
       gl.uniform4fv(ou.uFoods, foodData);
-      gl.uniform1fv(ou.uFoodVis, foodVisData);
-      gl.uniform1fv(ou.uFoodWither, foodWitherData);
       gl.uniform1i(ou.uFoodCount, foodCount);
       gl.uniform3fv(ou.uFoodColor, parseColor(CFG.sim.foodColor));
       gl.uniform4fv(ou.uSpawners, spawnerData);
       gl.uniform1i(ou.uSpawnerCount, spawnerCount);
       gl.uniform4fv(ou.uFarms, farmData);
       gl.uniform4fv(ou.uFarmMeta, farmMetaData);
-      gl.uniform2fv(ou.uFarmWH, farmWHData);
       gl.uniform1i(ou.uFarmCount, farmCount);
-      gl.uniform4fv(ou.uSeeds, seedData);
-      gl.uniform1i(ou.uSeedCount, seedCount);
       gl.uniform3fv(ou.uAntColors, antColorData);
-      gl.uniform4fv(ou.uHealBeams, healBeamData);
-      gl.uniform1i(ou.uHealBeamCount, healBeamCount);
-      gl.uniform4fv(ou.uAcidProjs, acidProjData);
-      gl.uniform1i(ou.uAcidProjCount, acidProjCount);
       gl.uniform1f(ou.uTime, anim.time);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      _perf.glDrawCalls++;
+    }
+
+    // Pass 3b-2: loose seeds + healer beams + acid projectiles/splats into overlayFbo
+    if (seedCount > 0 || healBeamCount > 0 || acidProjCount > 0) {
+      gl.useProgram(vfxProg.program);
+      const vu = vfxProg.uniforms;
+      gl.uniform2f(vu.uResolution, size.w, size.h);
+      gl.uniform1f(vu.uCellDevice, 1.0);
+      gl.uniform1f(vu.uCellCss, size.cellCss);
+      gl.uniform3f(vu.uCam, cam.x, cam.y, cam.zoom);
+      gl.uniform4fv(vu.uSeeds, seedData);
+      gl.uniform1i(vu.uSeedCount, seedCount);
+      gl.uniform4fv(vu.uHealBeams, healBeamData);
+      gl.uniform1i(vu.uHealBeamCount, healBeamCount);
+      gl.uniform4fv(vu.uAcidProjs, acidProjData);
+      gl.uniform1i(vu.uAcidProjCount, acidProjCount);
+      gl.uniform1f(vu.uTime, anim.time);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       _perf.glDrawCalls++;
     }
@@ -18822,6 +18905,12 @@
     const pt = document.getElementById('perf-tracker');
     if (pt) pt.style.display = 'none';
     window.__noGl = true;
+    window.__noGlReason = 'no-webgl2-context';
+    try {
+      if (window.__mawaeDiag && !window.__mawaeDiag.shaderFail) {
+        window.__mawaeDiag.shaderFail = 'no-webgl2-context';
+      }
+    } catch (_) {}
   }
 })();
 
@@ -19039,10 +19128,13 @@
         return null;
       }
     };
-    // DIAG: fallback path has no events panel; record the reason we're here.
+    // DIAG: fallback path has no events panel; record the failing shader name / reason we're here.
     try {
       if (window.__mawaeDiag) {
-        window.__mawaeDiag.shaderFail = window.__mawaeDiag.shaderFail || (window.__noGl ? 'no-webgl2-or-shader-fail' : 'unknown');
+        const failProgs = window.__mawaeDiag.failedProgs;
+        const failName = (failProgs && failProgs.length) ? failProgs.join(',') : null;
+        window.__mawaeDiag.shaderFail = window.__mawaeDiag.shaderFail || failName || window.__noGlReason || (window.__noGl ? 'no-webgl2-or-shader-fail' : 'unknown');
+        window.__mawaeDiag.fallbackReason = window.__mawaeDiag.shaderFail;
         window.__mawaeDiag._fb = true;
       }
     } catch (_) {}
