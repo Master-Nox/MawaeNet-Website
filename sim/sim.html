@@ -15533,6 +15533,7 @@
   function frame(nowMs) {
     const _tFrame0 = performance.now();
     raf = 0;
+    try { if (window.__mawaeDiag) window.__mawaeDiag._fbBeat = nowMs; } catch (_) {}
     if (!visible || document.hidden) return;
     inFrame = true;
     // Snapshot _perf counters before this frame so rolling tracker deltas are immune to external _perf.reset()
@@ -18084,6 +18085,7 @@
     function fbFrame(nowMs) {
       raf = 0;
       if (!visible || document.hidden) return;
+      try { if (window.__mawaeDiag) window.__mawaeDiag._fbBeat = nowMs; } catch (_) {}
       const dt = last ? clampNum((nowMs - last) / 1000, 0.0005, 0.05) : 1 / 60;
       last = nowMs;
       t += dt * CFG.sim.simSpeed;
@@ -18224,15 +18226,30 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
 
 <script>
 /* ==========================================================================
-   MawaeNet — DIAG watchdog (independent of the main sim IIFE)
-   If the main loop dies (exception in init or frame()), the in-frame diag
-   stops updating __mawaeDiag._lastReport. This block notices the stale
-   timestamp and appends a diagnostic line straight into the events panel,
-   so a black canvas is still self-reporting without devtools.
+   MawaeNet — DIAG watchdog + visible self-report overlay
+   Independent of the main sim IIFE. If the main loop dies (exception in
+   init or frame()), the in-frame diag stops updating __mawaeDiag._lastReport
+   (WebGL path) or __mawaeDiag._fbBeat (fallback path). This block notices
+   the stale heartbeat and appends a diagnostic row into the events panel
+   AND paints a small fixed overlay so the state is visible on ANY render
+   path — including the 2D fallback where the events panel is hidden.
    ========================================================================== */
 (function () {
   'use strict';
-  var lastLine = '';
+  var overlay = null, lastLine = '';
+  function clearOverlay() {
+    if (overlay) { try { overlay.remove(); } catch (_) {} overlay = null; }
+  }
+  function ensureOverlay() {
+    if (overlay && document.body.contains(overlay)) return overlay;
+    overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:99999;' +
+      'max-width:520px;padding:8px 12px;background:rgba(10,2,8,0.85);color:#ffb020;' +
+      'font:12px/1.5 monospace;border:1px solid #ffb020;border-radius:6px;' +
+      'pointer-events:none;white-space:pre-wrap;word-break:break-word;';
+    document.body.appendChild(overlay);
+    return overlay;
+  }
   setInterval(function () {
     try {
       if (document.hidden) return;
@@ -18242,9 +18259,13 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
       if (!d) {
         line = 'DIAG watchdog: init died before diag setup';
       } else if (d._fb) {
-        return; // 2D fallback path: events panel not expected
+        if (d._fbBeat && nowMs - d._fbBeat < 6000) { clearOverlay(); return; } // fallback healthy
+        line = 'DIAG watchdog: FALLBACK loop silent' +
+          (d.errs && d.errs.length ? ' errs:' + d.errs.length : '') +
+          ' shaderFail:' + (d.shaderFail || '?');
       } else if (d._lastReport && nowMs - d._lastReport < 6000) {
-        return; // main loop alive and reporting
+        clearOverlay(); // WebGL path healthy
+        return;
       } else {
         var W = window.smokeWorld;
         line = 'DIAG watchdog: loop silent' +
@@ -18255,19 +18276,21 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
       if (line === lastLine) return;
       lastLine = line;
       var body = document.getElementById('events-body');
-      if (!body) return;
-      var row = document.createElement('div');
-      row.className = 'ev-row';
-      var dot = document.createElement('span');
-      dot.className = 'insp-chip ev-dot';
-      dot.style.background = '#ffb020';
-      var txt = document.createElement('span');
-      txt.className = 'ev-text';
-      txt.textContent = line;
-      row.appendChild(dot);
-      row.appendChild(txt);
-      body.insertBefore(row, body.firstChild);
-      while (body.children.length > 12) body.removeChild(body.lastChild);
+      if (body) {
+        var row = document.createElement('div');
+        row.className = 'ev-row';
+        var dot = document.createElement('span');
+        dot.className = 'insp-chip ev-dot';
+        dot.style.background = '#ffb020';
+        var txt = document.createElement('span');
+        txt.className = 'ev-text';
+        txt.textContent = line;
+        row.appendChild(dot);
+        row.appendChild(txt);
+        body.insertBefore(row, body.firstChild);
+        while (body.children.length > 12) body.removeChild(body.lastChild);
+      }
+      ensureOverlay().textContent = line;
     } catch (_) { /* never throw from the watchdog */ }
   }, 4000);
 })();
