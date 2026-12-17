@@ -227,6 +227,7 @@
     pointer-events: none;
     max-height: calc(100vh - 24px);
   }
+  #inspector.collapsed { display: none; }
   #inspector-toggle {
     height: 32px; padding: 0 10px;
     display: inline-flex; align-items: center; gap: 6px;
@@ -246,6 +247,50 @@
     background: rgba(227, 37, 107, 0.25);
     border-color: rgba(227, 37, 107, 0.85);
   }
+  /* Events: own toggle + panel. Toggle sits below the Colonies button; panel appears
+     below the toggle (colonies closed) or to the right of the colonies panel (both open). */
+  #events-toggle {
+    position: fixed; top: 50px; left: 12px; z-index: 10;
+    height: 32px; padding: 0 10px;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer;
+    background: rgba(21, 4, 17, 0.88);
+    border: 1px solid rgba(227, 37, 107, 0.48);
+    border-radius: 6px;
+    color: #ffd9e5;
+    font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0.08em; text-transform: uppercase;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+    pointer-events: auto;
+    transition: background 0.15s, border-color 0.15s, left 0.2s ease, top 0.2s ease;
+  }
+  #events-toggle:hover {
+    background: rgba(227, 37, 107, 0.25);
+    border-color: rgba(227, 37, 107, 0.85);
+  }
+  #events-panel {
+    position: fixed; top: 88px; left: 12px; z-index: 10;
+    width: 340px; padding: 10px;
+    box-sizing: border-box;
+    background: rgba(21, 4, 17, 0.90);
+    border: 1px solid rgba(227, 37, 107, 0.48);
+    border-radius: 6px;
+    color: #ffd9e5;
+    font: 500 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+    user-select: none;
+    pointer-events: auto;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+    display: flex; flex-direction: column; gap: 8px;
+    overflow-y: auto;
+    max-height: calc(100vh - 120px);
+    transition: left 0.2s ease, top 0.2s ease;
+  }
+  #events-panel.collapsed { display: none; }
+  /* Both open: events moves to the right of the colonies panel */
+  body.colonies-open.events-open #events-toggle { left: 464px; top: 12px; }
+  body.colonies-open.events-open #events-panel { left: 464px; top: 50px; }
   #inspector-panel {
     width: 440px; padding: 10px;
     box-sizing: border-box;
@@ -328,11 +373,6 @@
   }
   .insp-btn:hover { background: rgba(227, 37, 107, 0.28); border-color: #e3256b; color: #fff; }
   .insp-btn.active { background: rgba(227, 37, 107, 0.45); border-color: #e3256b; color: #fff; }
-  .insp-cam-footer {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    font-size: 10px; opacity: 0.78; border-top: 1px solid rgba(227, 37, 107, 0.24);
-    padding-top: 5px;
-  }
   .insp-nav {
     display: flex; align-items: center; gap: 6px;
     padding-bottom: 5px;
@@ -439,7 +479,7 @@
   }
   .ev-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 2px; }
   .ev-text {
-    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0; white-space: normal; word-break: break-word;
     opacity: 0.92;
   }
   .ev-t {
@@ -680,12 +720,20 @@
     <div id="inspector-body">
       <div class="insp-empty">Loading leaderboard...</div>
     </div>
-    <div class="insp-cam-footer">
-      <span id="insp-cam-readout">Zoom 1.00x</span>
-      <button type="button" class="insp-btn" id="insp-cam-reset" style="flex:0 0 auto;padding:2px 7px;" title="Reset camera (0, R, or double-click empty space)">Reset view</button>
-    </div>
   </div>
 </aside>
+<button id="events-toggle" type="button" title="Toggle notable events feed" aria-expanded="false">
+  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true">
+    <rect x="2" y="2" width="12" height="2"/><rect x="2" y="6" width="12" height="2"/>
+    <rect x="2" y="10" width="12" height="2"/><rect x="2" y="14" width="8" height="2"/>
+  </svg>
+  <span>Events</span>
+</button>
+<div id="events-panel" class="collapsed" aria-label="Notable events feed">
+  <div id="events-body">
+    <div class="insp-empty ev-empty">No notable events yet…</div>
+  </div>
+</div>
 <aside id="perf-tracker" class="collapsed" aria-label="Performance tracker">
   <button id="perf-toggle" type="button" title="Toggle performance tracker" aria-expanded="false" aria-controls="perf-panel">
     <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true">
@@ -15582,6 +15630,14 @@
         }
       }
     }
+    // Live events feed refresh (independent of inspector open state)
+    if (events.open && !simPaused) {
+      const evWallElapsed = nowMs - (events._lastUiWallMs || 0);
+      if (evWallElapsed >= 450) {
+        events._lastUiWallMs = nowMs;
+        refreshEventsDom(false);
+      }
+    }
 
     draw();
 
@@ -16116,7 +16172,10 @@
   const inspectorEl = document.getElementById('inspector');
   const inspectorToggleBtn = document.getElementById('inspector-toggle');
   const inspectorBodyEl = document.getElementById('inspector-body');
-  const inspectorResetBtn = document.getElementById('insp-cam-reset');
+  const eventsToggleBtn = document.getElementById('events-toggle');
+  const eventsPanelEl = document.getElementById('events-panel');
+  const eventsBodyEl = document.getElementById('events-body');
+  const events = { open: false };
   // Navigation state machine:
   //   'leaderboard' (default) <-> 'colony' <-> 'ant'
   //   - Leaderboard row click / showColonyInspector(i) / world colony click -> 'colony'
@@ -16138,6 +16197,11 @@
     lastDeadAnt: null
   };
 
+  function syncPanelLayout() {
+    document.body.classList.toggle('colonies-open', inspector.open);
+    document.body.classList.toggle('events-open', events.open);
+  }
+
   function setInspectorOpen(open) {
     inspector.open = !!open;
     if (!inspector.open && hoveredColonyId !== null) {
@@ -16146,10 +16210,19 @@
     }
     if (inspectorEl) inspectorEl.classList.toggle('collapsed', !inspector.open);
     if (inspectorToggleBtn) inspectorToggleBtn.setAttribute('aria-expanded', String(inspector.open));
+    syncPanelLayout();
     if (inspector.open) {
       updateCamReadout();
       refreshInspectorDom(true);
     }
+  }
+
+  function setEventsOpen(open) {
+    events.open = !!open;
+    if (eventsPanelEl) eventsPanelEl.classList.toggle('collapsed', !events.open);
+    if (eventsToggleBtn) eventsToggleBtn.setAttribute('aria-expanded', String(events.open));
+    syncPanelLayout();
+    if (events.open) refreshEventsDom(true);
   }
 
   function getSelectedAntRef() {
@@ -16426,6 +16499,12 @@
     return html;
   }
 
+  function refreshEventsDom(force) {
+    if (!eventsBodyEl) return;
+    if (!force && !events.open) return;
+    eventsBodyEl.innerHTML = buildLiveEventsHtml();
+  }
+
   function refreshInspectorDom(force) {
     if (!inspectorBodyEl) return;
     if (!force && !inspector.open) return;
@@ -16434,8 +16513,7 @@
     if (inspector.view === 'leaderboard') {
       const ranked = buildLeaderboardSnapshot();
       const maxPop = ranked.length > 0 ? Math.max(1, ranked[0].population) : 1;
-      // FEATURE 4c: two-column layout — leaderboard left, notable events right
-      let html = `<div class="lb-main"><div class="lb-col">
+      let html = `<div class="lb-col">
         <div class="lb-head">
           <span>Colony Leaderboard</span>
           <span class="insp-badge">${ranked.length} alive</span>
@@ -16461,7 +16539,7 @@
         html += '</div>';
       }
       html += '<div class="lb-hint">Click a colony to inspect · or click any ant</div>';
-      html += `</div><div class="ev-col">${buildLiveEventsHtml()}</div></div>`;
+      html += `</div>`;
       inspectorBodyEl.innerHTML = html;
       return;
     }
@@ -16743,8 +16821,8 @@
   if (inspectorToggleBtn) {
     inspectorToggleBtn.addEventListener('click', () => setInspectorOpen(!inspector.open));
   }
-  if (inspectorResetBtn) {
-    inspectorResetBtn.addEventListener('click', () => resetCamera());
+  if (eventsToggleBtn) {
+    eventsToggleBtn.addEventListener('click', () => setEventsOpen(!events.open));
   }
   if (inspectorBodyEl) {
     inspectorBodyEl.addEventListener('mouseover', (e) => {
@@ -18319,10 +18397,12 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
   var style = document.createElement('style');
   style.textContent =
     '.overlay { display: none !important; }' +
-    '#toolbar, #inspector, #perf-tracker { display: none !important; }' +
+    '#toolbar, #inspector, #perf-tracker, #events-toggle, #events-panel { display: none !important; }' +
     'body.mawae-focus #toolbar { display: flex !important; }' +
     'body.mawae-focus #inspector { display: flex !important; }' +
-    'body.mawae-focus #perf-tracker { display: flex !important; }';
+    'body.mawae-focus #perf-tracker { display: flex !important; }' +
+    'body.mawae-focus #events-toggle { display: inline-flex !important; }' +
+    'body.mawae-focus #events-panel:not(.collapsed) { display: flex !important; }';
   document.head.appendChild(style);
 })();
 </script>
