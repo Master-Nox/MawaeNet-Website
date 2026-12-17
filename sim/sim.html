@@ -2537,18 +2537,16 @@
     // Intentionally no-op: ant hatching is too frequent and not worth announcing.
   }
 
-  // FEATURE 4c: throttled raid-steal event (one per raider per 30 sim-s, per kind)
+  // FEATURE 4c: throttled raid-steal event (seed theft only; food raids are covered
+  // by the one-time raid-start announcement, so repeated 'is raiding' is noise)
   function noteRaidSteal(col, tgt, kind) {
     if (!col || !tgt) return;
+    if (kind !== 'seed') return; // food-loot spam removed; raid start is the only raid notice
     const key = '_lastStealEvent_' + kind;
     const now = windowSimTime();
     if (now - (col[key] || -999) < 30.0) return;
     col[key] = now;
-    if (kind === 'seed') {
-      pushLiveEvent(col.name + ' looted a seed from ' + tgt.name, colColorOf(col), 'seed');
-    } else {
-      pushLiveEvent(col.name + ' is raiding ' + tgt.name, colColorOf(col), 'raid');
-    }
+    pushLiveEvent(col.name + ' looted a seed from ' + tgt.name, colColorOf(col), 'seed');
   }
 
   function toRomanNumeral(num) {
@@ -4731,6 +4729,8 @@
         }
       }
       col.raidState = null;
+      // Reset raid-announcement flags so the next raid on any target re-announces once.
+      for (const k in col) { if (k.indexOf('_raidAnnounced_') === 0) delete col[k]; }
       if (applyCooldown) col.raidCooldown = Math.max(0, CFG.sim.raidCooldown || 140);
     }
     const ants = col.ants;
@@ -9753,10 +9753,11 @@
             };
             col.raidCount = (col.raidCount || 0) + 1;
             col._raidTargetCol = tCol;
-            // FEATURE 4c: throttle raid-start events to one per colony per 30 sim-s
-            const _raidNow = windowSimTime();
-            if (_raidNow - (col._lastRaidEvent || -999) >= 30.0) {
-              col._lastRaidEvent = _raidNow;
+            // FEATURE 4c: announce only the START of a raid, one per raider+target pair.
+            // Re-announcing the same ongoing raid (or a new raid on the same target) is noise.
+            const _raidKey = '_raidAnnounced_' + tCol.id;
+            if (!col[_raidKey]) {
+              col[_raidKey] = true;
               pushLiveEvent(col.name + ' began raiding ' + tCol.name, colColorOf(col), 'raid');
             }
             const raidMobR = (col._defendR || 10) + 14.0;
