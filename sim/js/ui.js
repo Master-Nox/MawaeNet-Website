@@ -1044,6 +1044,12 @@
     if (!eventsBodyEl) return;
     if (!force && !events.open) return;
     if (!force && events._lastRenderedSeq === S.liveEventSeq && events._lastRenderedLen === S.liveEvents.length) return;
+    // Same pointer-stability guard as the inspector: don't rebuild under the
+    // cursor; apply the pending refresh when the pointer leaves.
+    if (!force && eventsBodyEl.matches(':hover')) {
+      events._dirty = true;
+      return;
+    }
     events._lastRenderedSeq = S.liveEventSeq;
     events._lastRenderedLen = S.liveEvents.length;
     eventsBodyEl.innerHTML = buildLiveEventsHtml();
@@ -1053,6 +1059,17 @@
   function refreshInspectorDom(force) {
     if (!inspectorBodyEl) return;
     if (!force && !inspector.open) return;
+
+    // Pointer-stability: a full innerHTML rebuild destroys the element under the
+    // cursor, which fires spurious mouseover/mouseleave (flickering selection) and
+    // swallows clicks whose pointerdown landed on the old node. If the pointer is
+    // over the panel, defer the refresh (a flag makes the next loop apply it) so
+    // hover/click never races the DOM rebuild; a forced refresh (view switch)
+    // always applies so navigation never feels stuck.
+    if (!force && inspectorBodyEl.matches(':hover')) {
+      S._inspectorDirty = true;
+      return;
+    }
 
     // Default view: Colony Leaderboard ranked by population descending
     if (inspector.view === 'leaderboard') {
@@ -1393,6 +1410,17 @@
       if (S.hoveredColonyId !== null) {
         S.hoveredColonyId = null;
         S.wake();
+      }
+      // Pointer left the panel: apply any refresh that was deferred while hovering.
+      if (S._inspectorDirty) {
+        S._inspectorDirty = false;
+        refreshInspectorDom(false);
+      }
+    });
+    eventsBodyEl.addEventListener('mouseleave', () => {
+      if (events._dirty) {
+        events._dirty = false;
+        refreshEventsDom(false);
       }
     });
     inspectorBodyEl.addEventListener('click', (e) => {
