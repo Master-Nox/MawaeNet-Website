@@ -18,10 +18,12 @@
   .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 28px 48px; }
   h2 { font-size: 15px; font-weight: 650; margin: 28px 0 12px; color: var(--accent);
     text-transform: uppercase; letter-spacing: .8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    overflow: hidden; display: flex; flex-direction: column; }
-  .card canvas { width: 100%; height: 130px; display: block; background: #0a0c0f; }
+    overflow: hidden; display: flex; flex-direction: column; cursor: pointer;
+    transition: border-color .15s; }
+  .card:hover { border-color: var(--accent); }
+  .card canvas { width: 100%; height: 190px; display: block; background: #0a0c0f; }
   .card .meta { padding: 8px 10px 10px; border-top: 1px solid var(--border); }
   .card .name { font-size: 13px; font-weight: 600; }
   .card .desc { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
@@ -29,34 +31,53 @@
     background: #22303a; color: var(--accent); margin-top: 5px; }
   footer { padding: 16px 28px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
   .err { color: #ff7a7a; }
+  /* fullscreen viewer */
+  #viewer { position: fixed; inset: 0; background: rgba(5, 7, 10, 0.92); z-index: 50;
+    display: none; align-items: center; justify-content: center; flex-direction: column; }
+  #viewer.open { display: flex; }
+  #viewer canvas { max-width: 92vw; max-height: 80vh; border: 1px solid var(--border);
+    border-radius: 10px; background: #0a0c0f; }
+  #viewer .vtitle { margin-top: 14px; font-size: 15px; font-weight: 600; }
+  #viewer .vhint { margin-top: 4px; font-size: 12px; color: var(--muted); }
+  #viewer .vclose { position: absolute; top: 18px; right: 22px; background: var(--panel);
+    border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 16px;
+    font-size: 13px; cursor: pointer; }
+  #viewer .vclose:hover { border-color: var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <h1>MawaeNet Ant Sim — Full Unit &amp; Building Gallery</h1>
   <p>Every unit, block structure, entity, farm, spawner, food and wall type — rendered live by the
-     simulation's own GLSL passes (ANT_FS, NEST_FS, OVERLAY_FS, VFX_FS, STRUCT_FS, WALL_FS).</p>
+     simulation's own GLSL passes. Click any card for a fullscreen view.</p>
 </header>
 <div class="wrap" id="root"><p style="color:var(--muted)">Loading shaders…</p></div>
 <footer>Procedural low-bit dithered art — no image assets. Rendered live from the simulation's GLSL.</footer>
 
-<script src="js/config.js?v=20261217d"></script>
-<script src="js/art.js?v=20261217d"></script>
-<script src="js/shaders.js?v=20261217d"></script>
-<script src="js/helpers.js?v=20261217d"></script>
+<div id="viewer">
+  <button class="vclose" id="vclose">✕ Close</button>
+  <canvas id="vcanvas"></canvas>
+  <div class="vtitle" id="vtitle"></div>
+  <div class="vhint">Click outside or press Esc to close</div>
+</div>
+
+<script src="js/config.js?v=20261217e"></script>
+<script src="js/art.js?v=20261217e"></script>
+<script src="js/shaders.js?v=20261217e"></script>
+<script src="js/helpers.js?v=20261217e"></script>
 
 <script>
 (function () {
   'use strict';
   const S = window.SIM;
   const root = document.getElementById('root');
-  const W = 170, H = 130; // card canvas size (CSS px)
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const CELL = S.CFG.pixelSize; // 6 CSS px dither cell
+  const CELL_SIM = S.CFG.sim.cellSize; // 8 CSS px per sim grid cell
 
-  // Shared offscreen GL canvas — all cards render here, then blit to 2d.
+  // Shared offscreen GL canvas — every card/modal renders here, then blits to a 2d canvas.
+  // Mirrors the sim: dithered passes render into a field-sized viewport, blit upscales.
   const glCanvas = document.createElement('canvas');
-  glCanvas.width = W * dpr; glCanvas.height = H * dpr;
+  glCanvas.width = 4; glCanvas.height = 4;
   const gl = glCanvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
   if (!gl) { root.innerHTML = '<p class="err">WebGL2 unavailable.</p>'; return; }
   gl.disable(gl.DEPTH_TEST);
@@ -141,30 +162,8 @@
     gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt === gl.RG8 ? gl.RG : gl.RGBA, gl.UNSIGNED_BYTE, data);
     return t;
   }
-  // blockTex: RG8, R = owner+1, G = kind
-  function makeBlockTex(cells) {
-    const bw = Math.max(2, cells.w), bh = Math.max(2, cells.h);
-    const data = new Uint8Array(bw * bh * 2);
-    for (const c of cells.list) {
-      if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
-      const o = (c.y * bw + c.x) * 2;
-      data[o] = c.owner; data[o + 1] = c.kind;
-    }
-    return { tex: makeTex(gl.RG8, bw, bh, data), w: bw, h: bh };
-  }
-  // pherVis: 2x2 transparent RGBA8
+  const emptyBlockTex = makeTex(gl.RG8, 2, 2, new Uint8Array(8));
   const pherTex = makeTex(gl.RGBA8, 2, 2, new Uint8Array(16));
-  // wallTex: 32x32 RGBA8 (R=occ, G=bedrock, B=owner+1, A=damaged)
-  function makeWallTex(cells) {
-    const bw = 32, bh = 32;
-    const data = new Uint8Array(bw * bh * 4);
-    for (const c of cells) {
-      if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
-      const o = (c.y * bw + c.x) * 4;
-      data[o] = 1; data[o + 1] = c.bedrock ? 1 : 0; data[o + 2] = c.owner; data[o + 3] = c.damaged ? 255 : 0;
-    }
-    return makeTex(gl.RGBA8, bw, bh, data);
-  }
 
   // ---- colony colors ----
   const COLONY_COLORS = [
@@ -177,189 +176,157 @@
     colorData[i * 3] = c[0]; colorData[i * 3 + 1] = c[1]; colorData[i * 3 + 2] = c[2];
   }
 
-  // ---- card factory ----
-  function makeCard(name, desc, tag) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const cv = document.createElement('canvas');
-    cv.width = W * dpr; cv.height = H * dpr;
-    cv.style.width = W + 'px'; cv.style.height = H + 'px';
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    meta.innerHTML = '<div class="name">' + name + '</div>' +
-      (desc ? '<div class="desc">' + desc + '</div>' : '') +
-      (tag ? '<span class="tag">' + tag + '</span>' : '');
-    card.appendChild(cv); card.appendChild(meta);
-    return { card, cv, ctx: cv.getContext('2d') };
+  const TIME = 1.2; // frozen anim time for deterministic stills
+  const HOVER_CELLS = new Float32Array(256);
+  const ZERO_HUBS = new Float32Array(S.MAX_HUBS_UNIFORM * 4);
+
+  // ---- render target: mirrors sim field-pass geometry ----
+  // The sim renders each field pass into a low-res FBO whose viewport equals the
+  // dither-cell grid (cols x rows) with uCellDevice = 1, so gl_FragCoord is already
+  // in cell units; uCellCss then maps cell -> CSS px. The gallery must do the same:
+  // render the GL canvas at FULL css size (not the cell grid), with uCellDevice =
+  // device px per dither cell, so the shaders' cell->screen math fills the card.
+  function makeTarget(wCss, hCss) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cellDev = Math.max(1, Math.round(CELL * dpr)); // device px per dither cell
+    const cellCss = cellDev / dpr;                        // css px per dither cell
+    const cols = Math.max(4, Math.ceil(wCss / cellCss));
+    const rows = Math.max(4, Math.ceil(hCss / cellCss));
+    // Full-resolution backing store so the shader fills the whole card.
+    glCanvas.width = Math.max(1, Math.round(wCss * dpr));
+    glCanvas.height = Math.max(1, Math.round(hCss * dpr));
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    gl.clearColor(0.039, 0.047, 0.059, 1); // #0a0c0f
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    return { wCss, hCss, cols, rows, cellDev, cellCss };
   }
-  function section(title) {
-    const h = document.createElement('h2'); h.textContent = title; root.appendChild(h);
-    const g = document.createElement('div'); g.className = 'grid'; root.appendChild(g);
-    return g;
-  }
-  function blit(card) {
-    const px = new Uint8Array(W * dpr * H * dpr * 4);
-    gl.readPixels(0, 0, W * dpr, H * dpr, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    const img = card.ctx.createImageData(W * dpr, H * dpr);
-    for (let y = 0; y < H * dpr; y++) {
-      const src = (H * dpr - 1 - y) * W * dpr * 4;
-      img.data.set(px.subarray(src, src + W * dpr * 4), y * W * dpr * 4);
+  function blit(target, ctx2d) {
+    // GL canvas is full-res; read it and flip vertically into the 2d canvas.
+    const w = glCanvas.width, h = glCanvas.height;
+    const px = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const img = ctx2d.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      const src = (h - 1 - y) * w * 4;
+      img.data.set(px.subarray(src, src + w * 4), y * w * 4);
     }
-    card.ctx.putImageData(img, 0, 0);
+    ctx2d.putImageData(img, 0, 0);
   }
 
-  // ---- render helpers ----
-  // World-space camera: zoom z so that `span` CSS px of world fit the card.
-  // NEST/OVERLAY/VFX/STRUCT/WALL passes: uCam = (camX, camYdown, z).
-  const TIME = 1.2; // frozen anim time for deterministic stills
-  function baseUniforms(p) {
+  // ---- draw helpers (all take a target + per-kind camera) ----
+  function baseUniforms(p, t) {
     gl.useProgram(p.program);
     const u = p.uniforms;
-    gl.uniform2f(u.uResolution, W, H);
+    gl.uniform2f(u.uResolution, t.wCss, t.hCss);
+    gl.uniform1f(u.uCellDevice, t.cellDev);
+    gl.uniform1f(u.uCellCss, t.cellCss);
     gl.uniform1f(u.uTime, TIME);
     gl.uniform3fv(u.uAntColors, colorData);
     return u;
   }
-  function camFor(span) {
-    const z = Math.min(W, H) / span;
-    return { x: W / 2, y: H / 2, z };
-  }
-  function drawQuad(p, cam, span) {
-    const u = baseUniforms(p);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
-    gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
-    gl.bindVertexArray(quadVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  function camFor(t, span) {
+    const z = Math.min(t.wCss, t.hCss) / span;
+    return { x: t.wCss / 2, y: t.hCss / 2, z };
   }
 
-  // ---- ANT cards ----
-  function drawAnt(card, wBits, colIdx, carryLabel) {
-    const z = 1.6; // zoom so radii*1.6 fit nicely
-    const cam = { x: W / 2, y: H / 2, z };
-    gl.useProgram(progs.ant.program);
-    const u = progs.ant.uniforms;
-    gl.uniform2f(u.uResolution, W, H);
-    gl.uniform2i(u.uFieldSize, Math.ceil(W / CELL), Math.ceil(H / CELL));
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
+  // role bit constants mirroring units.js packAntW / ANT_VS decode
+  const UF = { ARCHER: 64, RAIDER: 32, GUARD: 16, SOLDIER: 8, HEALER: 4, CARRY: 2 };
+  const UF_TECH = 32768, UF_SCOUT = 512, UF_LEADER = 1024, UF_GUARDT = 2048, UF_BROOD = 4096, UF_HATCH = 8192, UF_SABO = 16384;
+  const CARRY_NORM = 128;
+
+  function drawAnt(p, t, wBits, colIdx) {
+    const cam = camFor(t, 34);
+    gl.useProgram(p.program);
+    const u = p.uniforms;
+    gl.uniform2f(u.uResolution, t.wCss, t.hCss);
+    gl.uniform2i(u.uFieldSize, t.cols, t.rows);
+    gl.uniform1f(u.uCellDevice, t.cellDev);
+    gl.uniform1f(u.uCellCss, t.cellCss);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.uniform1f(u.uTime, TIME);
     gl.uniform3fv(u.uAntColors, colorData);
-    // aAnt = (x px, yDown px, colSlot + angleBin*64, w)
-    const data = new Float32Array([W / 2, H / 2, colIdx, wBits]);
+    const data = new Float32Array([t.wCss / 2, t.hCss / 2, colIdx, wBits]);
     gl.bindBuffer(gl.ARRAY_BUFFER, antInstVbo);
     gl.bufferData(gl.ARRAY_BUFFER, 4 * 4, gl.STREAM_DRAW);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
     gl.bindVertexArray(antVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
     gl.bindVertexArray(null);
-    blit(card);
   }
-  // role bit constants mirroring units.js packAntW / ANT_VS decode
-  const UF = { ARCHER: 64, RAIDER: 32, GUARD: 16, SOLDIER: 8, HEALER: 4, CARRY: 2 };
-  const UF_TECH = 32768, UF_SCOUT = 512, UF_LEADER = 1024, UF_GUARDT = 2048, UF_BROOD = 4096, UF_HATCH = 8192, UF_SABO = 16384;
-  const CARRY_BLACK = 256, CARRY_NORM = 128;
 
-  // ---- block-cell cards (NEST_FS) ----
-  function drawBlockCells(card, cells, bw, bh, cellPx, colIdx) {
-    // Build a block texture; draw through NEST_FS with a camera centered on the grid.
-    const bt = makeBlockTex({ w: bw, h: bh, list: cells });
-    const span = Math.max(bw * cellPx, 40);
-    const cam = camFor(span);
-    const u = baseUniforms(progs.nest);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
+  function nestCommon(p, t, cam) {
+    const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.uniform3f(u.uSelAnt, 0, 0, 0);
     gl.uniform1i(u.uNestCount, 0);
+    gl.uniform4fv(u.uNests, new Float32Array(S.MAX_COLONIES * 4));
+    gl.uniform3fv(u.uNestMeta, new Float32Array(S.MAX_COLONIES * 3));
     gl.uniform1i(u.uHoverColony, -1);
     gl.uniform1i(u.uHoverTechCount, 0);
-    gl.uniform2fv(u.uHoverTechCells, new Float32Array(256));
+    gl.uniform2fv(u.uHoverTechCells, HOVER_CELLS);
     gl.uniform1i(u.uHubCount, 0);
-    gl.uniform4fv(u.uHubs, new Float32Array(S.MAX_HUBS_UNIFORM * 4));
+    gl.uniform4fv(u.uHubs, ZERO_HUBS);
     gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D, bt.tex);
+    gl.bindTexture(gl.TEXTURE_2D, emptyBlockTex);
     gl.uniform1i(u.uBlockTex, 5);
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D, pherTex);
     gl.uniform1i(u.uPherVis, 6);
+    return u;
+  }
+
+  function drawBlockCells(p, t, cells, bw, bh, cellPx) {
+    const data = new Uint8Array(bw * bh * 2);
+    for (const c of cells) {
+      if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
+      const o = (c.y * bw + c.x) * 2;
+      data[o] = c.owner; data[o + 1] = c.kind;
+    }
+    const bt = makeTex(gl.RG8, bw, bh, data);
+    const cam = camFor(t, Math.max(bw * cellPx, 30));
+    const u = nestCommon(p, t, cam);
     gl.uniform2f(u.uWorldSpan, bw * cellPx, bh * cellPx);
     gl.uniform2i(u.uWorldGrid, bw, bh);
     gl.uniform1f(u.uSimCellSize, cellPx);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, bt);
+    gl.uniform1i(u.uBlockTex, 5);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    gl.deleteTexture(bt.tex);
-    blit(card);
+    gl.deleteTexture(bt);
   }
 
-  // ---- nest mound card (NEST_FS section 2) ----
-  function drawNest(card, colIdx, popFrac, aggro) {
-    const cam = camFor(70);
-    const u = baseUniforms(progs.nest);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
-    gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
-    gl.uniform3f(u.uSelAnt, 0, 0, 0);
+  function drawNest(p, t, colIdx, popFrac, aggro) {
+    const cam = camFor(t, 64);
+    const u = nestCommon(p, t, cam);
     gl.uniform1i(u.uNestCount, 1);
-    gl.uniform4fv(u.uNests, new Float32Array([W / 2, H / 2, colIdx, popFrac]));
+    gl.uniform4fv(u.uNests, new Float32Array([t.wCss / 2, t.hCss / 2, colIdx, popFrac]));
     gl.uniform3fv(u.uNestMeta, new Float32Array([aggro, 0, -1]));
-    gl.uniform1i(u.uHoverColony, -1);
-    gl.uniform1i(u.uHoverTechCount, 0);
-    gl.uniform2fv(u.uHoverTechCells, new Float32Array(256));
-    gl.uniform1i(u.uHubCount, 0);
-    gl.uniform4fv(u.uHubs, new Float32Array(S.MAX_HUBS_UNIFORM * 4));
-    gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D, makeBlockTex({ w: 2, h: 2, list: [] }).tex);
-    gl.uniform1i(u.uBlockTex, 5);
-    gl.activeTexture(gl.TEXTURE6);
-    gl.bindTexture(gl.TEXTURE_2D, pherTex);
-    gl.uniform1i(u.uPherVis, 6);
     gl.uniform2f(u.uWorldSpan, 200, 200);
     gl.uniform2i(u.uWorldGrid, 2, 2);
-    gl.uniform1f(u.uSimCellSize, S.CFG.sim.cellSize);
+    gl.uniform1f(u.uSimCellSize, CELL_SIM);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    blit(card);
   }
 
-  // ---- hub card (NEST_FS section 1b) ----
-  function drawHub(card, colIdx) {
-    const cam = camFor(50);
-    const u = baseUniforms(progs.nest);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
-    gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
-    gl.uniform3f(u.uSelAnt, 0, 0, 0);
-    gl.uniform1i(u.uNestCount, 0);
-    gl.uniform1i(u.uHoverColony, -1);
-    gl.uniform1i(u.uHoverTechCount, 0);
-    gl.uniform2fv(u.uHoverTechCells, new Float32Array(256));
+  function drawHub(p, t, colIdx) {
+    const cam = camFor(t, 46);
+    const u = nestCommon(p, t, cam);
     gl.uniform1i(u.uHubCount, 1);
-    gl.uniform4fv(u.uHubs, new Float32Array([W / 2, H / 2, colIdx, 1.0]));
-    gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D, makeBlockTex({ w: 2, h: 2, list: [] }).tex);
-    gl.uniform1i(u.uBlockTex, 5);
-    gl.activeTexture(gl.TEXTURE6);
-    gl.bindTexture(gl.TEXTURE_2D, pherTex);
-    gl.uniform1i(u.uPherVis, 6);
+    gl.uniform4fv(u.uHubs, new Float32Array([t.wCss / 2, t.hCss / 2, colIdx, 1.0]));
     gl.uniform2f(u.uWorldSpan, 200, 200);
     gl.uniform2i(u.uWorldGrid, 2, 2);
-    gl.uniform1f(u.uSimCellSize, S.CFG.sim.cellSize);
+    gl.uniform1f(u.uSimCellSize, CELL_SIM);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    blit(card);
   }
 
-  // ---- overlay cards (spawner / farm / food) ----
-  function drawOverlay(card, setup) {
-    const cam = camFor(setup.span || 60);
-    const u = baseUniforms(progs.overlay);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
+  function drawOverlay(p, t, setup) {
+    const cam = camFor(t, setup.span);
+    const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     const food = new Float32Array(S.MAX_FOODS * 4);
     const spawners = new Float32Array(S.MAX_SPAWNERS * 4);
@@ -378,18 +345,14 @@
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    blit(card);
   }
 
-  // ---- vfx cards (seeds) ----
-  function drawVfx(card, isBlack) {
-    const cam = camFor(40);
-    const u = baseUniforms(progs.vfx);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
+  function drawVfx(p, t, isBlack) {
+    const cam = camFor(t, 34);
+    const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     const seeds = new Float32Array(S.MAX_SEEDS * 4);
-    seeds[0] = W / 2; seeds[1] = H / 2; seeds[2] = isBlack ? 1 : 0; seeds[3] = 0.7;
+    seeds[0] = t.wCss / 2; seeds[1] = t.hCss / 2; seeds[2] = isBlack ? 1 : 0; seeds[3] = 0.7;
     gl.uniform4fv(u.uSeeds, seeds);
     gl.uniform1i(u.uSeedCount, 1);
     gl.uniform4fv(u.uHealBeams, new Float32Array(S.MAX_HEAL_BEAMS * 4));
@@ -399,39 +362,36 @@
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    blit(card);
   }
 
-  // ---- struct cards (entity structures) ----
-  function drawStruct(card, kind, colIdx) {
-    const cam = camFor(50);
-    const u = baseUniforms(progs.struct);
-    gl.uniform1f(u.uCellDevice, 1.0);
-    gl.uniform1f(u.uCellCss, CELL);
+  function drawStruct(p, t, kind, colIdx) {
+    const cam = camFor(t, 46);
+    const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     const z = colIdx;
+    const cx = t.wCss / 2, cy = t.hCss / 2;
     if (kind === 'turret') {
-      gl.uniform4f(u.uTurrets[0], W / 2, H / 2, z, 0.5);
+      gl.uniform4f(u.uTurrets[0], cx, cy, z, 0.5);
       gl.uniform1i(u.uTurretCount, 1);
       gl.uniform1i(u.uWatchtowerCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'watchtower') {
-      gl.uniform4f(u.uWatchtowers[0], W / 2, H / 2, z, 0.3);
+      gl.uniform4f(u.uWatchtowers[0], cx, cy, z, 0.3);
       gl.uniform1i(u.uWatchtowerCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'decoy') {
-      gl.uniform4f(u.uDecoys[0], W / 2, H / 2, z, 0.4);
+      gl.uniform4f(u.uDecoys[0], cx, cy, z, 0.4);
       gl.uniform1i(u.uDecoyCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'lab') {
-      gl.uniform4f(u.uLabs[0], W / 2, H / 2, z, 0.2);
+      gl.uniform4f(u.uLabs[0], cx, cy, z, 0.2);
       gl.uniform1i(u.uLabCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'mortar') {
-      gl.uniform4f(u.uMortars[0], W / 2, H / 2, z, 0.6);
+      gl.uniform4f(u.uMortars[0], cx, cy, z, 0.6);
       gl.uniform1i(u.uMortarCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
@@ -439,18 +399,19 @@
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
-    blit(card);
   }
 
-  // ---- wall cards (WALL_FS) ----
-  function drawWalls(card, cells) {
-    // Wall tex maps to the full viewport; camera centered, zoom to fit the drawn cluster.
-    const wt = makeWallTex(cells);
-    const span = 90;
-    const cam = camFor(span);
-    const u = baseUniforms(progs.wall);
-    gl.uniform1f(u.uCellDevice, CELL);
-    gl.uniform1f(u.uCellCss, CELL);
+  function drawWalls(p, t, cells) {
+    const bw = 32, bh = 32;
+    const data = new Uint8Array(bw * bh * 4);
+    for (const c of cells) {
+      if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
+      const o = (c.y * bw + c.x) * 4;
+      data[o] = 1; data[o + 1] = c.bedrock ? 1 : 0; data[o + 2] = c.owner; data[o + 3] = c.damaged ? 255 : 0;
+    }
+    const wt = makeTex(gl.RGBA8, bw, bh, data);
+    const cam = camFor(t, 80);
+    const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, wt);
@@ -460,37 +421,9 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.deleteTexture(wt);
-    blit(card);
   }
 
-  // ================= BUILD THE GALLERY =================
-  root.innerHTML = '';
-
-  // --- Units ---
-  let grid = section('Unit Roles');
-  const UNITS = [
-    ['worker', 'Forages, builds, tends farms. 3-part body + V-antennae.', 0, 0],
-    ['worker (carrying)', 'Same body, wider stance + seed pip.', 0, CARRY_NORM + UF.CARRY],
-    ['soldier', 'Melee combat. Armored carapace + forked pincers.', 1, UF.SOLDIER],
-    ['soldier (raider)', 'Raider variant tint.', 1, UF.SOLDIER + UF.RAIDER],
-    ['archer', 'Ranged acid. Glowing rear sac + bow arc.', 2, UF.ARCHER],
-    ['healer', 'Heals allies. Mint body + white cross + halo.', 3, UF.HEALER],
-    ['scout', 'Fast recon. Slim dart + swept cyan wings.', 4, UF_TECH + UF_SCOUT],
-    ['leader', 'Aura buffer + aggro magnet. Gold crown + ring.', 5, UF_TECH + UF_LEADER],
-    ['shieldguard', 'Bodyguard tank. Tower-shield.', 0, UF_TECH + UF_GUARDT],
-    ['broodmother', 'Mobile spawn point. Egg-sac abdomen.', 1, UF_TECH + UF_BROOD],
-    ['hatchery', 'Rooted field bio-pod. Ribbed sac + eggs.', 2, UF_TECH + UF_HATCH],
-    ['saboteur', 'Siege specialist. Hazard stripes + drill.', 3, UF_TECH + UF_SABO + UF.SOLDIER]
-  ];
-  for (const u of UNITS) {
-    const card = makeCard(u[0], u[1], 'ANT_FS');
-    grid.appendChild(card.card);
-    drawAnt(card, u[3], u[2]);
-  }
-
-  // --- Colony block cells ---
-  grid = section('Colony Blocks (block-grid cells)');
-  const CELL_PX = S.CFG.sim.cellSize; // 8
+  // ================= scene definitions =================
   function ring(cells, cx, cy, r, kind, owner) {
     for (let a = 0; a < 24; a++) {
       const ang = a / 24 * Math.PI * 2;
@@ -498,104 +431,174 @@
       cells.push({ x, y, kind, owner });
     }
   }
-  const BLOCKS = [
-    ['Tendril', 'Organic mycelium-vein corridor.', 0, 0],
-    ['Wall', 'Mortared stone/chitin brick courses.', 1, 1],
-    ['Reinforced wall', 'Iron-slate bastion, X-brace + rivets.', 1, 4],
-    ['Gate', 'Twin arch pillars + energy threshold.', 1, 2],
-    ['One-way gate', 'Armored valve + directional chevron.', 1, 8],
-    ['Hub pad', 'Colony hub anchor pad.', 1, 3],
-    ['Trap', 'Acid-spike hazard pit + caltrop barbs.', 1, 5]
+
+  const progFor = (tag) => tag === 'ANT_FS' ? 'ant' : tag === 'NEST_FS' ? 'nest' : tag === 'OVERLAY_FS' ? 'overlay' : tag === 'VFX_FS' ? 'vfx' : tag === 'STRUCT_FS' ? 'struct' : 'wall';
+
+  const SCENES = {
+    units: [
+      { name: 'worker', desc: 'Forages, builds, tends farms. 3-part body + V-antennae.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, 0, 0) },
+      { name: 'worker (carrying)', desc: 'Same body, wider stance + seed pip.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, CARRY_NORM + UF.CARRY, 0) },
+      { name: 'soldier', desc: 'Melee combat. Armored carapace + forked pincers.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF.SOLDIER, 1) },
+      { name: 'soldier (raider)', desc: 'Raider variant.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF.SOLDIER + UF.RAIDER, 1) },
+      { name: 'archer', desc: 'Ranged acid. Glowing rear sac + bow arc.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF.ARCHER, 2) },
+      { name: 'healer', desc: 'Heals allies. Mint body + white cross + halo.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF.HEALER, 3) },
+      { name: 'scout', desc: 'Fast recon. Slim dart + swept cyan wings.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_SCOUT, 4) },
+      { name: 'leader', desc: 'Aura buffer + aggro magnet. Gold crown + ring.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_LEADER, 5) },
+      { name: 'shieldguard', desc: 'Bodyguard tank. Tower-shield.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_GUARDT, 0) },
+      { name: 'broodmother', desc: 'Mobile spawn point. Egg-sac abdomen.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_BROOD, 1) },
+      { name: 'hatchery', desc: 'Rooted field bio-pod. Ribbed sac + eggs.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_HATCH, 2) },
+      { name: 'saboteur', desc: 'Siege specialist. Hazard stripes + drill.', tag: 'ANT_FS',
+        draw: (tag, t) => drawAnt(progs[progFor(tag)], t, UF_TECH + UF_SABO + UF.SOLDIER, 3) }
+    ],
+    blocks: (() => {
+      const defs = [
+        ['Tendril', 'Organic mycelium-vein corridor.', 0],
+        ['Wall', 'Mortared stone/chitin brick courses.', 1],
+        ['Reinforced wall', 'Iron-slate bastion, X-brace + rivets.', 4],
+        ['Gate', 'Twin arch pillars + energy threshold.', 2],
+        ['One-way gate', 'Armored valve + directional chevron.', 8],
+        ['Hub pad', 'Colony hub anchor pad.', 3],
+        ['Trap', 'Acid-spike hazard pit + caltrop barbs.', 5]
+      ];
+      return defs.map((d) => ({
+        name: d[0], desc: d[1], tag: 'NEST_FS',
+        draw: (tag, t) => {
+          const cells = [];
+          ring(cells, 8, 8, 5, d[2], 1);
+          drawBlockCells(progs[progFor(tag)], t, cells, 16, 16, CELL_SIM);
+        }
+      }));
+    })(),
+    nestHub: [
+      { name: 'Nest mound', desc: 'Tiered organic ant-hill citadel + entrance crater.', tag: 'NEST_FS',
+        draw: (tag, t) => drawNest(progs[progFor(tag)], t, 0, 0.8, 0.3) },
+      { name: 'Hub relay', desc: 'Octagonal relay junction + 4 conduit spokes.', tag: 'NEST_FS',
+        draw: (tag, t) => drawHub(progs[progFor(tag)], t, 1) }
+    ],
+    structs: [
+      { name: 'turret', desc: 'Rotating twin-rail acid cannon bunker.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'turret', 0) },
+      { name: 'watchtower', desc: 'Lookout spire + radar sweep.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'watchtower', 1) },
+      { name: 'decoy', desc: 'Magenta lure crystal + wave rings.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'decoy', 2) },
+      { name: 'lab', desc: 'Hex lab housing + mycelium vat.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'lab', 3) },
+      { name: 'mortar', desc: 'Tripod acid siege mortar.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'mortar', 4) }
+    ],
+    farms: [
+      { name: 'Spawner', desc: 'Root-ringed caldera + pulsing amber seed bud.', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 36, fill: (o) => {
+          o.spawners[0] = t.wCss / 2; o.spawners[1] = t.hCss / 2; o.spawners[2] = 1.0; o.spawners[3] = 0.5;
+          o.setCounts(0, 1, 0);
+        } }) },
+      { name: 'Farm', desc: 'Terraced crop plot with furrows + sprouts.', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
+          o.farms[0] = t.wCss / 2; o.farms[1] = t.hCss / 2; o.farms[2] = 40; o.farms[3] = 30;
+          o.farmMeta[0] = 1 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.8; o.farmMeta[3] = 0.3;
+          o.setCounts(0, 0, 1);
+        } }) },
+      { name: 'Black farm', desc: 'Obsidian frame + violet mushroom rows.', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
+          o.farms[0] = t.wCss / 2; o.farms[1] = t.hCss / 2; o.farms[2] = 40; o.farms[3] = 30;
+          o.farmMeta[0] = 64 + 2 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.9; o.farmMeta[3] = 0.6;
+          o.setCounts(0, 0, 1);
+        } }) },
+      { name: 'Food blob', desc: 'Lumpy dull-green blob, shrinks with amount.', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 28, fill: (o) => {
+          o.food[0] = t.wCss / 2; o.food[1] = t.hCss / 2;
+          o.food[2] = Math.round(10 * 64) + 0.9; o.food[3] = 0.4;
+          o.setCounts(1, 0, 0);
+        } }) },
+      { name: 'Seed', desc: 'Pointed acorn-gold pip + sprout glint.', tag: 'VFX_FS',
+        draw: (tag, t) => drawVfx(progs[progFor(tag)], t, false) },
+      { name: 'Black seed', desc: '4-point obsidian-violet star crystal.', tag: 'VFX_FS',
+        draw: (tag, t) => drawVfx(progs[progFor(tag)], t, true) }
+    ],
+    walls: (() => {
+      const defs = [
+        ['Wall', 'Neutral gray ridge block.', { bedrock: false, owner: 0 }],
+        ['Bedrock', 'Dark obsidian basalt, indestructible.', { bedrock: true, owner: 0 }],
+        ['Claimed wall', 'Colony-tinted claimed wall.', { bedrock: false, owner: 2 }]
+      ];
+      return defs.map((d) => ({
+        name: d[0], desc: d[1], tag: 'WALL_FS',
+        draw: (tag, t) => {
+          const cells = [];
+          for (let x = 8; x <= 24; x++) for (let y = 12; y <= 20; y++) cells.push({ x, y, bedrock: d[2].bedrock, owner: d[2].owner });
+          drawWalls(progs[progFor(tag)], t, cells);
+        }
+      }));
+    })()
+  };
+
+  // ================= build cards =================
+  root.innerHTML = '';
+  const CARD_W = 250, CARD_H = 190;
+  const SECTIONS = [
+    ['Unit Roles', SCENES.units],
+    ['Colony Blocks (block-grid cells)', SCENES.blocks],
+    ['Nest and Hub', SCENES.nestHub],
+    ['Entity Structures', SCENES.structs],
+    ['Farms, Spawners, Food and Seeds', SCENES.farms],
+    ['User Walls', SCENES.walls]
   ];
-  for (const b of BLOCKS) {
-    const card = makeCard(b[0], b[1], 'NEST_FS');
-    grid.appendChild(card.card);
-    const cells = [];
-    ring(cells, 8, 8, 5, b[3], b[2] + 1); // owner stored as owner+1
-    drawBlockCells(card, cells, 16, 16, CELL_PX, b[2]);
+  for (const [title, scenes] of SECTIONS) {
+    const h = document.createElement('h2'); h.textContent = title; root.appendChild(h);
+    const g = document.createElement('div'); g.className = 'grid'; root.appendChild(g);
+    for (const sc of scenes) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const cv = document.createElement('canvas');
+      cv.width = CARD_W; cv.height = CARD_H;
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.innerHTML = '<div class="name">' + sc.name + '</div>' +
+        '<div class="desc">' + sc.desc + '</div>' +
+        '<span class="tag">' + sc.tag + '</span>';
+      card.appendChild(cv); card.appendChild(meta);
+      g.appendChild(card);
+      // render the card
+      const t = makeTarget(CARD_W, CARD_H);
+      sc.draw(sc.tag, t);
+      blit(t, cv.getContext('2d'));
+      // click -> fullscreen viewer
+      card.addEventListener('click', () => openViewer(sc));
+    }
   }
 
-  // --- Nest + hub ---
-  grid = section('Nest and Hub');
-  {
-    const c1 = makeCard('Nest mound', 'Tiered organic ant-hill citadel + entrance crater.', 'NEST_FS');
-    grid.appendChild(c1.card); drawNest(c1, 0, 0.8, 0.3);
-    const c2 = makeCard('Hub relay', 'Octagonal relay junction + 4 conduit spokes.', 'NEST_FS');
-    grid.appendChild(c2.card); drawHub(c2, 1);
+  // ================= fullscreen viewer =================
+  const viewer = document.getElementById('viewer');
+  const vcanvas = document.getElementById('vcanvas');
+  const vtitle = document.getElementById('vtitle');
+  function openViewer(sc) {
+    // Size the modal canvas from the viewport, keeping a sane aspect.
+    const mw = Math.min(900, Math.round(window.innerWidth * 0.85));
+    const mh = Math.min(650, Math.round(window.innerHeight * 0.75));
+    vcanvas.width = mw; vcanvas.height = mh;
+    vcanvas.style.width = mw + 'px'; vcanvas.style.height = mh + 'px';
+    const t = makeTarget(mw, mh);
+    sc.draw(sc.tag, t);
+    blit(t, vcanvas.getContext('2d'));
+    vtitle.textContent = sc.name + ' — ' + sc.desc;
+    viewer.classList.add('open');
   }
-
-  // --- Entity structures ---
-  grid = section('Entity Structures');
-  const STRUCTS = [
-    ['turret', 'Rotating twin-rail acid cannon bunker.', 0],
-    ['watchtower', 'Lookout spire + radar sweep.', 1],
-    ['decoy', 'Magenta lure crystal + wave rings.', 2],
-    ['lab', 'Hex lab housing + mycelium vat.', 3],
-    ['mortar', 'Tripod acid siege mortar.', 4]
-  ];
-  for (const s of STRUCTS) {
-    const card = makeCard(s[0], s[1], 'STRUCT_FS');
-    grid.appendChild(card.card);
-    drawStruct(card, s[0], s[2]);
-  }
-
-  // --- Farms / spawners / food / seeds ---
-  grid = section('Farms, Spawners, Food and Seeds');
-  {
-    const c1 = makeCard('Spawner', 'Root-ringed caldera + pulsing amber seed bud.', 'OVERLAY_FS');
-    grid.appendChild(c1.card);
-    drawOverlay(c1, { span: 40, fill: (o) => {
-      o.spawners[0] = W / 2; o.spawners[1] = H / 2; o.spawners[2] = 1.0; o.spawners[3] = 0.5;
-      o.setCounts(0, 1, 0);
-    }});
-    const c2 = makeCard('Farm', 'Terraced crop plot with furrows + sprouts.', 'OVERLAY_FS');
-    grid.appendChild(c2.card);
-    drawOverlay(c2, { span: 60, fill: (o) => {
-      o.farms[0] = W / 2; o.farms[1] = H / 2; o.farms[2] = 40; o.farms[3] = 30;
-      o.farmMeta[0] = 1 + 0.5; // colIdx 1 + poolFrac .5
-      o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.8; o.farmMeta[3] = 0.3;
-      o.setCounts(0, 0, 1);
-    }});
-    const c3 = makeCard('Black farm', 'Obsidian frame + violet mushroom rows.', 'OVERLAY_FS');
-    grid.appendChild(c3.card);
-    drawOverlay(c3, { span: 60, fill: (o) => {
-      o.farms[0] = W / 2; o.farms[1] = H / 2; o.farms[2] = 40; o.farms[3] = 30;
-      o.farmMeta[0] = 64 + 2 + 0.5; // black + colIdx 2 + poolFrac
-      o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.9; o.farmMeta[3] = 0.6;
-      o.setCounts(0, 0, 1);
-    }});
-    const c4 = makeCard('Food blob', 'Lumpy dull-green blob, shrinks with amount.', 'OVERLAY_FS');
-    grid.appendChild(c4.card);
-    drawOverlay(c4, { span: 30, fill: (o) => {
-      o.food[0] = W / 2; o.food[1] = H / 2;
-      o.food[2] = Math.round(10 * 64) + 0.9; o.food[3] = 0.4;
-      o.setCounts(1, 0, 0);
-    }});
-    const c5 = makeCard('Seed', 'Pointed acorn-gold pip + sprout glint.', 'VFX_FS');
-    grid.appendChild(c5.card); drawVfx(c5, false);
-    const c6 = makeCard('Black seed', '4-point obsidian-violet star crystal.', 'VFX_FS');
-    grid.appendChild(c6.card); drawVfx(c6, true);
-  }
-
-  // --- User-drawn walls ---
-  grid = section('User Walls');
-  {
-    const c1 = makeCard('Wall', 'Neutral gray ridge block.', 'WALL_FS');
-    grid.appendChild(c1.card);
-    const cells1 = [];
-    for (let x = 6; x <= 26; x++) for (let y = 12; y <= 20; y++) cells1.push({ x, y, bedrock: false, owner: 0 });
-    drawWalls(c1, cells1);
-    const c2 = makeCard('Bedrock', 'Dark obsidian basalt, indestructible.', 'WALL_FS');
-    grid.appendChild(c2.card);
-    const cells2 = [];
-    for (let x = 6; x <= 26; x++) for (let y = 12; y <= 20; y++) cells2.push({ x, y, bedrock: true, owner: 0 });
-    drawWalls(c2, cells2);
-    const c3 = makeCard('Claimed wall', 'Colony-tinted claimed wall.', 'WALL_FS');
-    grid.appendChild(c3.card);
-    const cells3 = [];
-    for (let x = 6; x <= 26; x++) for (let y = 12; y <= 20; y++) cells3.push({ x, y, bedrock: false, owner: 2 });
-    drawWalls(c3, cells3);
-  }
+  function closeViewer() { viewer.classList.remove('open'); }
+  document.getElementById('vclose').addEventListener('click', closeViewer);
+  viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
 
   console.log('gallery ready');
 })();
