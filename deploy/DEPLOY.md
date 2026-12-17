@@ -55,7 +55,19 @@ No GitHub, no git pull on prox3 — see "Source of truth" below.
    The origin (127.0.0.1:8501) serves the NEW code immediately. Confirm your
    change is present there before blaming the deploy.
 5. **Bump the cache-bust version** if you changed any asset the browser/CDN may
-   hold (see trap below), then redeploy.
+   hold (see trap below), then redeploy. **This is mandatory, not optional** —
+   the full procedure is in [`CACHE-BUST.md`](./CACHE-BUST.md). Quick version:
+   ```sh
+   # 1. pick the next token (today's date + next unused letter)
+   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html | sort -u
+   # 2. bump ALL layers to the new token in one pass
+   OLD=<current>; NEW=<next>
+   sed -i "s/?v=$OLD/?v=$NEW/g" index.html private/index.html sim/sim.html
+   # 3. verify every occurrence moved together
+   grep -rhoE "\?v=[0-9]{8}[a-z]?" index.html private/index.html sim/sim.html | sort -u
+   ```
+   All three layers (homepage iframe → `sim.html` script tags → the asset itself)
+   must carry the **same** token. A stale link anywhere breaks the chain.
 
 ## Traps that have already bitten us
 

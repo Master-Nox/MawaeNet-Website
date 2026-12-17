@@ -1188,16 +1188,21 @@
         antSnap = inspector.lastDeadAnt;
       }
     }
-    const colSnap = colRef ? buildColonySnapshot(colRef) : null;
+    // Ant view shows ant-specific info only: the full colony snapshot (brain
+    // graph, tech tree, war, structures) belongs to the colony inspector. The
+    // ant view only needs light colony meta for the back-title and jump button.
+    const antView = inspector.view === 'ant';
+    const colMeta = colRef ? { name: colRef.name, index: colRef.index } : null;
+    const colSnap = (!antView && colRef) ? buildColonySnapshot(colRef) : null;
 
     let html = '';
-    if (inspector.view === 'ant') {
-      const backTitle = colSnap ? `Back to ${colSnap.name}` : 'Back to leaderboard';
+    if (antView) {
+      const backTitle = colMeta ? `Back to ${colMeta.name}` : 'Back to leaderboard';
       html += `
         <div class="insp-nav">
           <button type="button" class="insp-back" data-insp-act="nav-back" title="${escapeHtml(backTitle)}" aria-label="${escapeHtml(backTitle)}">←</button>
           <span class="insp-nav-title">Ant Inspector</span>
-          ${colSnap ? '<button type="button" class="insp-nav-link" data-insp-act="nav-leaderboard" title="Return to colony leaderboard">Ranks</button>' : ''}
+          ${colMeta ? '<button type="button" class="insp-nav-link" data-insp-act="nav-leaderboard" title="Return to colony leaderboard">Ranks</button>' : ''}
         </div>`;
     } else {
       html += `
