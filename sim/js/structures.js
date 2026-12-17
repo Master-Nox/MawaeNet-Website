@@ -2902,7 +2902,11 @@
             ringCell = threatCell;
           }
         }
-        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, true);
+        // Phase 1 (maze fix): the ring hard lock is conditional — while the inner
+        // ring is still <80% complete the wall track stays ring-only; once the
+        // ring is ~complete, fall through to the fortification/outpost scorers
+        // (pickBlockPlacementCell ringOnly=false) so walls can extend past r=11.
+        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
         if (isAmpleFoodForFortify(col, antsDeclining)) {
           const ringSt = getWallRingStats(col);
           if (!ringCell || (ringSt.coverage >= 0.72 && Math.random() < 0.55)) {
@@ -3029,7 +3033,11 @@
             ringCell = threatCell;
           }
         }
-        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, true);
+        // Phase 1 (maze fix): the ring hard lock is conditional — while the inner
+        // ring is still <80% complete the wall track stays ring-only; once the
+        // ring is ~complete, fall through to the fortification/outpost scorers
+        // (pickBlockPlacementCell ringOnly=false) so walls can extend past r=11.
+        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
         if (isAmpleFoodForFortify(col, antsDeclining)) {
           const ringSt = getWallRingStats(col);
           if (!ringCell || (ringSt.coverage >= 0.72 && Math.random() < 0.55)) {
@@ -3727,17 +3735,27 @@
     for (const col of S.colonies) {
       const ts = col._tech;
       if (!ts || ts.smokestacks.length === 0) continue;
+      // SMOKE slice 2: Chimney Overdrive (proj_smokeover) — upgrades the
+      // colony's smokestack output: 2x emission rate, 1.6x gain, 1.4x radius.
+      const over = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smokeover'));
+      const iv = over ? emitInterval / Math.max(1, st.smokestackOverRateMult || 2.0) : emitInterval;
+      const gn = over ? gain * (st.smokestackOverGainMult || 1.6) : gain;
+      const er = over ? emitR * (st.smokestackOverRadiusMult || 1.4) : emitR;
       for (const s of ts.smokestacks) {
         s.emitT = (s.emitT || 0) - dt;
         if (s.emitT > 0) continue;
-        s.emitT = emitInterval;
+        s.emitT = iv;
         if (!S.paintInkPx) continue;
         const px = s.x * S.world.cellSize;
         const py = S.size.h - s.y * S.world.cellSize;
-        S.paintInkPx(px, py, emitR, gain * S.CFG.drawSmokeGain);
+        S.paintInkPx(px, py, er, gn * S.CFG.drawSmokeGain);
         S.hasInk = true;
         S.inkDirty = true;
         S.wake();
+        if (over) {
+          // Visual: overdrive stacks emit a visible warp ripple on each dab.
+          if (typeof S.spawnRipple === 'function') S.spawnRipple(s.x, s.y, 1.3);
+        }
       }
     }
   }
