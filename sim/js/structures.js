@@ -52,6 +52,7 @@
     if (kind === K_DECOY) return Math.max(1, st.decoyHp);
     return -1; // fall through to existing per-kind HP logic
   }
+  S.structureHpForKind = structureHpForKind;
 
   // Per-colony tech structure registry (field structures, clouds, counters). Lazily created.
   // Physical-presence gate: does this colony still hold a LIVE instance of the

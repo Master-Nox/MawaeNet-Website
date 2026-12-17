@@ -587,15 +587,21 @@
   //   'leaderboard' (default) <-> 'colony' <-> 'ant'
   //   - Leaderboard row click / showColonyInspector(i) / world colony click -> 'colony'
   //   - World ant click / showAntInspector(id) -> 'ant' (shows ant + its colony)
+  //   - World wall/structure click -> 'structure' (compact "what is this?" view)
   //   - Back arrow (<-) from 'colony' -> 'leaderboard'
   //   - Back arrow (<-) from 'ant' -> 'colony' (if ant's colony alive) else 'leaderboard'
+  //   - Back arrow (<-) from 'structure' -> 'colony' (if owner alive) else 'leaderboard'
   //   - Empty-space click / Escape / clearSelection() / showLeaderboard() -> 'leaderboard'
   const inspector = {
     open: false,
-    view: 'leaderboard', // 'leaderboard' | 'colony' | 'ant'
+    view: 'leaderboard', // 'leaderboard' | 'colony' | 'ant' | 'structure'
     following: false,
     antId: null,
     colonyId: null,
+    // Structure selection (view 'structure'): { kind, ownerColId, cellIdx, farmId,
+    // structKey, cellX, cellY } — cellIdx indexes blockGrid/blockKind/blockHp,
+    // farmId indexes world.farms, structKey identifies fieldStructs/lab entities.
+    structSel: null,
     lastLbUiSim: -1,
     lastAntUiSim: -1,
     lastColUiSim: -1,
@@ -1128,6 +1134,146 @@
   }
   S.refreshEventsDom = refreshEventsDom;
 
+  // === Structure inspector (view 'structure') ===
+  // Human labels for blockGrid cell kinds (structures.js K_* table).
+  const BLOCK_KIND_LABELS = {
+    0: 'Tendril', 1: 'Wall', 2: 'Gate', 3: 'Hub', 4: 'Reinforced wall',
+    5: 'Trap', 6: 'Turret', 7: 'Watchtower', 8: 'One-way gate', 9: 'Decoy'
+  };
+
+  function findColonyById(id) {
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      if (S.colonies[ci].id === id) return S.colonies[ci];
+    }
+    return null;
+  }
+
+  // Resolve the currently-selected structure into a compact live snapshot.
+  // Returns null if the structure no longer exists (destroyed / decayed / gone).
+  function buildStructureSnapshot() {
+    const sel = inspector.structSel;
+    if (!sel) return null;
+    const world = S.world;
+
+    if (sel.type === 'block') {
+      const idx = sel.cellIdx;
+      if (!world.blockGrid || idx < 0 || idx >= world.blockGrid.length) return null;
+      const ownerVal = world.blockGrid[idx];
+      if (!ownerVal) return null; // cell cleared
+      const kind = world.blockKind ? world.blockKind[idx] : 0;
+      // blockGrid stores colony index + 1 (not the colony id).
+      const col = S.colonies[ownerVal - 1] || null;
+      const hp = world.blockHp ? (world.blockHp[idx] || 0) : 0;
+      const maxHp = (typeof S.structureHpForKind === 'function' ? S.structureHpForKind(kind) : -1);
+      const nominalMax = maxHp >= 0 ? maxHp
+        : (kind === 3) ? Math.max(1, S.CFG.sim.hubHp || 80)
+        : (kind === 2) ? Math.max(1, S.CFG.sim.gateHp || 90)
+        : Math.max(1, S.CFG.sim.blockHp || 40);
+      return {
+        type: 'block',
+        kind,
+        kindLabel: BLOCK_KIND_LABELS[kind] || ('Block ' + kind),
+        hp, maxHp: nominalMax,
+        ownerName: col ? col.name : '—',
+        ownerColor: col ? S.colColorOf(col) : '#888',
+        ownerColId: col ? col.id : null,
+        x: idx % world.cols, y: Math.floor(idx / world.cols),
+        alive: true
+      };
+    }
+
+    if (sel.type === 'farm') {
+      const farms = world.farms || [];
+      let farm = null;
+      for (let i = 0; i < farms.length; i++) if (farms[i].id === sel.farmId) { farm = farms[i]; break; }
+      if (!farm) return null;
+      const col = findColonyById(farm.ownerColId);
+      return {
+        type: 'farm',
+        kindLabel: farm.isBlack ? 'Black farm' : 'Farm',
+        hp: farm.hp, maxHp: farm.maxHp,
+        ownerName: col ? col.name : '—',
+        ownerColor: col ? S.colColorOf(col) : '#888',
+        ownerColId: farm.ownerColId,
+        x: farm.x, y: farm.y,
+        productivity: farm.productivity,
+        alive: true
+      };
+    }
+
+    if (sel.type === 'mortar') {
+      const fs = world.fieldStructs || [];
+      let m = null, bestD = 0.75;
+      for (let i = 0; i < fs.length; i++) {
+        const e = fs[i];
+        if (e.kind !== 'mortar') continue;
+        const d = Math.hypot(e.x - sel.x, e.y - sel.y);
+        if (d <= bestD) { bestD = d; m = e; }
+      }
+      if (!m) return null;
+      const col = findColonyById(m.ownerColId);
+      return {
+        type: 'mortar',
+        kindLabel: 'Acid mortar',
+        hp: m.hp, maxHp: m.maxHp,
+        ownerName: col ? col.name : '—',
+        ownerColor: col ? S.colColorOf(col) : '#888',
+        ownerColId: m.ownerColId,
+        x: m.x, y: m.y,
+        alive: true
+      };
+    }
+
+    if (sel.type === 'lab') {
+      const col = findColonyById(sel.ownerColId);
+      const labs = (col && col._tech && col._tech.labs) ? col._tech.labs : [];
+      let lab = null, bestD = 0.75;
+      for (let i = 0; i < labs.length; i++) {
+        const e = labs[i];
+        const d = Math.hypot(e.x - sel.x, e.y - sel.y);
+        if (d <= bestD) { bestD = d; lab = e; }
+      }
+      if (!lab) return null;
+      const tags = [];
+      if (lab.isVat) tags.push('vat');
+      if (lab.overclocked) tags.push('overclocked');
+      if (lab.trapped) tags.push('trapped');
+      if (lab.vaulted) tags.push('vaulted');
+      return {
+        type: 'lab',
+        kindLabel: 'Research lab' + (tags.length ? ' (' + tags.join(', ') + ')' : ''),
+        hp: null, maxHp: null,
+        ownerName: col ? col.name : '—',
+        ownerColor: col ? S.colColorOf(col) : '#888',
+        ownerColId: sel.ownerColId,
+        x: lab.x, y: lab.y,
+        alive: true
+      };
+    }
+
+    if (sel.type === 'wall') {
+      const wIdx = sel.iy * S.WALL_COLS + sel.ix;
+      if (!S.wallGrid || !S.wallGrid[wIdx]) return null; // wall cell erased
+      const ownerVal = S.wallOwner ? S.wallOwner[wIdx] : 0;
+      // wallOwner stores colony index + 1 (not the colony id).
+      const col = ownerVal ? (S.colonies[ownerVal - 1] || null) : null;
+      const hp = S.wallHp ? (S.wallHp[wIdx] || 0) : 0;
+      const maxHp = Math.max(1, S.wallMaxHp || 40);
+      return {
+        type: 'wall',
+        kindLabel: S.bedrockGrid && S.bedrockGrid[wIdx] ? 'Bedrock' : 'User wall',
+        hp, maxHp,
+        ownerName: col ? col.name : 'Unclaimed',
+        ownerColor: col ? S.colColorOf(col) : '#888',
+        ownerColId: col ? col.id : null,
+        x: sel.ix, y: sel.iy,
+        alive: true
+      };
+    }
+
+    return null;
+  }
+
   function refreshInspectorDom(force) {
     if (!inspectorBodyEl) return;
     if (!force && !inspector.open) return;
@@ -1174,6 +1320,61 @@
       }
       html += '<div class="lb-hint">Click a colony to inspect · or click any ant</div>';
       html += `</div>`;
+      inspectorBodyEl.innerHTML = html;
+      return;
+    }
+
+    // Structure view: compact "what is this?" panel for walls/structures.
+    if (inspector.view === 'structure') {
+      const snap = buildStructureSnapshot();
+      if (!snap) {
+        // Structure was destroyed/decayed while selected: drop back to leaderboard.
+        inspector.view = 'leaderboard';
+        inspector.structSel = null;
+        inspector.antId = null;
+        inspector.colonyId = null;
+        inspector.following = false;
+        inspector.lastDeadAnt = null;
+        refreshInspectorDom(true);
+        return;
+      }
+      const ownerCol = findColonyById(snap.ownerColId);
+      const ownerIdx = ownerCol ? ownerCol.index : -1;
+      const backTitle = ownerCol ? `Back to ${ownerCol.name}` : 'Back to leaderboard';
+      let html = `
+        <div class="insp-nav">
+          <button type="button" class="insp-back" data-insp-act="nav-back" title="${escapeHtml(backTitle)}" aria-label="${escapeHtml(backTitle)}">←</button>
+          <span class="insp-nav-title">Structure Inspector</span>
+        </div>
+        <div class="insp-section" data-section="structure">
+          <div class="insp-head">
+            <span class="insp-chip" style="background:${escapeHtml(snap.ownerColor)}"></span>
+            <span>${escapeHtml(snap.kindLabel)}</span>
+            <span class="insp-badge">${escapeHtml(snap.ownerName)}</span>
+          </div>`;
+      if (snap.hp !== null && snap.maxHp > 0) {
+        const hpPct = S.clampNum((snap.hp / snap.maxHp) * 100, 0, 100).toFixed(1);
+        html += `
+          <div class="insp-bar-wrap">
+            <div class="insp-bar-label"><span>HP</span><span>${Math.ceil(snap.hp)} / ${snap.maxHp}</span></div>
+            <div class="insp-bar"><div class="insp-bar-fill hp" style="width:${hpPct}%"></div></div>
+          </div>`;
+      }
+      html += '<div class="insp-grid">';
+      if (snap.type === 'block') {
+        html += `<div class="insp-kv"><span class="k">Cell</span><span class="v">(${snap.x}, ${snap.y})</span></div>`;
+      } else if (snap.type === 'farm') {
+        html += `<div class="insp-kv"><span class="k">Plot</span><span class="v">(${snap.x}, ${snap.y})</span></div>
+                 <div class="insp-kv"><span class="k">Productivity</span><span class="v">${(snap.productivity * 100).toFixed(0)}%</span></div>`;
+      } else {
+        html += `<div class="insp-kv"><span class="k">Position</span><span class="v">(${snap.x}, ${snap.y})</span></div>`;
+      }
+      html += `<div class="insp-kv" style="grid-column:1 / -1"><span class="k">Owner</span><span class="v">${escapeHtml(snap.ownerName)}</span></div>
+               </div>
+          <div class="insp-actions">
+            ${ownerIdx >= 0 ? `<button type="button" class="insp-btn" data-insp-act="jump-colony" data-col-idx="${ownerIdx}">Open owner colony</button>` : ''}
+          </div>
+        </div>`;
       inspectorBodyEl.innerHTML = html;
       return;
     }
@@ -1317,6 +1518,7 @@
     inspector.view = 'leaderboard';
     inspector.antId = null;
     inspector.colonyId = null;
+    inspector.structSel = null;
     inspector.following = false;
     inspector.lastDeadAnt = null;
     inspector.lastLbUiSim = S.worldSimTime;
@@ -1336,6 +1538,7 @@
           inspector.view = 'ant';
           inspector.antId = targetId;
           inspector.colonyId = col.id;
+          inspector.structSel = null;
           inspector.following = true;
           inspector.lastAntUiSim = S.worldSimTime;
           inspector.lastColUiSim = S.worldSimTime;
@@ -1357,6 +1560,7 @@
     inspector.view = 'colony';
     inspector.antId = null;
     inspector.colonyId = col.id;
+    inspector.structSel = null;
     inspector.following = false;
     inspector.lastColUiSim = S.worldSimTime;
     inspector.lastDeadAnt = null;
@@ -1371,12 +1575,54 @@
     inspector.view = 'leaderboard';
     inspector.antId = null;
     inspector.colonyId = null;
+    inspector.structSel = null;
     inspector.following = false;
     inspector.lastDeadAnt = null;
     refreshInspectorDom(true);
     S.wake();
   }
   S.clearInspectorSelection = clearInspectorSelection;
+
+  // === Structure selection (view 'structure') ===
+  function selectStructure(sel) {
+    inspector.view = 'structure';
+    inspector.antId = null;
+    inspector.colonyId = null;
+    inspector.structSel = sel;
+    inspector.following = false;
+    inspector.lastDeadAnt = null;
+    setInspectorOpen(true);
+    refreshInspectorDom(true);
+    S.wake();
+    return true;
+  }
+  function selectStructureBlock(cellIdx) {
+    const world = S.world;
+    return selectStructure({
+      type: 'block',
+      cellIdx,
+      cellX: cellIdx % world.cols,
+      cellY: Math.floor(cellIdx / world.cols),
+      ownerColId: world.blockGrid[cellIdx]
+    });
+  }
+  S.selectStructureBlock = selectStructureBlock;
+  function selectStructureFarm(farmId) {
+    return selectStructure({ type: 'farm', farmId });
+  }
+  S.selectStructureFarm = selectStructureFarm;
+  function selectStructureMortar(x, y) {
+    return selectStructure({ type: 'mortar', x, y });
+  }
+  S.selectStructureMortar = selectStructureMortar;
+  function selectStructureLab(ownerColId, x, y) {
+    return selectStructure({ type: 'lab', ownerColId, x, y });
+  }
+  S.selectStructureLab = selectStructureLab;
+  function selectStructureWall(ix, iy) {
+    return selectStructure({ type: 'wall', ix, iy });
+  }
+  S.selectStructureWall = selectStructureWall;
 
   function getInspectorState() {
     const antRef = (inspector.view === 'ant') ? getSelectedAntRef() : null;
@@ -1389,6 +1635,7 @@
       }
     }
     const colSnap = colRef ? buildColonySnapshot(colRef) : null;
+    const structSnap = (inspector.view === 'structure') ? buildStructureSnapshot() : null;
     return {
       open: inspector.open,
       view: inspector.view,
@@ -1397,7 +1644,8 @@
       selectedColonyId: colRef ? colRef.id : null,
       selectedColonyIndex: colRef ? colRef.index : -1,
       ant: antSnap,
-      colony: colSnap
+      colony: colSnap,
+      structure: structSnap
     };
   }
   S.getInspectorState = getInspectorState;
@@ -1430,9 +1678,14 @@
       return selectAntById(bestAnt.id);
     }
 
-    // 2. Colony structure hit-test (blockGrid cell or nest mound)
     const [simX, simY] = S.screenToSim(sx, sy);
     const gx = Math.floor(simX), gy = Math.floor(simY);
+
+    // 2. Structure hit-test: farms, mortars, labs, blockGrid cells -> 'structure' view.
+    const structHit = structureHitAt(simX, simY, sx, sy);
+    if (structHit) return structHit;
+
+    // 3. Colony structure hit-test (blockGrid cell or nest mound) -> colony view.
     if (S.world.blockGrid && gx >= 0 && gy >= 0 && gx < S.world.cols && gy < S.world.rows) {
       let owner = S.world.blockGrid[gy * S.world.cols + gx];
       if (!owner) {
@@ -1462,9 +1715,82 @@
       return selectColonyByIndex(bestNestIdx);
     }
 
-    // 3. Empty space -> deselect
+    // 4. Empty space -> deselect
     clearInspectorSelection();
     return false;
+  }
+
+  // Hit-test walls/structures at a sim-space point; returns selectStructure*() result or null.
+  function structureHitAt(simX, simY, sx, sy) {
+    const gx = Math.floor(simX), gy = Math.floor(simY);
+    const world = S.world;
+
+    // Farm plots (rectangular, world.farms)
+    const farms = world.farms || [];
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (gx >= f.x && gx < f.x + f.w && gy >= f.y && gy < f.y + f.h) {
+        return selectStructureFarm(f.id);
+      }
+    }
+
+    // Acid mortars (field structures, sim-space proximity)
+    const fs = world.fieldStructs || [];
+    for (let i = 0; i < fs.length; i++) {
+      const e = fs[i];
+      if (e.kind === 'mortar' && Math.hypot(e.x - simX, e.y - simY) <= 1.2) {
+        return selectStructureMortar(e.x, e.y);
+      }
+    }
+
+    // Research labs (blockGrid cell, col._tech.labs)
+    if (gx >= 0 && gy >= 0 && gx < world.cols && gy < world.rows && world.blockGrid) {
+      const ownerVal = world.blockGrid[gy * world.cols + gx];
+      if (ownerVal > 0) {
+        const col = S.colonies[ownerVal - 1];
+        const labs = (col && col._tech && col._tech.labs) ? col._tech.labs : [];
+        for (let i = 0; i < labs.length; i++) {
+          const lab = labs[i];
+          if (lab.idx === gy * world.cols + gx) {
+            return selectStructureLab(col.id, lab.x, lab.y);
+          }
+        }
+      }
+    }
+
+    // blockGrid cells (walls, gates, tendrils, hubs, tech structures) -> structure view.
+    // The 1-cell forgiveness keeps clicking near (not exactly on) a thin structure working.
+    if (gx >= 0 && gy >= 0 && gx < world.cols && gy < world.rows && world.blockGrid) {
+      let idx = gy * world.cols + gx;
+      let owner = world.blockGrid[idx];
+      if (!owner) {
+        outer:
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = gx + dx, ny = gy + dy;
+            if (nx < 0 || ny < 0 || nx >= world.cols || ny >= world.rows) continue;
+            const nIdx = ny * world.cols + nx;
+            if (world.blockGrid[nIdx]) { owner = world.blockGrid[nIdx]; idx = nIdx; break outer; }
+          }
+        }
+      }
+      if (owner > 0) {
+        return selectStructureBlock(idx);
+      }
+    }
+
+    // User-painted walls (wallGrid) — drawn with the wall tool, no colony ownership.
+    if (S.hasWalls && S.wallGrid && S.WALL_COLS && S.WALL_ROWS) {
+      const wIx = Math.floor(simX * world.cellSize / S.size.w * S.WALL_COLS);
+      const wIy = Math.floor(simY * world.cellSize / S.size.h * S.WALL_ROWS);
+      if (wIx >= 0 && wIy >= 0 && wIx < S.WALL_COLS && wIy < S.WALL_ROWS) {
+        const wIdx = wIy * S.WALL_COLS + wIx;
+        if (S.wallGrid[wIdx] && !S.bedrockGrid[wIdx]) {
+          return selectStructureWall(wIx, wIy);
+        }
+      }
+    }
+    return null;
   }
 
   if (inspectorToggleBtn) {
@@ -1537,6 +1863,22 @@
             inspector.view = 'colony';
             inspector.antId = null;
             inspector.colonyId = colRef.id;
+            inspector.structSel = null;
+            inspector.following = false;
+            inspector.lastDeadAnt = null;
+            refreshInspectorDom(true);
+            S.wake();
+          } else {
+            showLeaderboard(true);
+          }
+        } else if (inspector.view === 'structure') {
+          const sel = inspector.structSel;
+          const ownerCol = sel ? findColonyById(sel.ownerColId) : null;
+          if (ownerCol) {
+            inspector.view = 'colony';
+            inspector.antId = null;
+            inspector.colonyId = ownerCol.id;
+            inspector.structSel = null;
             inspector.following = false;
             inspector.lastDeadAnt = null;
             refreshInspectorDom(true);
@@ -1564,6 +1906,7 @@
             inspector.view = 'colony';
             inspector.antId = null;
             inspector.colonyId = col.id;
+            inspector.structSel = null;
           }
           inspector.following = false;
           S.setCamera(col.home.x * S.world.cellSize, S.size.h - col.home.y * S.world.cellSize, S.cam.zoom);
@@ -1624,7 +1967,7 @@
     } else if (e.key === 'ArrowDown') {
       inspector.following = false;
       S.setCamera(S.cam.x, S.cam.y + 40 / S.cam.zoom, S.cam.zoom);
-    } else if (e.key === 'Escape' && (inspector.antId !== null || inspector.colonyId !== null)) {
+    } else if (e.key === 'Escape' && (inspector.antId !== null || inspector.colonyId !== null || inspector.view === 'structure')) {
       clearInspectorSelection();
     }
   });

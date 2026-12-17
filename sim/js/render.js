@@ -1269,7 +1269,9 @@
       } else {
         const needAnt = S.inspector.view === 'ant' && S.inspector.antId !== null && (S.worldSimTime - S.inspector.lastAntUiSim >= 0.25) && wallElapsed >= 120;
         const needCol = S.inspector.colonyId !== null && (S.worldSimTime - S.inspector.lastColUiSim >= 0.50) && wallElapsed >= 250;
-        if (needAnt || needCol) {
+        // Structure view: live HP/owner updates while the structure still exists.
+        const needStruct = S.inspector.view === 'structure' && S.inspector.structSel !== null && (S.worldSimTime - S.inspector.lastUiSim >= 0.50) && wallElapsed >= 250;
+        if (needAnt || needCol || needStruct) {
           if (needAnt) S.inspector.lastAntUiSim = S.worldSimTime;
           if (needCol) S.inspector.lastColUiSim = S.worldSimTime;
           S.inspector.lastUiSim = S.worldSimTime;
