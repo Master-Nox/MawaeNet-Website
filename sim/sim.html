@@ -4052,6 +4052,7 @@
   const MAX_ACTIVE_COLONIES = Infinity; // uncapped: any number of colonies/splits/mutants can coexist
   const anim = { time: 0, hx: 0, hy: 0, presence: 0, reveal: CFG.intro ? 0 : 1 };
   let raf = 0, lastMs = 0, visible = true, frameCount = 0, inFrame = false;
+  let _pxChecked = false;
 
   // ================================================================ WORLD ==
   const world = {
@@ -15688,6 +15689,29 @@
     }
 
     draw();
+
+    // DIAG: pixel self-check — sample the framebuffer after draw() to detect
+    // "context alive but output is black" (Firefox shader-precision / driver issue).
+    try {
+      if (window.__mawaeDiag && !_pxChecked) {
+        _pxChecked = true;
+        const px = new Uint8Array(4);
+        gl.readPixels(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const midR = px[0], midG = px[1], midB = px[2];
+        gl.readPixels(10, 10, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const cornerR = px[0], cornerG = px[1], cornerB = px[2];
+        window.__mawaeDiag.pxMid = [midR, midG, midB];
+        window.__mawaeDiag.pxCorner = [cornerR, cornerG, cornerB];
+        const allBlack = (midR + midG + midB + cornerR + cornerG + cornerB) === 0;
+        if (allBlack) {
+          const err = gl.getError();
+          const errNames = {0x0500:'INVALID_ENUM',0x0501:'INVALID_VALUE',0x0502:'INVALID_OPERATION',0x0505:'OUT_OF_MEMORY',0x0506:'INVALID_FRAMEBUFFER_OPERATION',0x0507:'CONTEXT_LOST_WEBGL'};
+          liveEvents.push({ seq: ++liveEventSeq, t: +windowSimTime().toFixed(1),
+            text: 'DIAG BLACK-PIXELS glErr:' + (errNames[err] || ('0x' + err.toString(16))) + ' mid:' + [midR,midG,midB] + ' corner:' + [cornerR,cornerG,cornerB],
+            color: '#ff5470', icon: 'diag' });
+        }
+      }
+    } catch (_) {}
 
     const settled = (!CFG.intro || anim.reveal >= 1) && ripples.length === 0 &&
                     !camFollowMoving &&
