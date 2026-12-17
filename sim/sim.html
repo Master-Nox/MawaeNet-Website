@@ -10854,8 +10854,8 @@
       crossing = true;
       if (edge === 'left') { tx = cols + 6; ty = clampNum(rows * (0.3 + Math.random() * 0.4), 8, Math.max(8, rows - 8)); }
       else if (edge === 'right') { tx = -6; ty = clampNum(rows * (0.3 + Math.random() * 0.4), 8, Math.max(8, rows - 8)); }
-      else if (edge === 'top') { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = rows + 6; }
-      else { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = -6; }
+      else if (edge === 'top') { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = -6; }
+      else { tx = clampNum(cols * (0.3 + Math.random() * 0.4), 8, Math.max(8, cols - 8)); ty = rows + 6; }
     }
     const maxHp = Math.max(50, opts.hp !== undefined ? Number(opts.hp) : (CFG.sim.bossHp || 4000));
     bossState.minis.length = 0;
@@ -17198,10 +17198,18 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
   /* ---------- wall projection (hollow 1-cell border ring, §4.3 rule 4) ---------- */
   function strokeRing(rect, fn) {
     var x0 = rect.x, y0 = rect.y, x1 = rect.x + rect.w, y1 = rect.y + rect.h;
-    fn(x0, y0, x1, y0);   // top edge
-    fn(x0, y1, x1, y1);   // bottom edge
-    fn(x0, y0, x0, y1);   // left edge
-    fn(x1, y0, x1, y1);   // right edge
+    // Overshoot each edge 4px past the corner so adjacent strokes overlap and
+    // no gap is left at the corners (thin brush ≈ 4px radius).
+    var o = 4;
+    fn(x0 - o, y0, x1 + o, y0);   // top edge
+    fn(x0 - o, y1, x1 + o, y1);   // bottom edge
+    fn(x0, y0 - o, x0, y1 + o);   // left edge
+    fn(x1, y0 - o, x1, y1 + o);   // right edge
+    // Fill the interior so the wall reads as a solid block, not a thin ring.
+    // Horizontal strokes every ~6px; the 4px brush radius covers the gaps.
+    for (var fy = y0 + 3; fy < y1; fy += 6) {
+      fn(x0 + 2, fy, x1 - 2, fy);
+    }
   }
   // UI walls use a ~1-cell-thin brush (spec §4.3 rule 4): the default brush is
   // 18px wide, which would fuse adjacent card rings across the 24px grid gap.
@@ -17251,6 +17259,7 @@ if (!_probe || window.__noGl) startFallback();   // no WebGL2 anywhere (or shade
     focus = !!on;
     document.body.classList.toggle('mawae-focus', focus);
     if (focus) clearWalls(); // UI walls cleared while exploring the sim
+    else if (W && W.resetCamera) W.resetCamera(); // snap back to default view on exit
   }
 
   /* ---------- reduced motion: one static frame, stepping paused ---------- */
