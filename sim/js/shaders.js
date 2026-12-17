@@ -840,6 +840,8 @@
   uniform vec4  uNests[${S.MAX_COLONIES}]; // xy = CSS px (y-down), z = colonyIdx, w = population fraction
   uniform vec3  uNestMeta[${S.MAX_COLONIES}]; // x = aggro (0..1), y = allied (0/1), z = genome archetype idx (0..5, 6 = Balanced clamps to 5, -1 = none)
   uniform int   uHoverColony;            // hovered colony index in uNests (-1 = none)
+  uniform int   uHoverTechCount;         // tech-hover highlight: number of cells to pulse (0 = none)
+  uniform vec2  uHoverTechCells[128];    // sim coords (x,y) of highlighted tech-structure cells
   uniform int   uHubCount;
   uniform vec4  uHubs[${S.MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
   uniform vec3  uAntColors[${S.MAX_COLONIES}];
@@ -1075,6 +1077,24 @@
       if (abs(selDist - pulseR) <= max(2.2, uCellCss * 0.55)) {
         outLinear = vec3(1.0, 0.92, 0.96);
         alpha = 1.0;
+      }
+    }
+
+    // 4. Tech-hover highlight: pulsing cyan ring drawn LAST so it sits on top
+    //    of structures (turrets/walls/traps) whose tech the user is hovering.
+    if (uHoverTechCount > 0) {
+      vec2 simPosH = vec2(cellPos.x, uResolution.y - cellPos.y) / max(uSimCellSize, 1.0);
+      for (int i = 0; i < 128; i++) {
+        if (i >= uHoverTechCount) break;
+        vec2 hc = uHoverTechCells[i];
+        vec2 d = simPosH - hc;
+        float dd = dot(d, d);
+        float pulseH = 0.6 + 0.4 * sin(uTime * 7.0);
+        float ringR = 0.62 + 0.10 * pulseH;
+        if (dd <= ringR * ringR && dd >= (ringR - 0.22) * (ringR - 0.22)) {
+          outLinear = mix(vec3(0.15, 0.85, 0.95), vec3(0.85, 0.98, 1.0), pulseH);
+          alpha = 1.0;
+        }
       }
     }
 

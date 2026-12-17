@@ -150,6 +150,7 @@
     S._perf.antCount = _totalAnts;
 
     S.stepBlockDamageAndDecay(dt, cols, rows, structDmgMap);
+    if (typeof S.stepNeutralClaims === 'function') S.stepNeutralClaims(dt);
     S.stepColonyDeathsAndRespawns(dt, cols, rows);
 
     if (isLastChunk && (S.frameCount % Math.max(1, S.CFG.sim.pherUploadEvery)) === 0) {

@@ -564,6 +564,12 @@
   .tech-node.researching { background: rgba(66, 212, 245, 0.16); color: #bdeffb; }
   .tech-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tech-node-state { flex: 0 0 auto; font-size: 8px; opacity: 0.85; }
+  .tech-node-click { cursor: pointer; }
+  .tech-node-click:hover { background: rgba(66, 212, 245, 0.14); }
+  .tech-pop { position: fixed; z-index: 40; max-width: 240px; padding: 7px 9px; background: rgba(21, 4, 17, 0.96); border: 1px solid rgba(66, 212, 245, 0.55); border-radius: 5px; color: #ffd9e5; font: 500 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; box-shadow: 0 6px 24px rgba(0,0,0,0.6); pointer-events: auto; }
+  .tech-pop-title { font-weight: 700; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #bdeffb; margin-bottom: 3px; }
+  .tech-pop-close { position: absolute; top: 3px; right: 5px; cursor: pointer; opacity: 0.6; font-size: 11px; }
+  .tech-pop-close:hover { opacity: 1; }
 `;
       document.head.appendChild(el);
     } catch (_) { /* CSS injection must never break the UI */ }
@@ -873,6 +879,35 @@
     };
   }
 
+  // Tech descriptions: what each node does, shown in the click-explanation
+  // popup. Kept in sync with TECH_NODES in config.js.
+  const TECH_DESC = {
+    fort_watchtower: 'Raises a watchtower cell: wide alarm relay that warns the colony of approaching enemies early.',
+    fort_reinforced: 'Unlocks reinforced walls — a stronger wall tier with higher HP for the perimeter ring.',
+    fort_traps: 'Seeds trap cells on owned floor tiles: enemies crossing them take damage and are slowed.',
+    fort_turret: 'Unlocks turrets: auto-attacking structures with line-of-sight gating. Ants must build mazes so turrets can cover approach lanes.',
+    fort_maze: 'Enables baffle-maze wall placement: the colony weaves confusing wall mazes to slow raiders.',
+    fort_oneway: 'Unlocks one-way gates: passage only for the colony\'s own ants, sealed to enemies.',
+    fort_decoy: 'Unlocks decoy beacons: fake targets that draw enemy aggro away from the real nest.',
+    proj_sappers: 'Field engineering: workers tunnel through enemy walls faster when the cost-benefit says so.',
+    proj_saboteur: 'Unlocks the Saboteur unit: a siege specialist that ignores enemy ants and chews structures at 4x damage.',
+    proj_mortar: 'Unlocks the acid mortar: a forward-deployed field structure that lobs high-arc acid shells over walls.',
+    proj_breach: 'Breach charges: raiders can blow open a wall segment for a short window.',
+    proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
+    proj_smoke: 'Spore cloud: deploys temporary local clouds that break turret line-of-sight.',
+    brood_scout: 'Unlocks the Scout unit: wide-sense intel ant that reveals enemy structures and food to the colony.',
+    brood_leader: 'Unlocks the Leader unit: a costly aura unit that buffs nearby allies but draws higher aggro.',
+    brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
+    brood_broodmother: 'Unlocks the Broodmother: a mobile spawn point that lays eggs on the move (supplementary, not a replacement for the nest).',
+    brood_nursery: 'Field hatchery: broodmothers can root near a hatchery to reinforce a raid position.',
+    myco_lab: 'The research lab: converts delivered food into research points. Available from the start — without it no tech can be researched.',
+    myco_spores: 'Cultivated spores: unlocks the turret prerequisite chain and spore-based defenses.',
+    myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms.',
+    myco_overclock: 'Myco vat: overclocks farm output while the lab is vaulted.',
+    myco_vault: 'Hardened vault lab: the lab becomes a defended structure — raiders must break through to siphon it.',
+    myco_traplab: 'Volatile spores: the vaulted lab bursts, damaging raiders who hit a lab cell.'
+  };
+
   // Tech tree panel: 4 branches as a tree, nodes light up when unlocked,
   // current research shows a progress bar. Gated: only rendered from the
   // colony inspector (no hot-path cost).
@@ -905,7 +940,7 @@
           cls = 'tech-node available';
           badge = Math.round(n.cost) + 'p';
         }
-        rows += `<div class="${cls}" title="${escapeHtml(n.name)}">
+        rows += `<div class="${cls} tech-node-click" data-tech-id="${escapeHtml(n.id)}" title="${escapeHtml(n.name)}">
           <span class="tech-node-name">${escapeHtml(n.name)}</span>
           <span class="tech-node-state">${badge}</span>
         </div>`;
@@ -924,6 +959,43 @@
       ${research}
       <div class="tech-branches">${branchesHtml}</div>
     </div>`;
+  }
+
+  // Tech-node click: floating explanation popup. Anchored to the clicked node;
+  // closes on any outside click / Esc.
+  let _techPopEl = null;
+  function _closeTechPop() {
+    if (_techPopEl) { _techPopEl.remove(); _techPopEl = null; }
+  }
+  function showTechExplain(anchorEl, techId) {
+    _closeTechPop();
+    const node = S.TECH_BY_ID[techId];
+    const desc = TECH_DESC[techId] || (node ? node.name : techId);
+    const pop = document.createElement('div');
+    pop.className = 'tech-pop';
+    pop.innerHTML = `<span class="tech-pop-close" title="Close">&times;</span>
+      <div class="tech-pop-title">${escapeHtml(node ? node.name : techId)}</div>
+      <div>${escapeHtml(desc)}</div>`;
+    document.body.appendChild(pop);
+    _techPopEl = pop;
+    // Position near the anchor, clamped into the viewport.
+    const r = anchorEl.getBoundingClientRect();
+    const pw = Math.min(240, window.innerWidth - 20);
+    pop.style.maxWidth = pw + 'px';
+    let left = r.right + 10;
+    if (left + pw > window.innerWidth - 8) left = Math.max(8, r.left - pw - 10);
+    let top = r.top - 6;
+    if (top + pop.offsetHeight > window.innerHeight - 8) top = window.innerHeight - 8 - pop.offsetHeight;
+    if (top < 8) top = 8;
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    const close = pop.querySelector('.tech-pop-close');
+    close.addEventListener('click', (ev) => { ev.stopPropagation(); _closeTechPop(); });
+    // One-shot outside dismiss.
+    const outside = (ev) => {
+      if (!pop.contains(ev.target)) { _closeTechPop(); document.removeEventListener('mousedown', outside, true); }
+    };
+    setTimeout(() => document.addEventListener('mousedown', outside, true), 0);
   }
 
   // Brain view snapshot: levers, recent mutation deltas, fitness history.
@@ -1398,6 +1470,14 @@
   }
   if (inspectorBodyEl) {
     inspectorBodyEl.addEventListener('mouseover', (e) => {
+      // Tech-node hover: highlight where this tech is in use on the map.
+      const techEl = e.target && e.target.closest ? e.target.closest('.tech-node-click[data-tech-id]') : null;
+      const techId = techEl ? techEl.dataset.techId : null;
+      if (techId !== S._hoverTechId) {
+        S._hoverTechId = techId;
+        if (typeof S.setHoverTech === 'function') S.setHoverTech(techId);
+        S.wake();
+      }
       const target = e.target && e.target.closest ? e.target.closest('.lb-row[data-col-id], [data-hover-col-id]') : null;
       const nextId = target ? Number(target.dataset.colId || target.dataset.hoverColId) : null;
       const resolved = (nextId !== null && Number.isFinite(nextId)) ? nextId : null;
@@ -1409,6 +1489,11 @@
     inspectorBodyEl.addEventListener('mouseleave', () => {
       if (S.hoveredColonyId !== null) {
         S.hoveredColonyId = null;
+        S.wake();
+      }
+      if (S._hoverTechId) {
+        S._hoverTechId = null;
+        if (typeof S.setHoverTech === 'function') S.setHoverTech(null);
         S.wake();
       }
       // Pointer left the panel: apply any refresh that was deferred while hovering.
@@ -1424,6 +1509,14 @@
       }
     });
     inspectorBodyEl.addEventListener('click', (e) => {
+      // Tech-node click: explanation popup (what this tech does).
+      const techEl = e.target && e.target.closest ? e.target.closest('.tech-node-click[data-tech-id]') : null;
+      if (techEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        showTechExplain(techEl, techEl.dataset.techId);
+        return;
+      }
       const btn = e.target && e.target.closest ? e.target.closest('button[data-insp-act]') : null;
       if (!btn) return;
       const act = btn.dataset.inspAct;

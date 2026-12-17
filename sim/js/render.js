@@ -508,6 +508,19 @@
     S.gl.uniform4fv(nu.uNests, S.nestData);
     S.gl.uniform3fv(nu.uNestMeta, S.nestMetaData);
     S.gl.uniform1i(nu.uHoverColony, S.getHoveredColonyIndex());
+    // Tech-hover highlight: pack up to 128 highlighted cells as (x,y) sim coords.
+    // Always upload the full 128-cell array (uniform2fv rejects empty subarrays).
+    {
+      const ht = S._hoverTechCells || [];
+      const n = Math.min(ht.length, 128);
+      for (let i = 0; i < n; i++) {
+        const idx = ht[i];
+        S._hoverTechData[i * 2] = (idx % S.world.cols) + 0.5;
+        S._hoverTechData[i * 2 + 1] = ((idx / S.world.cols) | 0) + 0.5;
+      }
+      S.gl.uniform1i(nu.uHoverTechCount, n);
+      S.gl.uniform2fv(nu.uHoverTechCells, S._hoverTechData);
+    }
     S.gl.uniform1i(nu.uHubCount, hubCount);
     S.gl.uniform4fv(nu.uHubs, S.hubData);
     S.gl.uniform3fv(nu.uAntColors, S.antColorData);

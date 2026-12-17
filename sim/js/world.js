@@ -38,6 +38,9 @@
   S.seedData = seedData;
   const nestData = new Float32Array(S.MAX_COLONIES * 4);
   S.nestData = nestData;
+  // Tech-hover highlight buffer: up to 128 cells as (x,y) sim coords.
+  const hoverTechData = new Float32Array(256);
+  S._hoverTechData = hoverTechData;
   const nestMetaData = new Float32Array(S.MAX_COLONIES * 3);
   S.nestMetaData = nestMetaData;
   S.hoveredColonyId = null;
@@ -49,6 +52,39 @@
     return -1;
   }
   S.getHoveredColonyIndex = getHoveredColonyIndex;
+  // Tech-hover highlight: when the user hovers a tech node in the inspector,
+  // the map highlights every live structure governed by that tech.
+  S._hoverTechId = null;
+  S._hoverTechCells = [];
+  const TECH_KIND_BY_ID = {
+    fort_reinforced: 4, fort_traps: 5, fort_turret: 6, fort_watchtower: 7,
+    fort_oneway: 8, fort_decoy: 9
+  };
+  function setHoverTech(techId) {
+    S._hoverTechId = techId || null;
+    S._hoverTechCells.length = 0;
+    if (!techId) return;
+    const kind = TECH_KIND_BY_ID[techId];
+    if (kind === undefined) return; // unit/economy techs: nothing structural to highlight
+    const bk = S.world.blockKind;
+    const bg = S.world.blockGrid;
+    if (!bk || !bg) return;
+    for (let ci = 0; ci < colonies.length; ci++) {
+      const col = colonies[ci];
+      const ownerVal = ci + 1;
+      for (const idx of col.blockCells) {
+        if (bg[idx] === ownerVal && bk[idx] === kind) S._hoverTechCells.push(idx);
+      }
+    }
+    // Lab techs (myco_vault/overclock/traplab): highlight the colony's lab cells.
+    if (techId === 'myco_vault' || techId === 'myco_overclock' || techId === 'myco_traplab') {
+      for (let ci = 0; ci < colonies.length; ci++) {
+        const ts = colonies[ci]._tech;
+        if (ts && ts.labCells) for (const idx of ts.labCells) S._hoverTechCells.push(idx);
+      }
+    }
+  }
+  S.setHoverTech = setHoverTech;
   const hubData = new Float32Array(S.MAX_HUBS_UNIFORM * 4);
   S.hubData = hubData;
   const healBeamData = new Float32Array(S.MAX_HEAL_BEAMS * 4);

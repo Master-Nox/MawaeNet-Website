@@ -54,6 +54,28 @@
   }
 
   // Per-colony tech structure registry (field structures, clouds, counters). Lazily created.
+  // Physical-presence gate: does this colony still hold a LIVE instance of the
+  // structure this tech governs? Used by isTechUnlocked so gating follows the
+  // map (fragmented colony loses turrets -> turret tech goes inert), not a
+  // stale unlock flag. Returns true for techs with no physical structure
+  // (units/economy), and true when the tech state is not yet built (lazy init).
+  function techPhysicallyHeld(col, nodeId) {
+    if (!col || !nodeId) return true;
+    const ts = col._tech;
+    if (!ts) return true; // registry not built yet: treat as held (lazy)
+    switch (nodeId) {
+      case 'fort_turret': return ts.turrets.length > 0;
+      case 'fort_watchtower': return ts.watchtowers.length > 0;
+      case 'fort_traps': return ts.traps.length > 0;
+      case 'fort_oneway': return ts.oneways.length > 0;
+      case 'fort_decoy': return ts.decoys.length > 0;
+      case 'myco_vault': case 'myco_overclock': case 'myco_traplab':
+        return ts.labCells.length > 0 || col.tech.unlocked.has('myco_lab');
+      default: return true; // unit/economy techs: no physical structure
+    }
+  }
+  S.techPhysicallyHeld = techPhysicallyHeld;
+
   function getTechState(col) {
     if (!col) return null;
     if (!col._tech) {
@@ -2169,13 +2191,31 @@
     detached.sort((a, b) => b.length - a.length);
 
     let spawnedMutants = 0;
+    let absorbedFragments = 0;
     const parentRgb = S.hexToRgb(col.spec.color) || [245, 197, 66];
     const [parentHue] = S.rgbToHsv(parentRgb[0], parentRgb[1], parentRgb[2]);
 
     for (const comp of detached) {
       for (const idx of comp) col.blockCells.delete(idx);
 
-      // Uncapped colonies: disconnected fragments always mutate into new colonies
+      // Cap-aware split: fragments become new colonies only while the world is
+      // below MAX_ACTIVE_COLONIES; tiny fragments (below splitMinFragmentCells)
+      // never become colonies. Otherwise the fragment is absorbed as NEUTRAL
+      // blocks (owner 0, kept kind) that living colonies must physically claim
+      // with a worker action — fragmentation becomes a real strategic cost.
+      const capReached = S.colonies.length >= S.MAX_ACTIVE_COLONIES;
+      const tiny = comp.length < (S.CFG.sim.splitMinFragmentCells ?? 4);
+      if (capReached || tiny) {
+        for (const idx of comp) {
+          S.world.blockGrid[idx] = 0;
+          if (S.world.neutralCells) S.world.neutralCells.add(idx);
+          const kk = bk[idx];
+          if (kk === 1 || kk === 4 || kk === 6 || kk === 7 || kk === 9) S.antWallCount = Math.max(0, S.antWallCount - 1);
+          else if (kk === 2 || kk === 8) S.antGateCount = Math.max(0, S.antGateCount - 1);
+        }
+        absorbedFragments++;
+        continue;
+      }
       {
         const hubCell = chooseOrPromoteHub(comp);
         const bx = hubCell % cols;
@@ -2198,6 +2238,9 @@
         });
         const splitMag = S.clampNum(S.CFG.sim.genomeSplitMutation ?? 0.08, 0.01, 0.5);
         const newCol = S.createColony(spec, newIdx, true, col.genome ? S.genomeMutate(col.genome, splitMag) : null, col.id, (col.gen || 0) + 1);
+        // Size-proportional tech inheritance: keep ~1 node per 8 blocks the
+        // fragment carries (min 1, capped at the parent's unlocked count).
+        newCol._techKeepCount = Math.max(1, Math.min(col.tech ? col.tech.unlocked.size : 1, Math.floor(comp.length / 8)));
         newCol.home.x = S.clampNum(bx + 0.5, 1, Math.max(1, cols - 2));
         newCol.home.y = S.clampNum(by + 0.5, 1, Math.max(1, rows - 2));
         const newOwnerVal = newIdx + 1;
@@ -2240,6 +2283,9 @@
     if (spawnedMutants > 0) {
       S.uploadPherAtlas();
       S.updateColonyCapUi();
+    }
+    if (absorbedFragments > 0) {
+      S.pushLiveEvent(col.name + ' fragment absorbed as neutral blocks', col.spec.color, 'birth');
     }
     return spawnedMutants;
   }
@@ -3051,6 +3097,104 @@
     }
   }
 
+  // Structural claim of NEUTRAL block-grid cells (owner 0, kind 0/3/4/6/7/9):
+  // a worker must PHYSICALLY work the cell — walk to it, stay adjacent for
+  // neutralClaimWorkTime, then the cell flips to that colony. Proximity alone
+  // is never enough (user's ruling 2026-12-17). One worker per cell at a time;
+  // a second ant can stack on the same cell. Food cost per claim (0 = free).
+  function stepNeutralClaims(dt) {
+    if (!S.world || !S.world.neutralCells || S.world.neutralCells.size === 0) return;
+    if (!S.colonies || S.colonies.length === 0) return;
+    const workTime = Math.max(0.5, S.CFG.sim.neutralClaimWorkTime ?? 3.0);
+    const reachR2 = 3.24; // same adjacency radius as the build action (~1.8 cells)
+    const colsW = S.world.cols, rowsW = S.world.rows;
+    const bgW = S.world.blockGrid, bkW = S.world.blockKind;
+    // Coarse bucket grid over neutral cells (reuse the wall-claim ant hash).
+    const bucketSz = 4.0;
+    const invBucket = 1 / bucketSz;
+    const gw = Math.max(1, Math.ceil(colsW * invBucket));
+    const gh = Math.max(1, Math.ceil(rowsW * invBucket));
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    // Collect neutral structural cells into a scratch list (reused across calls).
+    if (!stepNeutralClaims._cells) stepNeutralClaims._cells = [];
+    const cells = stepNeutralClaims._cells;
+    cells.length = 0;
+    for (const idx of S.world.neutralCells) {
+      if (bgW[idx] !== 0) continue;
+      const k = bkW[idx];
+      if (k !== 0 && k !== 3 && k !== 4 && k !== 6 && k !== 7 && k !== 9) continue;
+      cells.push(idx);
+    }
+    if (cells.length === 0) return;
+    // Bucket cells.
+    const head = new Int32Array(gw * gh).fill(-1);
+    const next = new Int32Array(cells.length);
+    for (let i = 0; i < cells.length; i++) {
+      const idx = cells[i];
+      const bx = idx % colsW, by = (idx / colsW) | 0;
+      let cx = ((bx + 0.5) * invBucket) | 0;
+      let cy = ((by + 0.5) * invBucket) | 0;
+      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+      const slot = cy * gw + cx;
+      next[i] = head[slot];
+      head[slot] = i;
+    }
+    // For each cell, find the nearest living non-carrying worker within reach.
+    for (let i = 0; i < cells.length; i++) {
+      const idx = cells[i];
+      const bx = idx % colsW, by = (idx / colsW) | 0;
+      const sx = bx + 0.5, sy = by + 0.5;
+      let cx = (sx * invBucket) | 0;
+      let cy = (sy * invBucket) | 0;
+      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+      let bestCi = -1, bestA = null, bestD2 = reachR2;
+      for (let qy = (cy > 0 ? cy - 1 : 0); qy <= (cy < ghM1 ? cy + 1 : ghM1); qy++) {
+        for (let qx = (cx > 0 ? cx - 1 : 0); qx <= (cx < gwM1 ? cx + 1 : gwM1); qx++) {
+          // Scan colonies' ants directly (neutral cells are rare; O(colonies*ants)
+          // over a small neighborhood is cheaper than building a full hash).
+          for (let ci = 0; ci < S.colonies.length; ci++) {
+            const ants = S.colonies[ci].ants;
+            for (let ai = 0; ai < ants.length; ai++) {
+              const a = ants[ai];
+              if (a._dead || a.hp <= 0) continue;
+              if (a.role !== 'worker' || a.carrying || a.building) continue;
+              const ddx = a.x - sx, ddy = a.y - sy;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 < bestD2) { bestD2 = d2; bestCi = ci; bestA = a; }
+            }
+          }
+        }
+      }
+      if (!bestA) continue;
+      // Progress bookkeeping on the ant (single cell at a time).
+      if (bestA._claimCell !== idx) {
+        bestA._claimCell = idx;
+        bestA._claimTime = 0;
+      }
+      bestA._claimTime = (bestA._claimTime || 0) + dt;
+      if (bestA._claimTime >= workTime) {
+        // Claim the cell for bestCi.
+        const colC = S.colonies[bestCi];
+        const ownerVal = bestCi + 1;
+        bgW[idx] = ownerVal;
+        colC.blockCells.add(idx);
+        const maxHp = Math.max(1, S.CFG.sim.blockHp || 40);
+        S.world.blockHp[idx] = Math.max(S.world.blockHp[idx] || 0, maxHp * 0.6);
+        S.world.blockSmokeTime[idx] = 0;
+        S.world.neutralCells.delete(idx);
+        colC.health = (colC.health || 0) + (S.world.blockHp[idx] || 0);
+        bestA._claimCell = null;
+        bestA._claimTime = 0;
+        S.markBlockGridDirty();
+        S._solidCoarseDirty = true;
+        S.wake();
+      }
+    }
+  }
+  S.stepNeutralClaims = stepNeutralClaims;
+
   function stepWallClaims(dt) {
     const nCols = S.colonies.length;
     if (nCols === 0) return;
@@ -3303,6 +3447,9 @@
           if (bgW[idx] !== 0) continue;
           const k = bkW[idx];
           if (k !== 1 && k !== 2) continue;
+          // Structural claim (tendril/hub/wall-like tech): a worker must physically
+          // work the cell — proximity alone is not enough. See stepNeutralClaims.
+          if (k === 0 || k === 3 || k === 4 || k === 6 || k === 7 || k === 9) continue;
           const bx = idx % colsW, by = (idx / colsW) | 0;
           const sx = bx + 0.5, sy = by + 0.5;
           let cx = (sx * invBucket) | 0;

@@ -351,29 +351,30 @@
   }
   S.ensureTechState = ensureTechState;
 
-  // Inheritance: child inherits the parent's unlocked set, dropping the DEEPEST
-  // node; on depth ties drop the most recently unlocked.
-  function inheritTechFrom(parentTech) {
+  // Inheritance: the child keeps the parent's unlocked set, dropping nodes
+  // proportional to the fragment's size (a 5-cell fragment should not carry a
+  // 200-cell colony's full tech stack). Drop order: deepest first, then most
+  // recently unlocked. `keepCount` (optional) caps how many nodes survive.
+  function inheritTechFrom(parentTech, keepCount) {
     if (!parentTech) return null;
     const ids = [];
     parentTech.unlocked.forEach((id) => ids.push(id));
-    if (ids.length > 1) {
-      let dropIdx = -1;
-      for (let i = 0; i < ids.length; i++) {
-        const n = S.TECH_BY_ID[ids[i]];
-        if (!n) continue;
-        if (dropIdx < 0) { dropIdx = i; continue; }
-        const dn = S.TECH_BY_ID[ids[dropIdx]];
-        if (!dn) { dropIdx = i; continue; }
-        if (n.depth > dn.depth) dropIdx = i;
-        else if (n.depth === dn.depth) {
-          const pa = parentTech.unlockedAt ? parentTech.unlockedAt[ids[i]] : 0;
-          const pb = parentTech.unlockedAt ? parentTech.unlockedAt[ids[dropIdx]] : 0;
-          if (pa > pb) dropIdx = i;
-        }
-      }
-      if (dropIdx >= 0) ids.splice(dropIdx, 1);
+    // Sort by depth desc, then unlockedAt desc (deepest/newest dropped first).
+    ids.sort((a, b) => {
+      const na = S.TECH_BY_ID[a], nb = S.TECH_BY_ID[b];
+      const da = na ? (na.depth | 0) : 0, db = nb ? (nb.depth | 0) : 0;
+      if (db !== da) return db - da;
+      const pa = parentTech.unlockedAt ? (parentTech.unlockedAt[a] || 0) : 0;
+      const pb = parentTech.unlockedAt ? (parentTech.unlockedAt[b] || 0) : 0;
+      return pb - pa;
+    });
+    let dropN = 1; // always drop at least the deepest node
+    if (keepCount !== undefined && keepCount !== null) {
+      dropN = Math.max(1, ids.length - Math.max(1, keepCount | 0));
     }
+    if (dropN >= ids.length) dropN = ids.length - 1;
+    // Drop the FIRST dropN entries (deepest, since the list is sorted desc).
+    ids.splice(0, dropN);
     const unlocked = new Set(['myco_lab']);
     const unlockedAt = { myco_lab: 0 };
     for (let i = 0; i < ids.length; i++) {
@@ -424,7 +425,15 @@
 
   function isTechUnlocked(col, nodeId) {
     if (!col || !col.tech || !nodeId) return false;
-    return col.tech.unlocked.has(nodeId);
+    if (!col.tech.unlocked.has(nodeId)) return false;
+    // Physical-presence gate (2026-12-17): structure techs only ACT while the
+    // colony still holds at least one live instance of that structure. When a
+    // colony is broken up and loses its turrets/watchtowers/etc., the tech goes
+    // inert automatically instead of keeping stale gates on.
+    if (typeof S.techPhysicallyHeld === 'function') {
+      try { if (!S.techPhysicallyHeld(col, nodeId)) return false; } catch (_) { return true; }
+    }
+    return true;
   }
   S.isTechUnlocked = isTechUnlocked;
 
@@ -765,8 +774,12 @@
       ? S.colonies.find((c) => c.id === parentId)
       : null;
     if (parent && parent.tech && parent.id !== col.id) {
-      const inherited = inheritTechFrom(parent.tech);
-      if (inherited) { col.tech = inherited; return; }
+      // Size-proportional inheritance: keepCount comes from col._techKeepCount,
+      // set by the split path from the fragment's block count (a small fragment
+      // keeps fewer nodes). Fallback: drop just the deepest node.
+      const keep = (col._techKeepCount !== undefined && col._techKeepCount !== null) ? col._techKeepCount : undefined;
+      const inherited = inheritTechFrom(parent.tech, keep);
+      if (inherited) { col.tech = inherited; col._techKeepCount = null; return; }
     }
     initTechState(col);
   };

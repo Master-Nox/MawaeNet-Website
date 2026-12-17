@@ -90,6 +90,8 @@
       wallClaimRegenPerSec: 2.0, // HP/sim-s passive regen on claimed walls when a colony ant is near
       wallHealRegenPerSec: 6.0,  // HP/sim-s healed on claimed walls while a healer is nearby
       splitterAnts: 20,        // starter ants spawned when a disconnected component mutates
+      splitMinFragmentCells: 4, // fragments below this size never become colonies (absorbed as neutral blocks)
+      neutralClaimWorkTime: 3.0, // seconds a worker must physically work a neutral cell before claiming it
       warEnabled: true,        // enable ant-vs-ant combat, colony aggression & structure/nest sieges
       warriorShare: 0.32,      // max fraction of colony ants designated as soldiers (rest remain civilian workers)
       antMaxHp: 30,            // starting & max HP per ant
