@@ -1030,12 +1030,12 @@
       bossHp: 1100,                // giant spider HP pool (~30% lower: mature colony wins more decisively, immature loses)
       bossSpeed: 5.0,              // sim cells/s movement speed
       bossStompRadius: 6.0,        // sim cells: leg stomp AoE radius
-      bossStompDamage: 9.0,        // HP dealt to ants on leg stomp (wounds, rarely one-shots full-HP ants)
-      bossStompCooldown: 4.5,      // sim seconds between leg stomps when provoked
+      bossStompDamage: 7.0,         // HP dealt to ants on leg stomp (wounds, rarely one-shots full-HP ants)
+      bossStompCooldown: 6.0,       // sim seconds between leg stomps when provoked
       bossBiteRange: 9.5,          // sim cells: arcing bite reach
       bossBiteWindup: 1.0,         // sim seconds: telegraphed wind-up before strike
-      bossBiteDamage: 18.0,        // HP dealt to ants in bite arc (lethal to weakened ants)
-      bossBiteCooldown: 5.8,       // sim seconds between arcing bites when provoked
+      bossBiteDamage: 14.0,        // HP dealt to ants in bite arc (lethal to weakened ants)
+      bossBiteCooldown: 7.5,       // sim seconds between arcing bites when provoked
       bossCrushDps: 22.0,          // HP/s dealt to structures directly under the giant spider
       bossScaleBaselineArea: 150.0 * 84.0, // world area (cols*rows) of the baseline reference viewport
       bossScaleMin: 0.8,           // clamp on world-area scaling factor
@@ -12223,28 +12223,13 @@
       const biteWindup = Math.max(0.25, CFG.sim.bossBiteWindup || 1.0);
       const biteCd = bStats.biteCd;
 
-      // Retaliation: if enemies are inside stomp/bite range, drop the cooldowns so the
-      // strike fires this tick instead of idling on the timer. While the grudge lock is
-      // fresh (vengeance), keep the cooldowns at a short fraction for relentless pounding.
-      let foeNear = false;
-      {
-        const foeR2 = Math.max(stompR2, biteR2);
-        for (let ci = 0; ci < colonies.length && !foeNear; ci++) {
-          const ants = colonies[ci].ants;
-          for (let ai = 0; ai < ants.length; ai++) {
-            const a = ants[ai];
-            if (a._dead || a.hp <= 0) continue;
-            const dx = a.x - boss.x, dy = a.y - boss.y;
-            if (dx * dx + dy * dy <= foeR2) { foeNear = true; break; }
-          }
-        }
-      }
+      // Cadence: strikes fire only on their cooldown timers (no proximity-based
+      // zeroing — with 5x-scaled radii that fired a stomp+bite every tick). While
+      // the grudge lock is fresh (vengeance), clamp the timers to a short fraction
+      // for bounded relentless pounding.
       const lockSec = Math.max(0, CFG.sim.bossVengeanceLockSec ?? 30);
       const vengeActive = boss.vengeful === true && worldSimTime - boss.lastVengeanceAt <= lockSec;
-      if (foeNear) {
-        if (boss.stompTimer > 0) boss.stompTimer = 0;
-        if (boss.biteState === 'idle' && boss.biteTimer > 0) boss.biteTimer = 0;
-      } else if (vengeActive) {
+      if (vengeActive) {
         if (boss.stompTimer > stompCd * 0.3) boss.stompTimer = stompCd * 0.3;
         if (boss.biteState === 'idle' && boss.biteTimer > biteCd * 0.3) boss.biteTimer = biteCd * 0.3;
       }
