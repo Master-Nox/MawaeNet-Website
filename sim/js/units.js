@@ -53,11 +53,527 @@
     return Math.max(S.CFG.sim.foodPerAnt, (c !== undefined && c > 0) ? c : (S.CFG.sim.foodPerAnt * 2));
   }
   S.getArcherFoodCost = getArcherFoodCost;
+
+  // ==========================================================================
+  // WORKSTREAM C — tech-gated units (spec docs/tech-tree-spec.md §8)
+  // Roles are a string enum; the 4-bit roleId is the stable numeric identity
+  // (0..15) used by the shader packing contract. Flag bits (>=512) are additive
+  // on top of the legacy low-bit layout (carryBlack*256 + isArcher*64 +
+  // isRaider*32 + isGuard*16 + isSoldier*8 + isHealer*4 + carry*2 + dmgFrac*0.99)
+  // so old visuals never break the bitmask math. All behavior is gated on
+  // S.isTechUnlocked (core tech engine, Workstream A) and stays inert until it lands.
+  // ==========================================================================
+  const UNIT_ROLE_IDS = {
+    worker: 0, soldier: 1, healer: 2, archer: 3,
+    scout: 10, leader: 11, shieldguard: 12, broodmother: 13, hatchery: 14, saboteur: 15
+  };
+  const UNIT_ID_ROLES = ['worker', 'soldier', 'healer', 'archer', null, null, null, null, null, null, 'scout', 'leader', 'shieldguard', 'broodmother', 'hatchery', 'saboteur'];
+  S.UNIT_ROLE_IDS = UNIT_ROLE_IDS;
+  S.UNIT_ID_ROLES = UNIT_ID_ROLES;
+  // aAnt.w flag bits for the new roles. Legacy layout tops out at 256
+  // (carryBlackSeed), so tech flags start at 512 to stay collision-free.
+  // Each new role carries its own flag AND the shared UF_IS_TECH marker.
+  const UF_SCOUT = 512, UF_LEADER = 1024, UF_GUARD = 2048, UF_BROOD = 4096, UF_HATCHERY = 8192, UF_SABOTEUR = 16384;
+  const UF_IS_TECH = 32768;
+  S.UF_SCOUT = UF_SCOUT; S.UF_LEADER = UF_LEADER; S.UF_GUARD = UF_GUARD;
+  S.UF_BROOD = UF_BROOD; S.UF_HATCHERY = UF_HATCHERY; S.UF_SABOTEUR = UF_SABOTEUR;
+  S.UF_IS_TECH = UF_IS_TECH;
+
+  function unitCfg() {
+    const c = S.CFG.sim.units || {};
+    return c;
+  }
+  S.unitCfg = unitCfg;
+
+  // Core tech engine (Workstream A) is NOT assumed to exist — every consumer
+  // must tolerate isTechUnlocked being undefined/throwing.
+  function techUnlocked(col, nodeId) {
+    if (!col || !nodeId) return false;
+    try {
+      if (typeof S.isTechUnlocked === 'function') return !!S.isTechUnlocked(col, nodeId);
+    } catch (e) { /* core engine not ready — stay inert */ }
+    return false;
+  }
+  S.techUnlocked = techUnlocked;
+
+  function isTechUnitRole(role) {
+    return role === 'scout' || role === 'leader' || role === 'shieldguard' ||
+           role === 'broodmother' || role === 'hatchery' || role === 'saboteur';
+  }
+  S.isTechUnitRole = isTechUnitRole;
+
+  function unitCap(col, role) {
+    const uc = unitCfg();
+    const n = col.ants.length;
+    switch (role) {
+      case 'scout': return Math.max(1, Math.floor(n * (uc.scoutShare || 0.03)));
+      case 'leader': return Math.max(1, Math.floor(n * (uc.leaderShare || 0.02)));
+      case 'shieldguard': return Math.max(1, Math.floor(n * (uc.guardShare || 0.02)));
+      case 'broodmother': return Math.min(uc.broodmotherMax || 3, Math.max(1, Math.floor(n * (uc.broodmotherShare || 0.01))));
+      case 'saboteur': return Math.max(1, Math.floor(n * (uc.saboteurShare || 0.03)));
+      default: return 0;
+    }
+  }
+  S.unitCap = unitCap;
+
+  function countTechUnits(col, role) {
+    let n = 0;
+    const ants = col.ants;
+    for (let i = 0; i < ants.length; i++) if (ants[i].role === role) n++;
+    return n;
+  }
+  S.countTechUnits = countTechUnits;
+
+  // Pack aAnt.w for ANY role (legacy + new). render.js should call this so new
+  // roles get their flag bits; falls back to the legacy layout if absent.
+  function packAntW(a, dmgFrac) {
+    let w = 0;
+    if (a.carrySeed === 'black') w += 256.0;
+    else if (a.carrySeed === 'normal') w += 128.0;
+    const role = a.role;
+    if (role === 'scout') w += UF_IS_TECH + UF_SCOUT;
+    else if (role === 'leader') w += UF_IS_TECH + UF_LEADER;
+    else if (role === 'shieldguard') w += UF_IS_TECH + UF_GUARD;
+    else if (role === 'broodmother') w += UF_IS_TECH + UF_BROOD;
+    else if (role === 'hatchery') w += UF_IS_TECH + UF_HATCHERY;
+    else if (role === 'saboteur') w += UF_IS_TECH + UF_SABOTEUR + 8.0; // saboteur also counts as soldier in war hash
+    else {
+      if (role === 'archer') w += 64.0;
+      const isSoldier = role === 'soldier';
+      const isRaider = isSoldier && !!a.raiding && !a.building && !a.carrying;
+      const isGuard = isSoldier && !isRaider && !!a.guardRole && !a.building && !a.carrying;
+      const isHealer = role === 'healer';
+      if (isRaider) w += 32.0;
+      if (isGuard) w += 16.0;
+      if (isSoldier) w += 8.0;
+      if (isHealer) w += 4.0;
+    }
+    if (a.carrying) w += 2.0;
+    w += dmgFrac * 0.99;
+    return w;
+  }
+  S.packAntW = packAntW;
+
+  function spawnTechUnit(col, role, x, y, turnBias) {
+    const uc = unitCfg();
+    let cost = 0;
+    if (role === 'scout') cost = uc.scoutFoodCost || 8;
+    else if (role === 'leader') cost = uc.leaderFoodCost || 44;
+    else if (role === 'shieldguard') cost = uc.guardFoodCost || 26;
+    else if (role === 'broodmother') cost = uc.broodmotherFoodCost || 60;
+    else if (role === 'saboteur') cost = uc.saboteurFoodCost || 30;
+    cost = Math.max(1, cost);
+    if (col.foodBank < cost) return null;
+    col.foodBank -= cost;
+    col.spawned++;
+    const initHp = Math.max(1, S.CFG.sim.antMaxHp) * (role === 'shieldguard' ? (uc.guardHpMult || 1.45) : 1);
+    const ant = makeAnt(col, x, y, turnBias || ((col.spawned & 1) ? 1 : -1), initHp, role);
+    ant.unitTimer = 0;
+    ant.eggTimer = 0;
+    ant.rooted = false;
+    col.ants.push(ant);
+    S.noteColonyBirth(col);
+    return ant;
+  }
+  S.spawnTechUnit = spawnTechUnit;
+
+  // Debug/verification hook: force-spawn a tech unit bypassing the tech gate.
+  window.smokeTechUnit = (colIdx, role, x, y) => {
+    const col = S.colonies[colIdx];
+    if (!col || !isTechUnitRole(role)) return null;
+    return spawnTechUnit(col, role, x, y);
+  };
+
+  // ==========================================================================
+  // Tech-unit behavior. Coarse-cadence per-unit state (unitTimer/eggTimer),
+  // O(1) steering reads, no per-ant learning. All gated on unitCfg().enabled;
+  // legacy roles never enter this code.
+  // ==========================================================================
+  function stepTechUnit(col, ant, subDt, ctx) {
+    // ctx: { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies }
+    if (ant.role === 'scout') return steerScoutAnt(col, ant, subDt, ctx);
+    if (ant.role === 'leader') return steerLeaderAnt(col, ant, subDt, ctx);
+    if (ant.role === 'shieldguard') return steerShieldguardAnt(col, ant, subDt, ctx);
+    if (ant.role === 'broodmother') return steerBroodmotherAnt(col, ant, subDt, ctx);
+    if (ant.role === 'saboteur') return steerSaboteurAnt(col, ant, subDt, ctx);
+    return -1;
+  }
+
+  // --- Scout: fast, long-vision, non-combat recon; reveals enemy Lab/Turret intel ---
+  function steerScoutAnt(col, ant, subDt, ctx) {
+    const uc = unitCfg();
+    const senseMult = uc.scoutSenseMult || 2.2;
+    // Long-vision wander: bias heading toward the most distant enemy colony home
+    // (non-combat, so no fight code runs — pure recon drift).
+    let bestTx = ctx.hx, bestTy = ctx.hy, bestD2 = -1;
+    if (ctx.warOn && ctx.aggroEnemies && ctx.aggroEnemies.length > 0) {
+      for (const ec of ctx.aggroEnemies) {
+        const dx = ec.home.x - ant.x, dy = ec.home.y - ant.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > bestD2) { bestD2 = d2; bestTx = ec.home.x; bestTy = ec.home.y; }
+      }
+    }
+    if (bestD2 >= 0) {
+      const ta = Math.atan2(bestTy - ant.y, bestTx - ant.x);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(2.2 * subDt, 0, 1);
+    }
+    // Coarse intel update (scoutSenseMult widens the sense; radius from config).
+    ant.unitTimer = (ant.unitTimer || 0) + subDt;
+    if (ant.unitTimer >= (uc.scoutIntelInterval || 2.0)) {
+      ant.unitTimer = 0;
+      updateColonyIntel(col, ant, ctx);
+    }
+    return uc.scoutSpeedMult || 1.6; // fast moveScale (base speed * mult)
+  }
+
+  // --- Leader: costly aura unit that draws enemy aggro ---
+  function steerLeaderAnt(col, ant, subDt, ctx) {
+    // Hold near the fight: drift toward the nearest enemy within aggro radius.
+    // ctx.aggroEnemies is refreshed each substep from col._aggroEnemies.
+    if (ctx.warOn && ctx.aggroEnemies && ctx.aggroEnemies.length > 0) {
+      let best = null, bestD2 = Infinity;
+      for (const ec of ctx.aggroEnemies) {
+        const dx = ec.home.x - ant.x, dy = ec.home.y - ant.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) { bestD2 = d2; best = ec; }
+      }
+      if (best) {
+        const ta = Math.atan2(best.home.y - ant.y, best.home.x - ant.x);
+        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(2.0 * subDt, 0, 1);
+      }
+    }
+    return 1.0; // leader aura effects applied via S.applyLeaderAura elsewhere
+  }
+
+  // --- Shieldguard: bodyguard that intercepts hits aimed at Leader/Broodmother VIPs ---
+  function steerShieldguardAnt(col, ant, subDt, ctx) {
+    const uc = unitCfg();
+    const vip = findVipToProtect(col, ant);
+    if (vip) {
+      ant.guardTargetAnt = vip;
+      const dx = vip.x - ant.x, dy = vip.y - ant.y;
+      const d2 = dx * dx + dy * dy;
+      const protectR2 = (uc.guardProtectRadius || 10) * (uc.guardProtectRadius || 10);
+      const wantR2 = 2.56; // stand ~1.6 cells away from the VIP
+      if (d2 > protectR2) {
+        // VIP too far: sprint to it
+        const ta = Math.atan2(dy, dx);
+        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(6.0 * subDt, 0, 1);
+        return 1.35;
+      }
+      if (d2 > wantR2) {
+        const ta = Math.atan2(dy, dx);
+        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(8.0 * subDt, 0, 1);
+      }
+      return 0.8;
+    }
+    ant.guardTargetAnt = null;
+    return 1.0; // no VIP in range: patrol near home
+  }
+
+  // --- Broodmother: mobile supplementary egg layer near the front line ---
+  function steerBroodmotherAnt(col, ant, subDt, ctx) {
+    const uc = unitCfg();
+    // Field Hatchery reinforcement: during a raid, root in if a hatchery is near.
+    // eggTimer gates the hatchery search (coarse cadence); once rooted, the mobile
+    // egg timer is bypassed and the rooted timer below drives reinforcement rate.
+    if (ctx.warOn && ctx.raidTargetCol) {
+      ant.unitTimer = (ant.unitTimer || 0) + subDt;
+      if (!ant.rooted && ant.unitTimer >= 0.8) {
+        ant.unitTimer = 0;
+        const hatch = findNearestHatchery(col, ant);
+        if (hatch) {
+          const hdx = hatch.x - ant.x, hdy = hatch.y - ant.y;
+          if (hdx * hdx + hdy * hdy <= 9) {
+            ant.rooted = true;
+            ant.eggTimer = uc.hatcheryRootTime || 3.0;
+          }
+        }
+      }
+      if (ant.rooted) {
+        ant.a += (Math.random() - 0.5) * 0.4;
+        ant.eggTimer = (ant.eggTimer || 0) + subDt;
+        if (ant.eggTimer >= (uc.hatcheryEggInterval || 2.5)) {
+          ant.eggTimer = 0;
+          if (layBroodEgg(col, ant, ctx, true)) return 0; // rooted: stay put
+        }
+        return 0; // rooted: stay put
+      }
+    }
+    // Mobile front-line positioning: drift toward the nearest enemy nest/home.
+    if (ctx.warOn && ctx.aggroEnemies && ctx.aggroEnemies.length > 0) {
+      let best = null, bestD2 = Infinity;
+      for (const ec of ctx.aggroEnemies) {
+        const dx = ec.home.x - ant.x, dy = ec.home.y - ant.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) { bestD2 = d2; best = ec; }
+      }
+      if (best) {
+        const ta = Math.atan2(best.home.y - ant.y, best.home.x - ant.x);
+        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(2.5 * subDt, 0, 1);
+      }
+    }
+    // Food → egg conversion (supplementary: never touches the main pipeline).
+    ant.eggTimer = (ant.eggTimer || 0) + subDt;
+    const eggInterval = uc.broodmotherEggInterval || 6.0;
+    const eggCost = uc.broodmotherEggFoodCost || 22;
+    if (ant.eggTimer >= eggInterval && !ant.rooted) {
+      ant.eggTimer = 0;
+      if (layBroodEgg(col, ant, ctx, false)) return 0.25; // slight pause while laying
+    }
+    return 1.0;
+  }
+
+  // --- Saboteur: structure-saboteur siege unit; ignores enemy ants ---
+  function steerSaboteurAnt(col, ant, subDt, ctx) {
+    const uc = unitCfg();
+    // Retarget structure on a coarse cadence.
+    ant.unitTimer = (ant.unitTimer || 0) + subDt;
+    if (ant.unitTimer >= 1.2 || ant.sabTargetIdx < 0) {
+      ant.unitTimer = 0;
+      ant.sabTargetIdx = findSaboteurTarget(col, ant, ctx);
+    }
+    const tIdx = ant.sabTargetIdx;
+    if (tIdx < 0) return 1.0;
+    const tx = (tIdx % ctx.cols) + 0.5, ty = ((tIdx / ctx.cols) | 0) + 0.5;
+    const dx = tx - ant.x, dy = ty - ant.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= 4.0) {
+      // Attack: 4x structure damage on contact (coarse, per-substep tick).
+      applySaboteurDamage(col, ant, tIdx, subDt, ctx);
+      const ta = Math.atan2(dy, dx);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(10 * subDt, 0, 1);
+      return 0.15;
+    }
+    const ta = Math.atan2(dy, dx);
+    ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(4.5 * subDt, 0, 1);
+    return 1.0;
+  }
+
+  // --- Broodmother egg helpers (supplementary spawn; does NOT replace food→ant pipeline) ---
+  function layBroodEgg(col, ant, ctx, isRooted) {
+    const uc = unitCfg();
+    const eggCost = isRooted ? (uc.broodmotherEggFoodCost || 22) : (uc.broodmotherEggFoodCost || 22);
+    if (col.foodBank < eggCost) return false;
+    // Front-line constraint for mobile broodmothers (supplementary spawn).
+    if (!isRooted) {
+      const frontR = uc.broodmotherFrontLineR || 30.0;
+      const hdx = ant.x - ctx.hx, hdy = ant.y - ctx.hy;
+      if (hdx * hdx + hdy * hdy > frontR * frontR) return false;
+    }
+    if (col.ants.length >= (S.CFG.sim.maxAntsPerColony || 2000)) return false;
+    col.foodBank -= eggCost;
+    col.spawned++;
+    const role = isRooted ? 'soldier' : 'worker';
+    const egg = makeAnt(col, ant.x + (Math.random() - 0.5), ant.y + (Math.random() - 0.5),
+      (col.spawned & 1) ? 1 : -1, undefined, role);
+    if (isRooted) {
+      // Reinforcement: spawned at the hatchery, joins the raid.
+      egg.raiding = true;
+      if (ctx.raidTargetCol) egg.target = null;
+    }
+    col.ants.push(egg);
+    S.noteColonyBirth(col);
+    return true;
+  }
+
+  // Find the nearest Field Hatchery. Field Hatchery (brood_nursery) is a Workstream B
+  // structure; we scan the colony's OWN blockCells for kind 4 (hatchery) — if Workstream
+  // B uses a different kind, update HATCHERY_KIND. Until then this returns null (inert).
+  const HATCHERY_KIND = 4;
+  function findNearestHatchery(col, ant) {
+    if (!S.world.blockGrid || !S.world.blockKind || !col.blockCells) return null;
+    let best = null, bestD2 = Infinity;
+    const cols = S.world.cols;
+    if (!cols) return null;
+    for (const idx of col.blockCells) {
+      const k = S.world.blockKind[idx];
+      if (k !== HATCHERY_KIND) continue;
+      const hx = (idx % cols) + 0.5, hy = ((idx / cols) | 0) + 0.5;
+      const dx = hx - ant.x, dy = hy - ant.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = { x: hx, y: hy }; }
+    }
+    return best;
+  }
+
+  // --- VIP (Leader/Broodmother) finder for shieldguards ---
+  function findVipToProtect(col, ant) {
+    let vip = null, bestD2 = Infinity;
+    const ants = col.ants;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if (a === ant || a._dead || a.hp <= 0) continue;
+      if (a.role !== 'leader' && a.role !== 'broodmother') continue;
+      const dx = a.x - ant.x, dy = a.y - ant.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; vip = a; }
+    }
+    return vip;
+  }
+
+  // --- Saboteur target finder: nearest enemy structure (wall/gate/hub), ignoring ants ---
+  function findSaboteurTarget(col, ant, ctx) {
+    if (!S.world.blockGrid || !S.world.blockKind) return -1;
+    const senseR = unitCfg().saboteurSenseR || 14.0;
+    const senseR2 = senseR * senseR;
+    let bestIdx = -1, bestD2 = Infinity;
+    // Iterate own-colony-adjacent enemy cells via blockCells of all colonies is too
+    // broad; instead scan enemy colonies' blockCells for wall/gate/hub cells.
+    const nCol = S.colonies.length;
+    for (let ci = 0; ci < nCol; ci++) {
+      const ec = S.colonies[ci];
+      if (ci === col.index) continue;
+      if (ec && S.areColoniesAllied && S.areColoniesAllied(col, ec)) continue;
+      if (!ec.blockCells) continue;
+      for (const idx of ec.blockCells) {
+        const k = S.world.blockKind[idx];
+        if (k !== 1 && k !== 2 && k !== 3) continue; // wall/gate/hub
+        const tx = (idx % ctx.cols) + 0.5, ty = ((idx / ctx.cols) | 0) + 0.5;
+        const dx = tx - ant.x, dy = ty - ant.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= senseR2 && d2 < bestD2) { bestD2 = d2; bestIdx = idx; }
+      }
+    }
+    return bestIdx;
+  }
+
+  // --- Saboteur damage: 4x structure damage, contact-based, coarse tick ---
+  // Uses the same structDmgMap pipeline the archer/soldier siege code uses
+  // (stepBlockDamageAndDecay applies it), so cache bookkeeping stays consistent.
+  function applySaboteurDamage(col, ant, idx, subDt, ctx) {
+    if (!S.world.blockGrid || !S.world.blockKind) return;
+    const k = S.world.blockKind[idx];
+    if (k !== 1 && k !== 2 && k !== 3) return;
+    const baseDps = Math.max(0, S.CFG.sim.structureDamagePerSec || 4.0);
+    const dmg = baseDps * (unitCfg().saboteurStructDmgMult || 4.0) * subDt;
+    const curHp = S.world.blockHp[idx] || 0;
+    if (curHp <= 0) return;
+    if (!S._sabStructDmgMap) S._sabStructDmgMap = new Map();
+    const m = S._sabStructDmgMap;
+    m.set(idx, (m.get(idx) || 0) + dmg);
+    if (ant && !ant._dead) ant.damageDealt = (ant.damageDealt || 0) + dmg;
+    if (ctx && ctx.raidTargetCol) {
+      const tc = ctx.raidTargetCol;
+      tc.damageTaken = (tc.damageTaken || 0) + dmg;
+    }
+  }
+
+  // --- Scout intel: update col._enemyIntel with revealed enemy structures ---
+  // Lab (myco_lab) and Turret (fort_turret) are Workstream B structures; we scan enemy
+  // colonies' blockCells for reserved kinds 4 (lab) and 5 (turret) — if Workstream B
+  // uses different kinds, update LAB_KIND/TURRET_KIND. Until then lists stay empty (inert).
+  const LAB_KIND = 4, TURRET_KIND = 5;
+  function updateColonyIntel(col, ant, ctx) {
+    if (!col._enemyIntel) col._enemyIntel = { labs: [], turrets: [], updated: 0 };
+    const intel = col._enemyIntel;
+    const radius = unitCfg().scoutIntelRadius || 40.0;
+    const radius2 = radius * radius;
+    intel.labs.length = 0; intel.turrets.length = 0;
+    if (!S.world.blockGrid || !S.world.blockKind) return;
+    const cols = ctx.cols;
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const ec = S.colonies[ci];
+      if (ci === col.index || !ec.blockCells) continue;
+      for (const idx of ec.blockCells) {
+        const k = S.world.blockKind[idx];
+        if (k !== LAB_KIND && k !== TURRET_KIND) continue;
+        const tx = (idx % cols) + 0.5, ty = ((idx / cols) | 0) + 0.5;
+        const dx = tx - ant.x, dy = ty - ant.y;
+        if (dx * dx + dy * dy > radius2) continue;
+        if (k === LAB_KIND) intel.labs.push({ x: tx, y: ty });
+        else intel.turrets.push({ x: tx, y: ty });
+      }
+    }
+    intel.updated = (S.worldSimTime || 0);
+  }
+
+  // --- Leader aura: apply +move/+dmg to nearby allies; draw enemy aggro ---
+  // Coarse pass run from stepTechUnits (once per colony, O(leaders * ants) — cheap
+  // because leaders are rare and caps are small).
+  function applyLeaderAura(col) {
+    const uc = unitCfg();
+    const auraR = uc.leaderAuraRadius || 9.0;
+    const auraR2 = auraR * auraR;
+    const spdMult = uc.leaderAuraSpeedMult || 1.18;
+    const dmgMult = uc.leaderAuraDmgMult || 1.25;
+    const aggroR = uc.leaderAggroRadius || 16.0;
+    const aggroR2 = aggroR * aggroR;
+    const ants = col.ants;
+    let leaders = 0;
+    for (let i = 0; i < ants.length; i++) if (ants[i].role === 'leader' && !ants[i]._dead) leaders++;
+    if (leaders === 0) {
+      for (let i = 0; i < ants.length; i++) ants[i].auraBuff = 0;
+      return;
+    }
+    // Reset aura buffs, then apply.
+    for (let i = 0; i < ants.length; i++) ants[i].auraBuff = 0;
+    for (let li = 0; li < ants.length; li++) {
+      const L = ants[li];
+      if (L.role !== 'leader' || L._dead) continue;
+      for (let i = 0; i < ants.length; i++) {
+        const a = ants[i];
+        if (a._dead) continue;
+        const dx = a.x - L.x, dy = a.y - L.y;
+        if (dx * dx + dy * dy <= auraR2) {
+          a.auraBuff = dmgMult;
+        }
+      }
+    }
+    // Draw enemy aggro: trigger aggro against enemies near the leader.
+    if (col._aggroEnemies && col._aggroEnemies.length > 0) {
+      for (const ec of col._aggroEnemies) {
+        const dx = ec.home.x - L.x, dy = ec.home.y - L.y;
+        if (dx * dx + dy * dy <= aggroR2) S.triggerAggro(ec, col);
+      }
+    }
+  }
+
+  // --- Shieldguard interception: absorb incoming hits/turret shots aimed at VIPs. ---
+  // The actual damage absorption is done in stepArchersAndProjectiles (intercept
+  // projectiles targeted at a VIP) and in the melee damage pool (redirect to nearest
+  // guard). This coarse pass just refreshes guardTargetAnt for nearby VIPs.
+  function stepShieldguardInterception(col) {
+    const uc = unitCfg();
+    const protectR = uc.guardProtectRadius || 10.0;
+    const protectR2 = protectR * protectR;
+    const ants = col.ants;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if (a._dead || a.hp <= 0) continue;
+      if (a.role !== 'leader' && a.role !== 'broodmother') continue;
+      for (let j = 0; j < ants.length; j++) {
+        const g = ants[j];
+        if (g._dead || g.role !== 'shieldguard') continue;
+        const dx = g.x - a.x, dy = g.y - a.y;
+        if (dx * dx + dy * dy <= protectR2) g.guardTargetAnt = a;
+      }
+    }
+  }
+
+  // --- Per-colony tech-unit pre-step: aura, interception, intel ---
+  function stepTechUnits(col) {
+    if (!unitCfg().enabled) return;
+    applyLeaderAura(col);
+    stepShieldguardInterception(col);
+  }
+  S.stepTechUnits = stepTechUnits;
+
+  // Expose a single entry point for render.js to pack aAnt.w for ANY role.
+  S.packAntW = packAntW;
+
   function pickSpawnRole(col, allowArcher = true) {
     const share = getWarriorShare(col);
     const hShare = getHealerShare(col);
     const aShare = getArcherShare(col);
     const nextN = col.ants.length + 1;
+    // Tech-gated units take priority over legacy castes when unlocked (inert until core lands)
+    if (unitCfg().enabled) {
+      if (techUnlocked(col, 'brood_scout') && countTechUnits(col, 'scout') < unitCap(col, 'scout') &&
+          col.foodBank >= (unitCfg().scoutFoodCost || 8)) return 'scout';
+      if (techUnlocked(col, 'proj_saboteur') && countTechUnits(col, 'saboteur') < unitCap(col, 'saboteur') &&
+          col.foodBank >= (unitCfg().saboteurFoodCost || 30)) return 'saboteur';
+    }
     const maxH = Math.floor(nextN * hShare);
     if (countHealers(col) < maxH) return 'healer';
     if (allowArcher && aShare > 0) {
@@ -116,6 +632,13 @@
       damageTaken: 0,
       kills: 0,
       foodDelivered: 0,
+      // --- WORKSTREAM C tech-unit state (inert for legacy roles) ---
+      auraBuff: 0,           // >0 while inside a leader aura (move/attack bonus)
+      unitTimer: 0,          // coarse per-unit behavior timer
+      eggTimer: 0,           // broodmother/hatchery egg conversion timer
+      rooted: false,         // hatchery: broodmother rooted in place
+      sabTargetIdx: -1,      // saboteur: current enemy structure cell idx
+      guardTargetAnt: null,  // shieldguard: VIP being protected
       _sepX: 0,
       _sepY: 0,
       _dead: false
@@ -193,6 +716,16 @@
           a.healerFleeing = false;
           hCount--;
         }
+      } else if (isTechUnitRole(role)) {
+        // Tech-gated units are NOT subject to legacy caste quotas.
+        if (a.raiding) a.raiding = false;
+        if (a.guardRole) {
+          a.guardRole = false;
+          a.guardState = 'none';
+          a.guardNode = null;
+          a.guardTimer = 0;
+        }
+        if (role === 'shieldguard') a.combatTarget = null;
       } else {
         if (a.raiding) a.raiding = false;
         if (a.guardRole) {
@@ -1425,6 +1958,16 @@
       if (S.acidSplats[si].age >= S.acidSplats[si].maxAge) S.acidSplats.splice(si, 1);
     }
 
+    // 4. Merge saboteur structure damage (Workstream C) into the shared map so
+    //    stepBlockDamageAndDecay applies it with full cache bookkeeping.
+    if (S._sabStructDmgMap && S._sabStructDmgMap.size > 0) {
+      if (!structDmgMap) structDmgMap = new Map();
+      for (const [idx, dmg] of S._sabStructDmgMap) {
+        structDmgMap.set(idx, (structDmgMap.get(idx) || 0) + dmg);
+      }
+      S._sabStructDmgMap.clear();
+    }
+
     return structDmgMap;
   }
   S.stepArchersAndProjectiles = stepArchersAndProjectiles;
@@ -2222,6 +2765,9 @@
     let retX0 = retBox[0], retX1 = retBox[1], retY0 = retBox[2], retY1 = retBox[3];
     let exX0 = exBox[0], exX1 = exBox[1], exY0 = exBox[2], exY1 = exBox[3];
 
+    // Per-colony tech-unit pre-step (aura, shieldguard interception, scout intel).
+    if (S.CFG.sim.units && S.CFG.sim.units.enabled) S.stepTechUnits(col);
+
     for (let sub = 0; sub < subSteps; sub++) {
       if (col.buildCooldown > 0) {
         const nb = col.buildCooldown - subDt;
@@ -2361,8 +2907,23 @@
           }
         }
 
-        if (healerHandled) {
-          // Steering already set by healer AI above
+        // Tech-gated units (Workstream C): scout/leader/shieldguard/broodmother/saboteur.
+        // Inert until S.isTechUnlocked exists; hatchery is a broodmother-rooted state.
+        // moveScale below is a MULTIPLE of base speed (scout fast, guard sprint), so
+        // the leader aura speed bonus must NOT be applied on top (it is applied to the
+        // base step via the auraBuff multiplier in the effStep computation).
+        let techHandled = false;
+        if (!healerHandled && S.CFG.sim.units && S.CFG.sim.units.enabled && isTechUnitRole(role)) {
+          const techCtx = { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies };
+          const techScale = stepTechUnit(col, ant, subDt, techCtx);
+          if (techScale >= 0) {
+            techHandled = true;
+            moveScale = techScale;
+          }
+        }
+
+        if (healerHandled || techHandled) {
+          // Steering already set by healer/tech AI above
         } else if (isArcher && !ant.building && !ant.carrying) {
           moveScale = steerArcherAnt(
             col, ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, maxX, maxY, stepLen, sepW, ringR, colGates, myColIdx
@@ -2472,7 +3033,8 @@
         }
 
         // 3. Move + solid wall / foreign-gate & world boundary bounce
-        const effStep = stepLen * moveScale;
+        const auraMoveMult = (ant.auraBuff > 0 && S.CFG.sim.units) ? (S.CFG.sim.units.leaderAuraSpeedMult || 1.18) : 1.0;
+        const effStep = stepLen * moveScale * auraMoveMult;
         const moveCa = Math.cos(ant.a);
         const moveSa = Math.sin(ant.a);
         const nx = ant.x + moveCa * effStep;

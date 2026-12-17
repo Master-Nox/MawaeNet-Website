@@ -408,6 +408,48 @@
         volatileBurstDamage: 12.0, // HP burst damage to raiders on the lab shell
         volatileBurstRadius: 3.5,  // sim cells burst radius
         volatileBurstCooldown: 3.0 // sim seconds between bursts per lab
+      },
+      // --- WORKSTREAM C: tech-gated units (scout/leader/shieldguard/broodmother/hatchery/saboteur) ---
+      // All spawns gated on S.isTechUnlocked(col, node) — the core tech engine (Workstream A)
+      // may not exist yet; units stay inert until it lands. See docs/tech-tree-spec.md §8.
+      units: {
+        enabled: true,
+        // --- Scout (brood_scout): fast, long-vision, non-combat recon ---
+        scoutShare: 0.03,              // max fraction of colony ants designated scouts
+        scoutFoodCost: 8,              // foodBank units to spawn one scout (< foodPerAnt: cheap recon)
+        scoutSpeedMult: 1.6,           // movement speed multiplier vs baseline
+        scoutSenseMult: 2.2,           // vision/sense multiplier (long-vision recon)
+        scoutIntelRadius: 40.0,        // sim cells: radius around scout that reveals enemy Lab/Turret intel
+        scoutIntelInterval: 2.0,       // sim seconds between intel updates (coarse cadence)
+        // --- Leader (brood_leader): costly aura unit that draws enemy aggro ---
+        leaderShare: 0.02,             // max fraction of colony ants designated leaders
+        leaderFoodCost: 44,            // foodBank units to spawn one leader (~4x worker foodPerAnt)
+        leaderAuraRadius: 9.0,         // sim cells: allied ants inside get +move/+dmg aura
+        leaderAuraSpeedMult: 1.18,     // movement bonus to auraed allies
+        leaderAuraDmgMult: 1.25,       // attack bonus to auraed allies
+        leaderAggroRadius: 16.0,       // sim cells: enemies inside this radius aggro onto the leader
+        leaderAggroWindow: 8.0,        // sim seconds the leader keeps drawing enemy attention
+        // --- Shieldguard (brood_bodyguard): intercepts hits aimed at Leader/Broodmother ---
+        guardShare: 0.02,              // max fraction of colony ants designated shieldguards
+        guardFoodCost: 26,             // foodBank units to spawn one shieldguard
+        guardProtectRadius: 10.0,      // sim cells: radius around protected VIP within which a shieldguard intercepts
+        guardHpMult: 1.45,             // shieldguard max-HP multiplier (tanky bodyguard)
+        // --- Broodmother (brood_broodmother): mobile supplementary egg layer ---
+        broodmotherShare: 0.01,        // fraction of colony used to scale broodmother cap
+        broodmotherMax: 3,             // absolute max broodmothers per colony (eggs are supplementary)
+        broodmotherFoodCost: 60,       // foodBank units to spawn one broodmother
+        broodmotherEggInterval: 6.0,   // sim seconds between egg conversions
+        broodmotherEggFoodCost: 22,    // foodBank units consumed per egg (converted from food)
+        broodmotherFrontLineR: 30.0,   // sim cells: max distance from colony home to count as "front line"
+        // --- Field Hatchery (brood_nursery): broodmother roots in during a raid ---
+        hatcheryRootTime: 3.0,         // sim seconds for a broodmother to root into a hatchery
+        hatcheryEggInterval: 2.5,      // sim seconds between eggs while rooted (reinforcement rate)
+        hatcheryMaxActive: 3,          // max simultaneous hatcheries per colony
+        // --- Saboteur (proj_saboteur): structure-sabotage siege unit ---
+        saboteurShare: 0.03,           // max fraction of colony ants designated saboteurs
+        saboteurFoodCost: 30,          // foodBank units to spawn one saboteur
+        saboteurStructDmgMult: 4.0,    // structure damage multiplier (spec: 4x)
+        saboteurSenseR: 14.0,          // sim cells: saboteur acquires nearest enemy structure within this radius
       }
     },
 
