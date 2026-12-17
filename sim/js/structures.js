@@ -71,7 +71,12 @@
       case 'fort_oneway': return ts.oneways.length > 0;
       case 'fort_decoy': return ts.decoys.length > 0;
       case 'myco_vault': case 'myco_overclock': case 'myco_traplab':
-        return ts.labCells.length > 0 || col.tech.unlocked.has('myco_lab');
+        // The Research Lab is a DEFAULT building (auto-placed at colony start,
+        // not a tech node), so the vault family acts while the colony still
+        // holds its lab cell. (The old check keyed on the removed myco_lab
+        // unlock flag, which was always set — equivalent to no gate; the
+        // labCell form also goes inert when the lab cell is destroyed.)
+        return !!(col.tech && col.tech.labCell !== null && col.tech.labCell !== undefined);
       default: return true; // unit/economy techs: no physical structure
     }
   }

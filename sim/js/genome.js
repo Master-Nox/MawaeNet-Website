@@ -296,7 +296,8 @@
    * WORKSTREAM A — TECH CORE (docs/tech-tree-spec.md §0-§3)
    * =========================================================================
    * col.tech = { unlocked: Set<string>, researching: {id,progress}|null, researchPts }
-   * Research economy: the Research Lab (myco_lab, unlocked from start) converts
+   * Research economy: the Research Lab (a DEFAULT building, auto-placed at colony
+   * start — not a tech-tree node) converts
    * food surplus into a shared point pool; ONE node is researched at a time and
    * completes when the pool covers the escalating cost. AI tech choice runs on
    * the ES cadence (score = branchAffinity(genome) + pressureBonus + noise) so
@@ -325,10 +326,10 @@
   function initTechState(col) {
     if (!col) return null;
     col.tech = {
-      unlocked: new Set(['myco_lab']),
+      unlocked: new Set(),
       researching: null,
       researchPts: 0,
-      unlockedAt: { myco_lab: 0 },
+      unlockedAt: {},
       labCell: null,
       foodSpent: 0,
       _lastSteal: -1e9
@@ -341,8 +342,8 @@
     if (!col) return null;
     if (!col.tech) initTechState(col);
     else if (!col.tech.unlocked) {
-      col.tech.unlocked = new Set(['myco_lab']);
-      col.tech.unlockedAt = { myco_lab: 0 };
+      col.tech.unlocked = new Set();
+      col.tech.unlockedAt = {};
       col.tech.labCell = null;
       col.tech.foodSpent = 0;
       col.tech._lastSteal = -1e9;
@@ -375,10 +376,9 @@
     if (dropN >= ids.length) dropN = ids.length - 1;
     // Drop the FIRST dropN entries (deepest, since the list is sorted desc).
     ids.splice(0, dropN);
-    const unlocked = new Set(['myco_lab']);
-    const unlockedAt = { myco_lab: 0 };
+    const unlocked = new Set();
+    const unlockedAt = {};
     for (let i = 0; i < ids.length; i++) {
-      if (ids[i] === 'myco_lab') continue;
       unlocked.add(ids[i]);
       unlockedAt[ids[i]] = 0;
     }
@@ -387,7 +387,7 @@
   S.inheritTechFrom = inheritTechFrom;
 
   // Respawn catch-up: seed min(2, medianUnlockedDepth) random low-tier nodes.
-  // Low-tier = depth <= 2, excluding myco_lab (already unlocked from start).
+  // Low-tier = depth <= 2.
   function seedRespawnTech(col) {
     const t = ensureTechState(col);
     if (!t) return;
@@ -410,7 +410,7 @@
     const pool = [];
     for (let i = 0; i < S.TECH_NODES.length; i++) {
       const n = S.TECH_NODES[i];
-      if (n.depth > 2 || n.id === 'myco_lab') continue;
+      if (n.depth > 2) continue;
       if (t.unlocked.has(n.id)) continue;
       pool.push(n.id);
     }

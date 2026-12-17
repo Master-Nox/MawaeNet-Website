@@ -302,8 +302,8 @@
         proj_pillage: 14, proj_smoke: 18,
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
-        // MYCO
-        myco_lab: 0, myco_spores: 12, myco_farmnet: 16, myco_overclock: 22,
+        // MYCO (myco_lab is a default building, not a tree node — no cost entry)
+        myco_spores: 12, myco_farmnet: 16, myco_overclock: 22,
         myco_vault: 14, myco_traplab: 18
       },
       // --- Raid intelligence (workstream D): two-stage targeting, defense reward, baffle mazes ---
@@ -539,12 +539,14 @@
     { id: 'brood_broodmother', name: 'Broodmother',     branch: 'brood', depth: 2, prereq: ['brood_scout'] },
     { id: 'brood_nursery',   name: 'Field Hatchery',    branch: 'brood', depth: 3, prereq: ['brood_broodmother'] },
     // MYCO
-    { id: 'myco_lab',        name: 'Research Lab',      branch: 'myco', depth: 1, prereq: [] }, // unlocked from start; auto-placed
-    { id: 'myco_spores',     name: 'Cultivated Spores', branch: 'myco', depth: 2, prereq: ['myco_lab'] },
-    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 3, prereq: ['myco_spores'] },
-    { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 4, prereq: ['myco_farmnet'] },
-    { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 2, prereq: ['myco_lab'] },
-    { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 3, prereq: ['myco_vault'] }
+    // NOTE: the Research Lab is NOT a tree node — it is a DEFAULT building,
+    // unlocked and auto-placed from colony start (genome.js initTechState /
+    // placeResearchLab). The Mycology branch roots at myco_spores instead.
+    { id: 'myco_spores',     name: 'Cultivated Spores', branch: 'myco', depth: 1, prereq: [] },
+    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: ['myco_spores'] },
+    { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 3, prereq: ['myco_farmnet'] },
+    { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 1, prereq: [] },
+    { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 2, prereq: ['myco_vault'] }
   ];
   S.TECH_NODES = TECH_NODES;
   // Lookup maps (O(1) reads; rebuilt once at load).

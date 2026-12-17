@@ -337,9 +337,10 @@
       if (d2 < bestFarmD2) { bestFarmD2 = d2; bestFarm = fm; }
     }
     if (bestFarm) cand.push({ type: 'farm', x: bestFarm.x, y: bestFarm.y });
-    // research_lab: guarded by `col.tech` (parallel core engine); lab structure
-    // cells are kind 3 hubs near home until the core workstream adds a lab kind.
-    if (techUnlocked(vicCol, 'myco_lab')) {
+    // research_lab: the Research Lab is a DEFAULT building (auto-placed at
+    // colony start, not a tech node), so the victim always has one. Guard on
+    // lab presence instead of the removed myco_lab unlock flag.
+    if (vicCol.tech && vicCol.tech.labCell !== null && vicCol.tech.labCell !== undefined) {
       const hubs = vicCol._hubPts;
       if (hubs && hubs.length > 0) {
         let h0 = hubs[0], hd2 = Infinity;
@@ -647,7 +648,9 @@
     const seedN = Math.min(2, medDepth);
     let seeded = 0;
     for (let i = 0; i < seedN; i++) {
-      const lowTier = ['myco_lab', 'fort_watchtower', 'proj_sappers', 'brood_scout'];
+      // Root-tier techs (depth 1). myco_lab is NOT here: the Research Lab is a
+      // default building, not a tech node.
+      const lowTier = ['fort_watchtower', 'proj_sappers', 'brood_scout'];
       const pick = lowTier[(Math.random() * lowTier.length) | 0];
       if (!t.unlocked.has(pick)) { t.unlocked.add(pick); seeded++; }
     }
