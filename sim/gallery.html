@@ -284,7 +284,18 @@
       data[o] = c.owner + 1; data[o + 1] = c.kind;
     }
     const bt = makeTex(gl.RG8, bw, bh, data);
-    const cam = camFor(t, Math.max(bw * cellPx, 30));
+    // NEST_FS maps screen-center -> simPos = (cam.x, res.y - cam.y) / cellPx, i.e. cam is the
+    // world point (y-down) shown at screen center. Center the camera on the cells' bbox center
+    // (converted to world y-down), not on the card center.
+    let minx = bw, maxx = -1, miny = bh, maxy = -1;
+    for (const c of cells) {
+      if (c.x < minx) minx = c.x; if (c.x > maxx) maxx = c.x;
+      if (c.y < miny) miny = c.y; if (c.y > maxy) maxy = c.y;
+    }
+    if (maxx < 0) { maxx = 0; minx = 0; maxy = 0; miny = 0; }
+    const cam = camFor(t, Math.max((maxx - minx + 1) * cellPx, (maxy - miny + 1) * cellPx, 30));
+    cam.x = ((minx + maxx + 1) / 2) * cellPx;
+    cam.y = t.hCss - ((miny + maxy + 1) / 2) * cellPx;
     const u = nestCommon(p, t, cam);
     gl.uniform2f(u.uWorldSpan, bw * cellPx, bh * cellPx);
     gl.uniform2i(u.uWorldGrid, bw, bh);
@@ -374,27 +385,27 @@
     const z = colIdx + 0.5; // aimBin 0, hpFrac 0.5
     const cx = t.wCss / 2, cy = t.hCss / 2;
     if (kind === 'turret') {
-      gl.uniform4f(u.uTurrets[0], cx, cy, z, 0.5);
+      gl.uniform4f(u.uTurrets, cx, cy, z, 0.5);
       gl.uniform1i(u.uTurretCount, 1);
       gl.uniform1i(u.uWatchtowerCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'watchtower') {
-      gl.uniform4f(u.uWatchtowers[0], cx, cy, z, 0.3);
+      gl.uniform4f(u.uWatchtowers, cx, cy, z, 0.3);
       gl.uniform1i(u.uWatchtowerCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'decoy') {
-      gl.uniform4f(u.uDecoys[0], cx, cy, z, 0.4);
+      gl.uniform4f(u.uDecoys, cx, cy, z, 0.4);
       gl.uniform1i(u.uDecoyCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'lab') {
-      gl.uniform4f(u.uLabs[0], cx, cy, z, 0.2);
+      gl.uniform4f(u.uLabs, cx, cy, z, 0.2);
       gl.uniform1i(u.uLabCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'mortar') {
-      gl.uniform4f(u.uMortars[0], cx, cy, z, 0.6);
+      gl.uniform4f(u.uMortars, cx, cy, z, 0.6);
       gl.uniform1i(u.uMortarCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
@@ -407,17 +418,34 @@
   function drawWalls(p, t, cells) {
     const bw = 32, bh = 32;
     const data = new Uint8Array(bw * bh * 4);
+    let minx = bw, maxx = -1, miny = bh, maxy = -1;
     for (const c of cells) {
       if (c.x < 0 || c.y < 0 || c.x >= bw || c.y >= bh) continue;
+      if (c.x < minx) minx = c.x; if (c.x > maxx) maxx = c.x;
+      if (c.y < miny) miny = c.y; if (c.y > maxy) maxy = c.y;
       // wallGrid row 0 = bottom (sim y-up); flip so gallery cells (y-down) land correctly
       const fy = bh - 1 - c.y;
       const o = (fy * bw + c.x) * 4;
-      data[o] = 1; data[o + 1] = c.bedrock ? 1 : 0;
-      // wallOwner stores owner+1 (0=neutral); shader decodes owner = wv.b*255 - 1
+      // occupancy is a normalized float in the shader (wv.r): must be 255, not 1, or every
+      // fragment fails the w < 0.25 discard. Same for bedrock/damaged flags (step(0.5, x)).
+      data[o] = 255; data[o + 1] = c.bedrock ? 255 : 0;
+      // wallOwner stores owner+1 (0=neutral); shader decodes owner = floor(wv.b*255+0.5) - 1
       data[o + 2] = c.owner + 1; data[o + 3] = c.damaged ? 255 : 0;
     }
+    if (maxx < 0) { maxx = 0; minx = 0; maxy = 0; miny = 0; }
     const wt = makeTex(gl.RGBA8, bw, bh, data);
-    const cam = camFor(t, 80);
+    // WALL_FS: worldPosUp = (screenPosUp - res/2)/z + (cam.x, res.y - cam.y); cellUv = worldPosUp/res.
+    // cam.x = world-x (y-up) at screen center; cam.y maps to world-y via res.y - cam.y.
+    // Gallery cells are y-down (row 0 = top); texture row = bh-1-y (row 0 = bottom). Texel (col,row)
+    // sits at worldPosUp = ((col+.5)*cellW, (row+.5)*cellH). Center camera on the bbox center.
+    const cellW = t.wCss / bw, cellH = t.hCss / bh;
+    const rowTop = bh - 1 - maxy, rowBot = bh - 1 - miny; // flipped rows: top row has smaller index
+    const worldCx = ((minx + maxx + 1) / 2) * cellW;
+    const worldCyUp = ((rowTop + rowBot + 1) / 2) * cellH;
+    const spanPx = Math.max((maxx - minx + 1) * cellW, (maxy - miny + 1) * cellH, 30);
+    const cam = camFor(t, spanPx);
+    cam.x = worldCx;
+    cam.y = t.hCss - worldCyUp;
     const u = baseUniforms(p, t);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.activeTexture(gl.TEXTURE3);
