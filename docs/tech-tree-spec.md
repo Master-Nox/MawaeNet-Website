@@ -1,15 +1,28 @@
-# Tech Tree + Raid Intelligence — Implementation Spec (v1.1)
+# Tech Tree + Raid Intelligence — Implementation Spec (v1.1, HISTORICAL)
 
-Status: REWRITTEN per Neon review (findings incorporated). Single source of truth for all
-implementer subagents. Every subagent MUST follow the node IDs, the unlock contract, and the
-hook sites below. No flat stat-boost nodes — every node unlocks a tangible capability.
+> **Status: HISTORICAL RECORD.** This spec was the design contract for the tech-tree / raid-intel
+> feature build. Its work has shipped (branches `feat/tech-core`, `feat/tech-raid`,
+> `feat/tech-structs`, `feat/tech-units`; see commits `dbdc132`, `89f4452`, `f71b7cc`, `464fee0`).
+> The code no longer matches the original single-file premise below — the sim was split into modules
+> under `sim/js/`. The node registry, unlock contract, and design rationale are preserved here as the
+> authoritative *intent*; the "Where things live now" section (§14) maps each hook to its current
+> module. For live code, trust `sim/js/` over this document.
 
-## Fixed constraints
-- Single-file vanilla JS (`sim.html`, ~19,800 lines), zero deps, 60fps @ 2000 ants.
+The original contract (kept for provenance): every node ID is stable and referenced by ID;
+`col.tech.unlocked` is a `Set<string>` of node IDs; a tech is researchable only if ALL its `prereq`
+IDs are unlocked; every node unlocks a TANGIBLE capability — no flat stat boosts.
+
+## Fixed constraints (as originally written; single-file premise is now historical)
+
+- ~~Single-file vanilla JS (`sim.html`, ~19,800 lines)~~ — **superseded:** `sim/sim.html` is now an
+  888-line loader; the sim is 18 ordered modules under `sim/js/` (config, art, shaders, helpers,
+  gl-env, world, genome, structures, farms, raid-intel, units, spider, render, ui, main, fallback,
+  diag-watchdog, page-bridge), loaded by `<script>` tags in `sim/sim.html`. Zero deps, 60fps @ 2000
+  ants still holds.
 - State updates on coarse cadence only; behavior reads O(1) cached floats. No per-ant learning.
-- Reuse: genome (`col.genome`), biases (`col.tactics.biases`), `raidState` (sim.html:10434),
-  `endColonyRaid` pulses (sim.html:5175), `pickRaidTarget` (sim.html:5082),
-  `pickBlockPlacementCell` (sim.html:6806), tendril network, block grid, blockKind.
+- Reuse: genome (`col.genome`), biases (`col.tactics.biases`), `raidState` (raid-intel.js),
+  `endColonyRaid` pulses (raid-intel.js), `pickRaidTarget` (raid-intel.js),
+  `pickBlockPlacementCell` (structures.js), tendril network, block grid, blockKind.
 - Parallel work uses git worktrees; each workstream touches disjoint regions and commits.
 - **Workstream A must land the refactor prerequisites FIRST** (see §10) so B/C/D can merge safely.
 
@@ -18,6 +31,7 @@ hook sites below. No flat stat-boost nodes — every node unlocks a tangible cap
 Each node has a stable string ID. Subagents reference nodes by ID. `col.tech.unlocked` is a
 `Set<string>` of node IDs. A tech is researchable only if ALL its `prereq` IDs are unlocked.
 Every node below unlocks a TANGIBLE capability — no stat boosts, no already-shipped features.
+The registry now lives in `sim/js/config.js` (`S.TECH_NODES`, with `TECH_BY_ID` lookup).
 
 ```
 FORTIFICATION (branch 'fort')
@@ -45,13 +59,18 @@ BROOD (branch 'brood')
   brood_nursery      "Field Hatchery"       prereq: [brood_broodmother]   Broodmother roots into a Field Hatchery during a raid to reinforce attackers
 
 MYCO (branch 'myco')
-  myco_lab           "Research Lab"         prereq: []                    root, unlocked at start: building ~5-8 cells from home on a tendril, staffed by workers, raidable for researchPts
-  myco_spores        "Cultivated Spores"    prereq: [myco_lab]            Workers synthesize Black Farm seeds from food (no boss spider needed)
+  myco_lab           "Research Lab"         — NOT a tree node: a DEFAULT building auto-placed at colony start (see §1 / f71b7cc)
+  myco_spores        "Cultivated Spores"    prereq: []                    MYCO branch root: workers synthesize Black Farm seeds from food (no boss spider needed)
   myco_farmnet       "Farm Network"         prereq: [myco_spores]         Connected farms auto-balance pools & route food to nearest hub/lab
   myco_overclock     "Myco Vat"             prereq: [myco_farmnet]        Second distributed Lab on a satellite hub, splitting theft risk
-  myco_vault         "Hardened Vault Lab"   prereq: [myco_lab]            Lab gets fortified shell + immediate local alarm + cuts stolen fraction 30%->10%
+  myco_vault         "Hardened Vault Lab"   prereq: []                    root (shipped): lab gets fortified shell + immediate local alarm + cuts stolen fraction 30%->10%
   myco_traplab       "Volatile Spores"      prereq: [myco_vault]          Raiding an enemy's vaulted lab releases a blinding/damaging spore burst on raiders
 ```
+
+> **Shipped divergence (f71b7cc):** the Research Lab was reclassified from a Mycology tech node to a
+> **default building** auto-placed at colony start (`placeResearchLab`, ~6 cells from home, no
+> pop-60 builder gate). The Mycology branch therefore roots at `myco_spores` (depth 1), not
+> `myco_lab`. The original v1.1 text above listed `myco_lab` as a root node; that is superseded.
 
 Cross-edges (only 2, both thematic and non-trivial):
 - `fort_turret` requires `myco_spores` (bio-acid chemistry to arm turrets).
@@ -66,7 +85,9 @@ col.tech = {
   researchPts: number             // accumulated points (raidable by enemies)
 }
 ```
-- Updated on the coarse cadence of `stepColonyLearning` (sim.html:4632). No hot-path cost.
+- Shape lives in `sim/js/genome.js` (`col.tech = { unlocked, researching, researchPts, unlockedAt,
+  labCell, foodSpent, _lastSteal }`).
+- Updated on the coarse cadence of `stepColonyLearning` (genome.js). No hot-path cost.
 - Tech is SEPARATE from the genome (genome = how they play; tech = what they can build).
 - Inheritance: on split, child inherits parent's unlocked set (drop the deepest node; on depth
   ties drop the most recently unlocked). On respawn, seed `min(2, medianUnlockedDepth)` random
@@ -77,10 +98,11 @@ col.tech = {
 ## 2. Research economy (shared pool) + AI tech choice
 
 - ONE shared point pool per colony (`col.tech.researchPts`). Colonies allocate food into it.
-- `myco_lab` generates points: `researchPts += foodSpent * CFG.sim.researchFoodRate` (~0.05),
-  gated by workers assigned to research.
-- **Food allocation throttle:** Lab only converts food when `col.foodBank > foodPerAnt * 3`
-  (never starves the colony); spend rate scales with surplus: `min(maxSpend, (foodBank - reserve) * rate)`.
+- `myco_lab` generates points: `researchPts += foodSpent * CFG.sim.researchFoodRate`
+  (shipped value `0.16`, ~6.25 food/pt), gated by workers assigned to research.
+- **Food allocation throttle:** Lab only converts food when surplus exceeds a reserve
+  (`CFG.sim.techReserveAnts`/`techReserveMargin`); spend rate scales with surplus up to
+  `CFG.sim.techMaxSpendPerSec`. (Never starves the colony.)
 - **AI tech choice (genome-coupled + pressure-driven):** score each currently researchable node
   `n` on the `stepColonyLearning` cadence:
   `score(n) = branchAffinity(col.genome, n.branch) + pressureBonus(col, n) + smallNoise`.
@@ -90,22 +112,25 @@ col.tech = {
     boost proj/brood.
   - ES immediately selects for colonies whose genome steers them into winning tech paths.
 - Researching a node costs `CFG.sim.techCost[nodeId]` points, ESCALATING with total unlocked:
-  `baseCost * (1 + 0.20 * unlocked.size)`. One node at a time; progress accrues from the pool.
+  `baseCost * (1 + CFG.sim.techCostScale * unlocked.size)` (shipped `techCostScale = 0.14`).
+  One node at a time; progress accrues from the pool.
 - Raidable: `stealResearchPoints(col, amount)` hook; raiders steal 30% of unspent points AND grant
   the victim's unlocked nodes a +50% discount (blueprint stealing / catch-up) — see §7.
+  (Shipped knobs: `CFG.sim.techStealFraction = 0.30`, `techStealDiscount = 0.50`.)
 
 ## 3. Tech tree UI (visible)
 
-- Inspector panel: the 4 branches as a tree, nodes light up when unlocked, current research shows
-  a progress bar. Pairs with the existing Brain panel (sim.html:17624).
+- Inspector panel (`sim/js/ui.js`): the 4 branches as a tree, nodes light up when unlocked, current
+  research shows a progress bar. Pairs with the existing Brain panel (ui.js).
 - Rendered only when the inspector is open (gated). No hot-path cost.
 
 ## 4. Turret (LOS-gated) — fort_turret
 
-- New structure. Auto-attacks nearest enemy in range WITH line-of-sight over the block grid
-  (short raycast using existing wall/smoke density). CANNOT shoot through walls → forces maze play.
-- **Coarse tick:** turrets run on a 0.25-0.5s tick reusing the existing `warHead`/`warBucketColMask`
-  spatial hash (sim.html:5224) before raycasting LOS. Cap active turrets per colony.
+- Structure in `sim/js/structures.js`. Auto-attacks nearest enemy in range WITH line-of-sight over
+  the block grid (short raycast using existing wall/smoke density). CANNOT shoot through walls →
+  forces maze play.
+- **Coarse tick:** turrets run on a coarse tick reusing the existing `warHead`/`warBucketColMask`
+  spatial hash before raycasting LOS. Cap active turrets per colony.
 - Cost: expensive (food). HP: destroyable.
 - Requires `fort_traps` + `myco_spores` (cross-edge).
 
@@ -114,7 +139,7 @@ col.tech = {
 The original "funnel reward" (BFS path lengthening) is mechanically incompatible with the sim
 (raiders chew walls; own workers tunnel mazes; per-candidate BFS is a frame bomb). Replaced with:
 
-1. **Own-wall tunnel ban:** in `tunnelableWallCellIdx` (sim.html:13045), forbid workers from
+1. **Own-wall tunnel ban:** in `tunnelableWallCellIdx` (structures.js), forbid workers from
    tunneling their own colony's `fort_maze` / `fort_reinforced` walls (they use gates/corridors).
 2. **Wall-hugging raid steering (no A*):** when a raider hits an enemy wall (`fort_reinforced` /
    high HP), give it a cheap 2-probe tangent slide (left/right along the wall for up to 3-4s if a
@@ -134,35 +159,39 @@ The original "funnel reward" (BFS path lengthening) is mechanically incompatible
 ## 6. Risk/reward raid targeting (TWO-STAGE) + defense reward
 
 ### Stage 1: pick victim colony
-Upgrade `pickRaidTarget` (sim.html:5082) — keep colony-level scoring.
+Upgrade `pickRaidTarget` (raid-intel.js) — keep colony-level scoring.
 
 ### Stage 2: pick objective INSIDE victim
 - Candidates: `outer_farm`, `research_lab`, `core_nest`.
 - Score each objective: `value + confidence * depthBonus - wallAndTurretExposure(victim, obj)`.
 - `confidence = clamp(log2(attackerStrength / max(1, defenderStrength)) * aggressionLever, 0, 1)`
-  using `getColonyCombatStrength` (sim.html:11858) so Leaders/Archers count, not just raw workers.
+  using `getColonyCombatStrength` (raid-intel.js) so Leaders/Archers count, not just raw workers.
 - Store `raidState.objectiveType = 'farm' | 'lab' | 'core'` and `raidState.objectivePos`.
-- **Make `steerRaiderAnt` OBEY `raidState.objectiveType`** instead of unconditionally overriding to
-  farms (sim.html:11328-11333). This is the fix that lets a 5x-pop colony rush the core.
+- **Make `steerRaiderAnt` (units.js) OBEY `raidState.objectiveType`** instead of unconditionally
+  overriding to farms. This is the fix that lets a 5x-pop colony rush the core.
 
 ### Defense reward (fix the existing bug first)
-- **BUG:** `endColonyRaid` (sim.html:5179-5198) calls `recordColonyOutcomePulse` TWICE per outcome
-  and awards `+0.80` POSITIVE fitness for losing >15% nest HP (`raided_retaliate` + `raided_fortify`).
-  Fix so nest-HP loss is a NEGATIVE pulse, and remove the double-pulse.
+- **BUG (fixed in dbdc132):** `endColonyRaid` called `recordColonyOutcomePulse` TWICE per outcome
+  and awarded `+0.80` POSITIVE fitness for losing >15% nest HP. Fixed so nest-HP loss is a NEGATIVE
+  pulse, and the double-pulse was removed.
 - Record `raidState.mobilizedHp` (sum of HP of ants actually flagged `a.raiding = true`, updated if
   reinforcements join).
 - Scale the defender's `survived_raid` pulse: `0.20 + 0.80 * clamp(mobilizedHp / max(1, defenderStrengthAtStart), 0, 1.5)`,
   kept inside `[-1.5, 1.5]` without saturating.
-- Feeds `recordColonyOutcomePulse` → dF → genome ES.
+- Feeds `recordColonyOutcomePulse` (genome.js) → dF → genome ES.
 
 ## 7. Anti-snowball & catch-up
 
 - **Blueprint stealing:** raiding a Research Lab steals 30% of unspent `researchPts` AND grants a
   +50% discount on any node the victim already unlocked. Tech leaders become juicy raid targets.
-- **Escalating node costs:** `baseCost * (1 + 0.20 * unlocked.size)` forces real specialization.
+- **Escalating node costs:** `baseCost * (1 + techCostScale * unlocked.size)` forces real
+  specialization.
 - **Respawn tech seeding:** on respawn in a mature world, seed a fresh colony with
   `min(2, medianUnlockedDepth)` random low-tier nodes (or 2x catch-up research speed while below
-  world median tech count) so respawned colonies aren't spawn-camped.
+  world median tech count) so respawned colonies aren't spawn-camped. **Canonical implementation:
+  `S.seedRespawnTech` in `sim/js/raid-intel.js`** (raid-intel kept verbatim as the load-order
+  winner); `genome.js` only calls it from the respawn wrapper. Root-tier seed candidates are
+  `fort_watchtower`, `proj_sappers`, `brood_scout` (not `myco_lab`, which is a default building).
 
 ## 8. New units (role flag + behavior; cheap)
 
@@ -175,9 +204,9 @@ Upgrade `pickRaidTarget` (sim.html:5082) — keep colony-level scoring.
 | Field Hatchery | brood_nursery | Broodmother roots into a Field Hatchery during a raid to reinforce attackers |
 | Saboteur | proj_saboteur | Prioritizes enemy walls/turrets/labs, 4x struct dmg, ignores enemy ants |
 
-**Refactor prerequisite (Workstream A):** ant roles are bit-packed into one float32 (`aAnt.w`,
-bit 8 = 256 + fractional dmg) in `ANT_VS`/`ANT_FS` (sim.html:1738-1806). Add 6 unit roles as a
-4-bit `roleId` enum (0..15) + flags FIRST so C can add visuals cleanly without breaking bitmask math.
+**Refactor prerequisite (Workstream A) — shipped (89f4452):** ant roles are packed into one float32
+via `packAntW` (units.js); `ANT_VS`/`ANT_FS` (shaders.js) decode the role. The 4-bit `roleId` enum
+(0..15) + flags landed as designed, so C could add visuals without breaking bitmask math.
 
 ## 9. New structures (block-grid + shader; the expensive part)
 
@@ -198,10 +227,13 @@ bit 8 = 256 + fractional dmg) in `ANT_VS`/`ANT_FS` (sim.html:1738-1806). Add 6 u
 | Volatile Spores | myco_traplab | Spore burst on raiders hitting a vaulted lab |
 
 **Acid Mortar = forward-deployed field structure** (NOT a block-grid cell bound by `canPlaceBlock`):
-- `world.fieldStructs[]`, capped at 2 per colony / 16 globally, deployed by a raiding
-  Saboteur/Sapper within ~18-22 cells of the objective, holds position 3s (food from `col.foodBank`).
-- Fires slow high-arc acid shells (reuse `uAcidProjs` VFX, sim.html:1596) that IGNORE LOS walls
-  (the counter to maze+turret turtles), destructible HP, auto-decays when the raid ends.
+- Shipped as `world.fieldMortars[]` in `sim/js/structures.js` (per-colony `mortars: []` list is the
+  owner tag), capped at `MAX_MORTARS = 16` globally (art.js `S.MAX_MORTARS` / `S.mortarData`
+  buffer). Deployed by a raiding Saboteur/Sapper within ~18-22 cells of the objective, holds
+  position 3s (food from `col.foodBank`).
+- Fires slow high-arc acid shells (reuse `uAcidProjs` VFX, render.js/shaders.js) that IGNORE LOS
+  walls (the counter to maze+turret turtles), destructible HP, auto-decays when the raid ends
+  (`raidEndedAt` decay anchor).
 
 **Spore Cloud = lightweight per-cloud circle array** (NOT user `ink` — ink is the persistent GPU
 fluid canvas that damages blocks; injecting raider smoke would corrupt drawings).
@@ -210,13 +242,14 @@ fluid canvas that damages blocks; injecting raider smoke would corrupt drawings)
 
 **Workstream A (core, FIRST, sequential) — must land the refactor prerequisites:**
 1. `col.tech` state + node registry (§0) + research economy + AI tech choice (§2) + tree UI (§3).
-2. **Refactor `blockKind` checks** (25+ hardcoded `bk[idx] === 1 || bk[idx] === 2` in `isSolidForAnt`,
-   `recountStructures`, `stepBlockDamageAndDecay`, `checkColonyConnectivity`, `packBlockTexBytes`,
-   `uBlockTex` GLSL) to read `BLOCK_SPECS[k].isWall` / `.blocksForeign` / `.blocksOwn` once.
-3. **Refactor `aAnt.w`** from bitflags to a 4-bit `roleId` enum (0..15) + flags.
+2. **Refactor `blockKind` checks** — shipped differently than planned: the hardcoded
+   `bk[idx] === 1 || bk[idx] === 2` sites were centralized into the `K_*` constants + `isWallKind(k)`
+   / `isSolidStructKind(k)` helpers in `sim/js/structures.js` (not a `BLOCK_SPECS[k].isWall` table).
+3. **Refactor `aAnt.w`** from bitflags to a 4-bit `roleId` enum (0..15) + flags — shipped via
+   `packAntW` (units.js).
 4. Add explicit named hook blocks (`// === HOOK: WORKSTREAM B/C/D ===`) + dedicated config
    sub-objects (`CFG.sim.tech`, `CFG.sim.structs`, `CFG.sim.units`, `CFG.sim.raidIntel`).
-5. Auto-place Research Lab at colony start.
+5. Auto-place Research Lab at colony start (`placeResearchLab`, genome.js).
 
 **Workstream B (parallel):** structures — Reinforced Walls, Traps, Turret, Watchtower, One-Way
 Gates, Decoy Beacon, Acid Mortar (field structure), Spore Cloud, Farm Network, Myco Vat, Vault
@@ -237,8 +270,8 @@ runs an invariant assertion pass (no orphan `blockCells`, valid `blockKind`, fin
 - Tech state: O(colonies), coarse cadence. Negligible.
 - Units: role flag + behavior. Cheap.
 - Structures: block-grid + shader. The expensive part.
-- **Ban per-candidate BFS** in `pickBlockPlacementCell`. Turrets on a 0.25-0.5s coarse tick reusing
-  the spatial hash; cap active turrets/mortars per colony.
+- **Ban per-candidate BFS** in `pickBlockPlacementCell`. Turrets on a coarse tick reusing the
+  spatial hash; cap active turrets/mortars per colony.
 - Raid targeting: per-raid-decision, not per-ant-per-frame.
 
 ## 12. Testing (headless soak)
@@ -251,3 +284,29 @@ monotonically with `mobilizedHp` while nest-HP loss produces negative pulses.
 ## 13. Tuning (post-approval)
 researchFoodRate, techCost[nodeId], turret cost/HP, baffleDepth/turretSpacing bias ranges,
 confidence constants, node ordering, field-struct caps.
+
+## 14. Where things live now (post-refactor map — authoritative for live code)
+
+The sim was split from one ~19,800-line file into 18 modules under `sim/js/`, loaded by ordered
+`<script>` tags in `sim/sim.html` (load order is load-bearing; see DESIGN-SPEC.md §4.3 / deploy
+CACHE-BUST chain). Hook → current location:
+
+| Symbol / hook | Current location |
+|---|---|
+| `col.tech` state, `isTechUnlocked`, `canResearchTech`, `techCostOf`, `techProgressOf` | `sim/js/genome.js` |
+| `stepColonyLearning`, `recordColonyOutcomePulse`, respawn wrapper (calls `seedRespawnTech`) | `sim/js/genome.js` |
+| `raidState`, `endColonyRaid`, `pickRaidTarget`, `getColonyCombatStrength`, `seedRespawnTech` (canonical), `applyBlueprintDiscount` | `sim/js/raid-intel.js` |
+| `pickBlockPlacementCell`, `tunnelableWallCellIdx`, `K_*` block kinds, `isWallKind`, `isSolidStructKind`, `world.fieldMortars[]` | `sim/js/structures.js` |
+| `steerRaiderAnt`, `packAntW`, unit roles | `sim/js/units.js` |
+| `TECH_NODES` / `TECH_BY_ID` registry, `CFG.sim.tech*` knobs, `CFG.sim.structs`, `CFG.sim.units`, `CFG.sim.raidIntel` | `sim/js/config.js` |
+| `ANT_VS` / `ANT_FS` shaders, `uAcidProjs` VFX | `sim/js/shaders.js` (+ `render.js`, `art.js` buffers) |
+| Tech tree / Brain / inspector UI panels | `sim/js/ui.js` |
+| `window.smokeWorld` API export, `stepSim` orchestrators | `sim/js/main.js` |
+| Gallery renderer (extracted from `gallery.html` inline IIFE) | `sim/js/gallery.js` |
+
+**Removed / renamed during the refactor (do not reintroduce):**
+- The `techUnlocked` double-wrapper and two dead aliases (a pheromone-grid wrapper and a
+  generic field-structures alias) were removed (commit `464fee0`). `seedRespawnTech` duality was
+  resolved — the raid-intel.js implementation is the single canonical one, called from genome.js.
+- Field structures are `world.fieldMortars[]` (structures.js), not the older generic field-array
+  name; `myco_lab` is a default building, not a tech node.
