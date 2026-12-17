@@ -622,6 +622,42 @@
     opacity: 0; transition: opacity 0.16s ease, transform 0.16s ease;
   }
   #ui-toast.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* ---------- Mobile / narrow-viewport layout ----------
+     Desktop panels are fixed-width (inspector 440px, events 340px side-by-side at
+     left:464px). On a phone (~412px) that overflows the viewport and pushes the
+     events panel + toggle completely off-screen. These queries make the panels
+     fit: full-width stacked panels, toggles repositioned, and the leaderboard's
+     two-column .lb-main collapsed to one column. */
+  @media (max-width: 820px) {
+    #inspector-panel {
+      width: calc(100vw - 24px);
+      max-width: 440px;
+    }
+    #events-panel {
+      width: calc(100vw - 24px);
+      max-width: 440px;
+    }
+    /* Both open on narrow screens: stack events BELOW colonies instead of side-by-side
+       (side-by-side needs ~804px; at 412px it would run off-screen). */
+    body.colonies-open.events-open #events-toggle { left: 12px; top: 50px; }
+    body.colonies-open.events-open #events-panel { left: 12px; top: 88px; }
+    /* Legacy two-column leaderboard collapses to one column on narrow screens. */
+    .lb-main { flex-direction: column; }
+    .lb-main .lb-col, .lb-main .ev-col { flex: 1 1 auto; width: 100%; }
+  }
+  @media (max-width: 480px) {
+    /* Very narrow: panels span nearly the full width with small margins. */
+    #inspector-panel, #events-panel {
+      width: calc(100vw - 16px);
+      left: 8px;
+    }
+    #inspector { left: 8px; }
+    #inspector-toggle, #events-toggle { left: 8px; }
+    body.colonies-open.events-open #events-toggle { left: 8px; }
+    body.colonies-open.events-open #events-panel { left: 8px; }
+    .ev-list { max-height: 180px; }
+  }
 </style>
 </head>
 <body>
