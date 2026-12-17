@@ -2130,6 +2130,10 @@
     const ax = ant.x, ay = ant.y;
     const carrying = ant.carrying;
     const isWorker = (ant.role !== 'soldier');
+    // Smoke-Sight (proj_smokesight): computed once per colony step and passed in
+    // via col._smokeSeeActive (set by stepColonyAnts) so ants detect food and
+    // pheromones through smoke instead of having the signal suppressed.
+    const colSmokeSee = !!col._smokeSeeActive;
     // 1. Antenna sensing (own return/exit + alarm avoidance + foreign-trail avoidance + food / hub)
     let bestSide = 0;
     const xi0 = ax | 0, yi0 = ay | 0;
@@ -2232,7 +2236,10 @@
       }
 
       const sm = S.smokeAt(sx, sy, ownerVal);
-      if (sm > thresh) val -= (sm - thresh) * 45.0;
+      // Smoke-Sight (proj_smokesight): ants detect food & pheromones THROUGH smoke,
+      // so the smoke occlusion penalty on the antenna sample is skipped when the
+      // tech is researched (food/pher signal is no longer suppressed by smoke).
+      if (sm > thresh && !colSmokeSee) val -= (sm - thresh) * 45.0;
 
       if (!carrying) {
         if (nearFood0 !== -1) {
@@ -2624,6 +2631,18 @@
   function stepColonyAnts(col, dt, cols, rows, thresh, obsDist, obsStrength, warOn, engR) {
     const _tAnt0 = performance.now();
     const A = col.spec;
+    // SMOKE slice 1: Smoke-Trail Adaptation (proj_smoketrails) — per-colony bias
+    // that lets ants navigate through smoke more easily. Implemented as a
+    // tech-unlock flag (K_LEVERS is frozen at 9): raises the obstacle
+    // threshold and lowers the repulsion strength used by the smoke steering
+    // below. No genome lever involved.
+    const smokeNavTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smoketrails'));
+    const smokeSeeTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smokesight'));
+    col._smokeSeeActive = smokeSeeTech; // read by steerForagerAnt (Smoke-Sight)
+    if (smokeNavTech) {
+      thresh = thresh * (S.CFG.sim.smokeNavThresholdMult || 1.5);
+      obsStrength = obsStrength * (S.CFG.sim.smokeNavStrengthMult || 0.55);
+    }
     const foods = S.world.foods;
     const pherCur = col.pher;
     const pherExitCur = col.pherExit;
