@@ -627,35 +627,44 @@
      Desktop panels are fixed-width (inspector 440px, events 340px side-by-side at
      left:464px). On a phone (~412px) that overflows the viewport and pushes the
      events panel + toggle completely off-screen. These queries make the panels
-     fit: full-width stacked panels, toggles repositioned, and the leaderboard's
-     two-column .lb-main collapsed to one column. */
+     fit: full-width panels, events moved to the BOTTOM (so its toggle/panel never
+     cover the top-left leaderboard), and the leaderboard's two-column .lb-main
+     collapsed to one column. */
   @media (max-width: 820px) {
     #inspector-panel {
       width: calc(100vw - 24px);
       max-width: 440px;
     }
-    #events-panel {
-      width: calc(100vw - 24px);
-      max-width: 440px;
+    /* Events toggle + panel move to the BOTTOM on mobile: the desktop position
+       (top:50px left:12px) sits on top of the leaderboard header when colonies is
+       open. Bottom-right keeps them clear of the top-left leaderboard AND the
+       bottom-left perf tracker. */
+    #events-toggle {
+      top: auto; bottom: 12px; left: auto; right: 12px;
     }
-    /* Both open on narrow screens: stack events BELOW colonies instead of side-by-side
-       (side-by-side needs ~804px; at 412px it would run off-screen). */
-    body.colonies-open.events-open #events-toggle { left: 12px; top: 50px; }
-    body.colonies-open.events-open #events-panel { left: 12px; top: 88px; }
+    #events-panel {
+      top: auto; bottom: 52px; left: 12px; right: 12px;
+      width: auto; max-width: 440px;
+    }
+    /* Both open: events stays at the bottom (no side-by-side, which needs ~804px). */
+    body.colonies-open.events-open #events-toggle { top: auto; bottom: 12px; left: auto; right: 12px; }
+    body.colonies-open.events-open #events-panel { top: auto; bottom: 52px; left: 12px; right: 12px; }
     /* Legacy two-column leaderboard collapses to one column on narrow screens. */
     .lb-main { flex-direction: column; }
     .lb-main .lb-col, .lb-main .ev-col { flex: 1 1 auto; width: 100%; }
   }
   @media (max-width: 480px) {
     /* Very narrow: panels span nearly the full width with small margins. */
-    #inspector-panel, #events-panel {
+    #inspector-panel {
       width: calc(100vw - 16px);
       left: 8px;
     }
     #inspector { left: 8px; }
-    #inspector-toggle, #events-toggle { left: 8px; }
-    body.colonies-open.events-open #events-toggle { left: 8px; }
-    body.colonies-open.events-open #events-panel { left: 8px; }
+    #inspector-toggle { left: 8px; }
+    #events-toggle { right: 8px; bottom: 8px; }
+    #events-panel { left: 8px; right: 8px; bottom: 48px; }
+    body.colonies-open.events-open #events-toggle { right: 8px; bottom: 8px; }
+    body.colonies-open.events-open #events-panel { left: 8px; right: 8px; bottom: 48px; }
     .ev-list { max-height: 180px; }
   }
 </style>
