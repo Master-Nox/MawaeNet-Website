@@ -650,6 +650,7 @@
     <button class="tb-btn" data-tool="wall" title="Paint solid impassable walls">Draw wall</button>
     <button class="tb-btn" data-tool="bedrock" title="Paint indestructible bedrock (survives erasure, spider crush, acid, decay)">Bedrock</button>
     <button class="tb-btn" data-tool="erase-wall" title="Erase solid walls">Erase wall</button>
+    <button class="tb-btn" data-tool="erase-bedrock" title="Erase indestructible bedrock">Erase bedrock</button>
     <div class="tb-row">
       <button class="tb-btn" id="btn-place-colony" data-tool="place" title="Click canvas to place colony (max 3)">Place colony</button>
       <button type="button" id="colony-color" title="New colony color" aria-label="New colony color" aria-expanded="false" aria-controls="color-popover"></button>
@@ -685,8 +686,8 @@
     </div>
     <div id="sliders-panel">
       <label class="sl-item">
-        <span class="sl-head"><span>Sim speed</span><span id="val-simSpeed">10.00</span></span>
-        <input type="range" id="slider-simSpeed" min="0" max="20" step="0.5" value="10">
+        <span class="sl-head"><span>Sim speed</span><span id="val-simSpeed">1.00</span></span>
+        <input type="range" id="slider-simSpeed" min="0" max="20" step="0.5" value="1">
       </label>
       <label class="sl-item">
         <span class="sl-head"><span>Pixel size</span><span id="val-pixelSize">6</span></span>
@@ -812,7 +813,7 @@
       naturalFoodWitherFade: 6,// sim-sec shrink/fade animation before a withered node is removed
       pherGain: 0.85,          // pheromone contribution to smoke field
       pherUploadEvery: 2,      // upload pheromone texture every N frames
-      simSpeed: 10.0,          // global time multiplier (sim + smoke drift)
+      simSpeed: 1.0,           // global time multiplier (sim + smoke drift)
       smokeCacheStride: 4,     // coarse smoke eval grid stride in sim cells
       obstacleThreshold: 0.62, // raw pattern density above which smoke acts as a wall
       obstacleSenseDist: 5,    // lookahead distance in sim cells for smoke walls
@@ -977,7 +978,7 @@
       bossSpawnWindow: 600.0,      // sim seconds (~10 min) between natural spawn rolls
       bossSpawnChance: 0.30,       // probability per spawn window
       bossCooldown: 900.0,         // sim seconds (~15 min) cooldown after boss death/despawn
-      bossHp: 3200,                // giant spider HP pool (mature colony defeats with 20-50% losses; immature loses)
+      bossHp: 1600,                // giant spider HP pool (mature colony defeats with 20-50% losses; immature loses)
       bossSpeed: 5.0,              // sim cells/s movement speed
       bossStompRadius: 6.0,        // sim cells: leg stomp AoE radius
       bossStompDamage: 9.0,        // HP dealt to ants on leg stomp (wounds, rarely one-shots full-HP ants)
@@ -15867,6 +15868,56 @@
     wake();
   }
 
+  // Erase-bedrock tool: removes indestructible bedrock cells (the mirror of paintBedrockStroke).
+  function eraseBedrockPx(px, py, radiusCss) {
+    if (!hasWalls) return;
+    const r = Math.max(3, radiusCss);
+    const i0x = Math.max(0, Math.floor((px - r) / size.w * WALL_COLS));
+    const i1x = Math.min(WALL_COLS - 1, Math.ceil((px + r) / size.w * WALL_COLS));
+    const i0y = Math.max(0, Math.floor((1 - (py + r) / size.h) * WALL_ROWS));
+    const i1y = Math.min(WALL_ROWS - 1, Math.ceil((1 - (py - r) / size.h) * WALL_ROWS));
+    const r2 = r * r;
+    let changed = false;
+    for (let iy = i0y; iy <= i1y; iy++) {
+      const pyCss = (1 - (iy + 0.5) / WALL_ROWS) * size.h;
+      const dy = pyCss - py;
+      for (let ix = i0x; ix <= i1x; ix++) {
+        const pxCss = (ix + 0.5) / WALL_COLS * size.w;
+        const dx = pxCss - px;
+        if (dx * dx + dy * dy <= r2) {
+          const idx = iy * WALL_COLS + ix;
+          if (bedrockGrid[idx]) {
+            bedrockGrid[idx] = 0;
+            wallGrid[idx] = 0;
+            wallCount--;
+            wallOwner[idx] = 0;
+            wallHp[idx] = 0;
+            _claimedWalls.delete(idx);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (changed) {
+      hasWalls = wallCount > 0;
+      wallDirty = true;
+      _wallBboxDirty = true;
+      _solidCoarseDirty = true;
+      updateWallSimBounds();
+    }
+  }
+
+  function eraseBedrockStroke(fromX, fromY, toX, toY) {
+    const r = CFG.sim.brushRadiusCells * world.cellSize * 0.75;
+    const dist = Math.hypot(toX - fromX, toY - fromY);
+    const steps = Math.max(1, Math.ceil(dist / Math.max(2, r * 0.35)));
+    for (let s = 0; s <= steps; s++) {
+      eraseBedrockPx(fromX + (toX - fromX) * (s / steps),
+                     fromY + (toY - fromY) * (s / steps), r);
+    }
+    wake();
+  }
+
   let foodStrokeActive = false;
   let lastFoodPxX = 0, lastFoodPxY = 0;
 
@@ -16246,6 +16297,7 @@
     else if (activeTool === 'wall') paintWallStroke(fromX, fromY, toX, toY);
     else if (activeTool === 'bedrock') paintBedrockStroke(fromX, fromY, toX, toY);
     else if (activeTool === 'erase-wall') eraseWallStroke(fromX, fromY, toX, toY);
+    else if (activeTool === 'erase-bedrock') eraseBedrockStroke(fromX, fromY, toX, toY);
   }
 
   // ============================================================== INSPECTOR =
@@ -17184,6 +17236,8 @@
     eraseStroke,
     paintWallStroke,
     eraseWallStroke,
+    paintBedrockStroke,
+    eraseBedrockStroke,
     paintFoodStroke,
     placeFoodAtPx,
     pendingRespawns,
