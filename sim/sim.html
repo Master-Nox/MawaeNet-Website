@@ -23,7 +23,11 @@
   html, body { height: 100%; margin: 0; background: #150411; overflow: hidden; }
   /* the effect fills the viewport; put your page content in a layer above it */
   #smoke { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
-  #smoke canvas { width: 100%; height: 100%; display: block; }
+  /* Canvas is the touch hit-target for the sim: pointer-events:auto re-enables
+     it under the pointer-events:none host, and touch-action:none stops the
+     browser from stealing drag/pinch gestures (which fired pointercancel and
+     killed mobile panning). UI panels stay touch-action:auto so they scroll. */
+  #smoke canvas { width: 100%; height: 100%; display: block; pointer-events: auto; touch-action: none; }
   .overlay {
     position: relative; z-index: 1; height: 100%;
     display: grid; place-content: center; gap: 12px; text-align: center;
@@ -17862,6 +17866,11 @@
   let panStartCamX = 0, panStartCamY = 0;
   let panIsInspectClick = false;
   let spaceHeld = false;
+  // Two-finger pinch-zoom (touch). activePointers tracks in-flight touch/mouse
+  // pointers so a second finger can upgrade a pan into a pinch.
+  const activePointers = new Map();
+  let pinching = false;
+  let pinchStartDist = 0, pinchStartZoom = 1;
 
   function isUiTarget(target) {
     return !!(target && target.closest && (target.closest('#toolbar') || target.closest('#inspector') || target.closest('#perf-tracker')));
@@ -17930,6 +17939,27 @@
 
   window.addEventListener('pointermove', (e) => {
     trackPointer(e);
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: pointer.x, y: pointer.y });
+    }
+    if (pinching && activePointers.size >= 2) {
+      const pts = [...activePointers.values()];
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      // Zoom around the pinch midpoint, keeping the world point under it fixed.
+      const targetZoom = clampNum(pinchStartZoom * (dist / pinchStartDist), CAM_MIN_ZOOM, CAM_MAX_ZOOM);
+      if (Math.abs(targetZoom - cam.zoom) > 1e-6) {
+        const wx = (midX - size.w * 0.5) / cam.zoom + cam.x;
+        const wy = (midY - size.h * 0.5) / cam.zoom + cam.y;
+        cam.zoom = targetZoom;
+        cam.x = wx - (midX - size.w * 0.5) / cam.zoom;
+        cam.y = wy - (midY - size.h * 0.5) / cam.zoom;
+        updateCamReadout();
+        wake();
+      }
+      return;
+    }
     if (panning) {
       const dx = pointer.x - panStartX;
       const dy = pointer.y - panStartY;
@@ -17961,6 +17991,21 @@
     if (isUiTarget(e.target)) return;
     trackPointer(e);
     if (!pointer.inside) return;
+    // Track in-flight pointers so a second finger can upgrade to a pinch-zoom.
+    activePointers.set(e.pointerId, { x: pointer.x, y: pointer.y });
+    if (activePointers.size === 2 && e.pointerType !== 'mouse') {
+      // Second touch finger: upgrade the current pan into a pinch-zoom.
+      const pts = [...activePointers.values()];
+      pinching = true;
+      panning = false;
+      panMoved = true; // suppress the inspect-on-tap that the pan would otherwise allow
+      painting = false;
+      pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      pinchStartZoom = cam.zoom;
+      if (inspector.following) { inspector.following = false; refreshInspectorDom(false); }
+      wake();
+      return;
+    }
     // Middle-drag or Space+left-drag pans regardless of active tool
     const isMiddle = (e.pointerType === 'mouse' && e.button === 1);
     const isLeft = (e.pointerType !== 'mouse' || e.button === 0);
@@ -17998,7 +18043,22 @@
     applyToolStroke(wx, wy, wx, wy);
     wake();
   }, { passive: false });
+  function endPointerGesture() {
+    panning = false;
+    panMoved = false;
+    panIsInspectClick = false;
+    pinching = false;
+    painting = false;
+    foodStrokeActive = false;
+    document.body.classList.remove('cam-panning');
+  }
   window.addEventListener('pointerup', (e) => {
+    activePointers.delete(e.pointerId);
+    if (pinching) {
+      // Dropping below two fingers ends the pinch; keep the new zoom.
+      if (activePointers.size < 2) { pinching = false; }
+      return;
+    }
     if (panning) {
       const shouldInspect = panIsInspectClick && !panMoved;
       panning = false;
@@ -18012,6 +18072,14 @@
     }
     painting = false;
     foodStrokeActive = false;
+    if (e.pointerType !== 'mouse') pointer.inside = false;
+  }, { passive: true });
+  // Browser-steered gestures (scroll/zoom takeover) fire pointercancel: reset all
+  // pan/pinch state so a cancelled touch never leaves the camera stuck.
+  window.addEventListener('pointercancel', (e) => {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) pinching = false;
+    if (activePointers.size === 0) endPointerGesture();
     if (e.pointerType !== 'mouse') pointer.inside = false;
   }, { passive: true });
   document.documentElement.addEventListener('pointerleave', () => { pointer.inside = false; });
@@ -19055,16 +19123,47 @@
     }
 
     let fbPanning = false, fbPanX = 0, fbPanY = 0, fbStartCamX = 0, fbStartCamY = 0;
+    const fbPointers = new Map();
+    let fbPinching = false, fbPinchStartDist = 0, fbPinchStartZoom = 1;
     window.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
       const rect = host.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      fbPointers.set(e.pointerId, { x: px, y: py });
+      if (fbPointers.size === 2 && e.pointerType !== 'mouse') {
+        const pts = [...fbPointers.values()];
+        fbPinching = true;
+        fbPanning = false;
+        fbPinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        fbPinchStartZoom = fbCam.zoom;
+        return;
+      }
       fbPanning = true;
-      fbPanX = e.clientX - rect.left;
-      fbPanY = e.clientY - rect.top;
+      fbPanX = px;
+      fbPanY = py;
       fbStartCamX = fbCam.x;
       fbStartCamY = fbCam.y;
     }, { passive: true });
     window.addEventListener('pointermove', (e) => {
+      if (fbPointers.has(e.pointerId)) {
+        const rect = host.getBoundingClientRect();
+        fbPointers.set(e.pointerId, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+      }
+      if (fbPinching && fbPointers.size >= 2) {
+        const pts = [...fbPointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        const midX = (pts[0].x + pts[1].x) * 0.5, midY = (pts[0].y + pts[1].y) * 0.5;
+        const targetZoom = clampNum(fbPinchStartZoom * (dist / fbPinchStartDist), FB_MIN_ZOOM, FB_MAX_ZOOM);
+        if (Math.abs(targetZoom - fbCam.zoom) > 1e-6) {
+          const wx = (midX - size.w * 0.5) / fbCam.zoom + fbCam.x;
+          const wy = (midY - size.h * 0.5) / fbCam.zoom + fbCam.y;
+          fbCam.zoom = targetZoom;
+          fbCam.x = wx - (midX - size.w * 0.5) / fbCam.zoom;
+          fbCam.y = wy - (midY - size.h * 0.5) / fbCam.zoom;
+          render(t);
+        }
+        return;
+      }
       if (!fbPanning) return;
       const rect = host.getBoundingClientRect();
       const px = e.clientX - rect.left;
@@ -19073,7 +19172,16 @@
       fbCam.y = fbStartCamY - (py - fbPanY) / fbCam.zoom;
       render(t);
     }, { passive: true });
-    window.addEventListener('pointerup', () => { fbPanning = false; }, { passive: true });
+    window.addEventListener('pointerup', (e) => {
+      fbPointers.delete(e.pointerId);
+      if (fbPointers.size < 2) fbPinching = false;
+      if (fbPointers.size === 0) fbPanning = false;
+    }, { passive: true });
+    window.addEventListener('pointercancel', (e) => {
+      fbPointers.delete(e.pointerId);
+      if (fbPointers.size < 2) fbPinching = false;
+      if (fbPointers.size === 0) fbPanning = false;
+    }, { passive: true });
     window.addEventListener('wheel', (e) => {
       e.preventDefault();
       const rect = host.getBoundingClientRect();
