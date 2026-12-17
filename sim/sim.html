@@ -2920,16 +2920,34 @@
   const blockTex = gl.createTexture();
   let blockTexBytes = null;
   let blockTexDirty = true;
+  let _blockGridVer = 0;
+  function markBlockGridDirty() {
+    blockTexDirty = true;
+    _blockGridVer++;
+  }
   function packBlockTexBytes() {
     const N = world.cols * world.rows;
     if (!blockTexBytes || blockTexBytes.length !== N * 2) {
       blockTexBytes = new Uint8Array(N * 2);
+    } else {
+      blockTexBytes.fill(0);
     }
     const bg = world.blockGrid;
     const bk = world.blockKind;
-    for (let i = 0; i < N; i++) {
-      blockTexBytes[i << 1] = bg[i];
-      blockTexBytes[(i << 1) | 1] = bk ? bk[i] : 0;
+    const out = blockTexBytes;
+    for (let ci = 0; ci < colonies.length; ci++) {
+      for (const idx of colonies[ci].blockCells) {
+        const o = idx << 1;
+        out[o] = bg[idx];
+        out[o | 1] = bk ? bk[idx] : 0;
+      }
+    }
+    if (world.neutralCells && world.neutralCells.size > 0) {
+      for (const idx of world.neutralCells) {
+        const o = idx << 1;
+        out[o] = bg[idx];
+        out[o | 1] = bk ? bk[idx] : 0;
+      }
     }
   }
   function allocBlockTex(cols, rows) {
@@ -2946,6 +2964,7 @@
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, cols, rows, 0, gl.RG, gl.UNSIGNED_BYTE, null);
     }
     blockTexDirty = false;
+    _blockGridVer++;
   }
   function uploadBlockTex() {
     if (!world.blockGrid) return;
@@ -3060,9 +3079,16 @@
   let wallMaxHp = 40;
   // Claimed user-wall cells (wallOwner[i] > 0), maintained alongside wallOwner.
   const _claimedWalls = new Set();
+  // Coarse 8x8 block count of unclaimed non-bedrock user-wall cells (accelerates stepWallClaims Pass 1)
+  const WALL_CLAIM_BSHIFT = 3;
+  const WALL_CLAIM_BW = WALL_COLS >> WALL_CLAIM_BSHIFT;
+  const WALL_CLAIM_BH = WALL_ROWS >> WALL_CLAIM_BSHIFT;
+  const _unclaimedWallCoarse = new Uint8Array(WALL_CLAIM_BW * WALL_CLAIM_BH);
+  let _unclaimedWallTotal = 0;
+  let _unclaimedWallDirty = true;
   // Combined user-wall + ant-built-wall occupancy mask in WALL_COLS x WALL_ROWS space
   const combinedWallGrid = new Uint8Array(WALL_COLS * WALL_ROWS);
-  // Wall deflection/proximity/wake field (RGBA8, viewport space, rebuilt only when wallDirty/wallFlowDirty):
+  // Wall deflection/proximity/wake field (RGBA8, viewport space, rebuilt only when wallFlowDirty):
   // R,G = deflection vector (127 = 0.0 exact), B = proximity density, A = downwind wake
   const wallFlowTex = gl.createTexture();
   const wallBlurA = new Float32Array(WALL_COLS * WALL_ROWS);
@@ -3070,6 +3096,11 @@
   const wallWakeA = new Float32Array(WALL_COLS * WALL_ROWS);
   const wallWakeB = new Float32Array(WALL_COLS * WALL_ROWS);
   const wallFlowBytes = new Uint8Array(WALL_COLS * WALL_ROWS * 4);
+  const wallFlowBytes32 = new Uint32Array(wallFlowBytes.buffer);
+  const _wallFlowNeutral32 = (() => {
+    const tmp = new Uint8Array([127, 127, 0, 0]);
+    return new Uint32Array(tmp.buffer)[0];
+  })();
   const wallInkMask = new Uint8Array(INK_COLS * INK_ROWS);
   let wallInkMaskAspect = 0;
   let wallDirty = false;
@@ -3082,13 +3113,28 @@
   // A = damaged flag (hp > 0 and < max). Bedrock renders near-black; claimed walls tint toward
   // the colony color; damaged claimed walls get a red damage tint.
   const wallTexBytes = new Uint8Array(WALL_COLS * WALL_ROWS * 4);
+  const wallTexBytes32 = new Uint32Array(wallTexBytes.buffer);
   function packWallTexBytes() {
-    for (let i = 0, o = 0; i < wallGrid.length; i++, o += 4) {
-      const w = wallGrid[i];
-      wallTexBytes[o] = w;
-      wallTexBytes[o + 1] = w ? bedrockGrid[i] : 0;
-      wallTexBytes[o + 2] = w ? wallOwner[i] : 0;
-      wallTexBytes[o + 3] = (w && !bedrockGrid[i] && wallHp[i] > 0 && wallHp[i] < wallMaxHp - 0.1) ? 255 : 0;
+    if (!hasWalls) {
+      wallTexBytes32.fill(0);
+      return;
+    }
+    const N = wallGrid.length;
+    const wg = wallGrid, bg = bedrockGrid, wo = wallOwner, wh = wallHp;
+    const out = wallTexBytes, out32 = wallTexBytes32;
+    const maxHpLim = wallMaxHp - 0.1;
+    for (let i = 0; i < N; i++) {
+      const w = wg[i];
+      if (!w) {
+        out32[i] = 0;
+        continue;
+      }
+      const o = i << 2;
+      const b = bg[i];
+      out[o] = w;
+      out[o + 1] = b;
+      out[o + 2] = wo[i];
+      out[o + 3] = (!b && wh[i] > 0 && wh[i] < maxHpLim) ? 255 : 0;
     }
   }
   function allocWallTex() {
@@ -3101,13 +3147,7 @@
     packWallTexBytes();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_COLS, WALL_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, wallTexBytes);
 
-    for (let i = 0; i < WALL_COLS * WALL_ROWS; i++) {
-      const o = i << 2;
-      wallFlowBytes[o] = 127;
-      wallFlowBytes[o + 1] = 127;
-      wallFlowBytes[o + 2] = 0;
-      wallFlowBytes[o + 3] = 0;
-    }
+    wallFlowBytes32.fill(_wallFlowNeutral32);
     gl.bindTexture(gl.TEXTURE_2D, wallFlowTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -3162,31 +3202,47 @@
     if (antWallCount > 0 && world.blockKind && size.w > 0 && size.h > 0) {
       const cols = world.cols;
       const cellSize = world.cellSize;
-      const invW = 1 / size.w;
-      const invH = 1 / size.h;
+      const sxWall = (cellSize / size.w) * WALL_COLS;
+      const syWall = (cellSize / size.h) * WALL_ROWS;
       const bk = world.blockKind;
-      const stampWallCell = (idx) => {
-        if (bk[idx] !== 1) return;
-        const bx = idx % cols;
-        const by = (idx / cols) | 0;
-        const u0 = clampNum((bx * cellSize) * invW, 0, 1);
-        const u1 = clampNum(((bx + 1) * cellSize) * invW, 0, 1);
-        const v0 = clampNum((by * cellSize) * invH, 0, 1);
-        const v1 = clampNum(((by + 1) * cellSize) * invH, 0, 1);
-        const ix0 = Math.max(0, Math.floor(u0 * WALL_COLS));
-        const ix1 = Math.min(WALL_COLS - 1, Math.max(ix0, Math.ceil(u1 * WALL_COLS)));
-        const iy0 = Math.max(0, Math.floor(v0 * WALL_ROWS));
-        const iy1 = Math.min(WALL_ROWS - 1, Math.max(iy0, Math.ceil(v1 * WALL_ROWS)));
-        for (let iy = iy0; iy <= iy1; iy++) {
-          const row = iy * WALL_COLS;
-          for (let ix = ix0; ix <= ix1; ix++) combinedWallGrid[row + ix] = 255;
+      const wColsM1 = WALL_COLS - 1, wRowsM1 = WALL_ROWS - 1;
+      for (let ci = 0; ci < colonies.length; ci++) {
+        for (const idx of colonies[ci].blockCells) {
+          if (bk[idx] !== 1) continue;
+          const bx = idx % cols;
+          const by = (idx / cols) | 0;
+          let ix0 = Math.floor(bx * sxWall);
+          if (ix0 < 0) ix0 = 0; else if (ix0 > wColsM1) ix0 = wColsM1;
+          let ix1 = Math.ceil((bx + 1) * sxWall);
+          if (ix1 < ix0) ix1 = ix0; else if (ix1 > wColsM1) ix1 = wColsM1;
+          let iy0 = Math.floor(by * syWall);
+          if (iy0 < 0) iy0 = 0; else if (iy0 > wRowsM1) iy0 = wRowsM1;
+          let iy1 = Math.ceil((by + 1) * syWall);
+          if (iy1 < iy0) iy1 = iy0; else if (iy1 > wRowsM1) iy1 = wRowsM1;
+          for (let iy = iy0; iy <= iy1; iy++) {
+            const row = iy * WALL_COLS;
+            for (let ix = ix0; ix <= ix1; ix++) combinedWallGrid[row + ix] = 255;
+          }
         }
-      };
-      for (const col of colonies) {
-        for (const idx of col.blockCells) stampWallCell(idx);
       }
       if (world.neutralCells && world.neutralCells.size > 0) {
-        for (const idx of world.neutralCells) stampWallCell(idx);
+        for (const idx of world.neutralCells) {
+          if (bk[idx] !== 1) continue;
+          const bx = idx % cols;
+          const by = (idx / cols) | 0;
+          let ix0 = Math.floor(bx * sxWall);
+          if (ix0 < 0) ix0 = 0; else if (ix0 > wColsM1) ix0 = wColsM1;
+          let ix1 = Math.ceil((bx + 1) * sxWall);
+          if (ix1 < ix0) ix1 = ix0; else if (ix1 > wColsM1) ix1 = wColsM1;
+          let iy0 = Math.floor(by * syWall);
+          if (iy0 < 0) iy0 = 0; else if (iy0 > wRowsM1) iy0 = wRowsM1;
+          let iy1 = Math.ceil((by + 1) * syWall);
+          if (iy1 < iy0) iy1 = iy0; else if (iy1 > wRowsM1) iy1 = wRowsM1;
+          for (let iy = iy0; iy <= iy1; iy++) {
+            const row = iy * WALL_COLS;
+            for (let ix = ix0; ix <= ix1; ix++) combinedWallGrid[row + ix] = 255;
+          }
+        }
       }
     }
   }
@@ -3242,13 +3298,7 @@
     const N = WALL_COLS * WALL_ROWS;
     const anyWalls = hasWalls || antWallCount > 0;
     if (!anyWalls) {
-      for (let i = 0; i < N; i++) {
-        const o = i << 2;
-        wallFlowBytes[o] = 127;
-        wallFlowBytes[o + 1] = 127;
-        wallFlowBytes[o + 2] = 0;
-        wallFlowBytes[o + 3] = 0;
-      }
+      wallFlowBytes32.fill(_wallFlowNeutral32);
       wallInkMask.fill(0);
       wallInkMaskAspect = 0;
       gl.bindTexture(gl.TEXTURE_2D, wallFlowTex);
@@ -3347,9 +3397,8 @@
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     packWallTexBytes();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_COLS, WALL_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, wallTexBytes);
-    _perf.wallsMs += performance.now() - _twu0;
-    rebuildWallFlow();
     wallDirty = false;
+    _perf.wallsMs += performance.now() - _twu0;
   }
 
   let _wallSimScaleX = 1, _wallSimScaleY = 1;
@@ -3445,6 +3494,8 @@
     const i1y = Math.min(WALL_ROWS - 1, Math.ceil((1 - (py - r) / size.h) * WALL_ROWS));
     const r2 = r * r;
     const asBedrock = (kind === 1);
+    let addedWall = false;
+    let changedTex = false;
     for (let iy = i0y; iy <= i1y; iy++) {
       const pyCss = (1 - (iy + 0.5) / WALL_ROWS) * size.h;
       const dy = pyCss - py;
@@ -3457,6 +3508,8 @@
           if (!wallGrid[idx]) {
             wallGrid[idx] = 255;
             wallCount++;
+            addedWall = true;
+            changedTex = true;
             if (ix < _wallMinIx) _wallMinIx = ix;
             if (ix > _wallMaxIx) _wallMaxIx = ix;
             if (iy < _wallMinIy) _wallMinIy = iy;
@@ -3464,17 +3517,23 @@
           }
           if (asBedrock) {
             // Repainting a cell as bedrock: indestructible; clear any claim/HP.
-            bedrockGrid[idx] = 1;
-            if (wallOwner[idx]) { wallOwner[idx] = 0; _claimedWalls.delete(idx); }
-            wallHp[idx] = 0;
+            if (!bedrockGrid[idx]) { bedrockGrid[idx] = 1; changedTex = true; }
+            if (wallOwner[idx]) { wallOwner[idx] = 0; _claimedWalls.delete(idx); changedTex = true; }
+            if (wallHp[idx]) { wallHp[idx] = 0; changedTex = true; }
           }
         }
       }
     }
     hasWalls = wallCount > 0;
-    wallDirty = true;
-    _solidCoarseDirty = true;
-    updateWallSimBounds();
+    if (changedTex) {
+      wallDirty = true;
+      _unclaimedWallDirty = true;
+    }
+    if (addedWall) {
+      wallFlowDirty = true;
+      _solidCoarseDirty = true;
+      updateWallSimBounds();
+    }
   }
 
   function eraseWallPx(px, py, radiusCss) {
@@ -3509,6 +3568,8 @@
     if (changed) {
       hasWalls = wallCount > 0;
       wallDirty = true;
+      wallFlowDirty = true;
+      _unclaimedWallDirty = true;
       _wallBboxDirty = true;
       _solidCoarseDirty = true;
       updateWallSimBounds();
@@ -3586,6 +3647,20 @@
     }
     updateInkUvBounds();
   }
+  // Active erase-mask bounding box in grid coords (accelerates regrowErase)
+  let _eraseBboxValid = false;
+  let _eraseMinGx = 0, _eraseMaxGx = INK_COLS - 1, _eraseMinGy = 0, _eraseMaxGy = INK_ROWS - 1;
+  function expandEraseBbox(x0, x1, y0, y1) {
+    if (!_eraseBboxValid) {
+      _eraseMinGx = x0; _eraseMaxGx = x1; _eraseMinGy = y0; _eraseMaxGy = y1;
+      _eraseBboxValid = true;
+    } else {
+      if (x0 < _eraseMinGx) _eraseMinGx = x0;
+      if (x1 > _eraseMaxGx) _eraseMaxGx = x1;
+      if (y0 < _eraseMinGy) _eraseMinGy = y0;
+      if (y1 > _eraseMaxGy) _eraseMaxGy = y1;
+    }
+  }
   // Flow-potential cache for advectInk (avoids re-evaluating ~1000 patternCpu/frame while wave drift < 0.0008 UV)
   let _flowCacheValid = false;
   let _flowCacheTime = -1e9, _flowCacheAspect = 0, _flowCacheScale = 0;
@@ -3654,6 +3729,7 @@
     }
     hasErase = true;
     _inkTexEraseDirty = true;
+    expandEraseBbox(i0x, i1x, i0y, i1y);
   }
 
   // Slow edge-biased relaxation of eraseGrid so native smoke naturally regrows
@@ -3662,20 +3738,35 @@
     if (!hasErase) return false;
     const rate = CFG.sim.eraseRegrow;
     if (!(rate > 0)) return false;
-    const N = eraseGrid.length;
+    const ex0 = _eraseBboxValid ? _eraseMinGx : 0;
+    const ex1 = _eraseBboxValid ? _eraseMaxGx : (INK_COLS - 1);
+    const ey0 = _eraseBboxValid ? _eraseMinGy : 0;
+    const ey1 = _eraseBboxValid ? _eraseMaxGy : (INK_ROWS - 1);
     let any = false;
-    for (let i = 0; i < N; i++) {
-      const v = eraseGrid[i];
-      if (v > 0) { any = true; break; }
-      else if (v !== 0) eraseGrid[i] = 0;
+    for (let gy = ey0; gy <= ey1 && !any; gy++) {
+      const row = gy * INK_COLS;
+      for (let gx = ex0; gx <= ex1; gx++) {
+        const v = eraseGrid[row + gx];
+        if (v > 0) { any = true; break; }
+        else if (v !== 0) eraseGrid[row + gx] = 0;
+      }
     }
-    if (!any) { hasErase = false; _inkTexEraseDirty = true; return false; }
-    eraseScratch.set(eraseGrid);
-    for (let gy = 0; gy < INK_ROWS; gy++) {
+    if (!any) { hasErase = false; _eraseBboxValid = false; _inkTexEraseDirty = true; return false; }
+    // Copy padded bbox [cX0..cX1, cY0..cY1] into eraseScratch so 4-neighbor reads match full-grid copy exactly
+    const cX0 = ex0 > 0 ? ex0 - 1 : 0;
+    const cX1 = ex1 < INK_COLS - 1 ? ex1 + 1 : (INK_COLS - 1);
+    const cY0 = ey0 > 0 ? ey0 - 1 : 0;
+    const cY1 = ey1 < INK_ROWS - 1 ? ey1 + 1 : (INK_ROWS - 1);
+    for (let gy = cY0; gy <= cY1; gy++) {
+      const row = gy * INK_COLS;
+      eraseScratch.set(eraseGrid.subarray(row + cX0, row + cX1 + 1), row + cX0);
+    }
+    let nextMinGx = INK_COLS, nextMaxGx = -1, nextMinGy = INK_ROWS, nextMaxGy = -1;
+    for (let gy = ey0; gy <= ey1; gy++) {
       const row = gy * INK_COLS;
       const rowU = (gy > 0 ? gy - 1 : gy) * INK_COLS;
       const rowD = (gy < INK_ROWS - 1 ? gy + 1 : gy) * INK_COLS;
-      for (let gx = 0; gx < INK_COLS; gx++) {
+      for (let gx = ex0; gx <= ex1; gx++) {
         const i = row + gx;
         const v = eraseScratch[i];
         if (!(v > 0)) { if (v !== 0) eraseGrid[i] = 0; continue; }
@@ -3685,10 +3776,26 @@
           eraseScratch[rowU + gx] +
           eraseScratch[rowD + gx]
         );
-        const edgeBoost = Math.max(0, 1 - avgNb);
+        const edgeBoost = avgNb < 1 ? (1 - avgNb) : 0;
         const next = v - rate * (0.55 + 0.65 * edgeBoost) * dt;
-        eraseGrid[i] = next > 1e-4 ? next : 0;
+        if (next > 1e-4) {
+          eraseGrid[i] = next;
+          if (gx < nextMinGx) nextMinGx = gx;
+          if (gx > nextMaxGx) nextMaxGx = gx;
+          if (gy < nextMinGy) nextMinGy = gy;
+          if (gy > nextMaxGy) nextMaxGy = gy;
+        } else {
+          eraseGrid[i] = 0;
+        }
       }
+    }
+    if (nextMaxGx < nextMinGx) {
+      hasErase = false;
+      _eraseBboxValid = false;
+    } else {
+      _eraseMinGx = nextMinGx; _eraseMaxGx = nextMaxGx;
+      _eraseMinGy = nextMinGy; _eraseMaxGy = nextMaxGy;
+      _eraseBboxValid = true;
     }
     _inkTexEraseDirty = true;
     return true;
@@ -3740,7 +3847,7 @@
   function advectInk(dt) {
     if (!hasInk) return false;
     if (wallDirty) uploadWallTex();
-    else if (wallFlowDirty) rebuildWallFlow();
+    if (wallFlowDirty) rebuildWallFlow();
     const anyWalls = hasWalls || antWallCount > 0;
     const aspect = size.w / Math.max(1, size.h);
     if (anyWalls && Math.abs(wallInkMaskAspect - aspect) > 1e-4) {
@@ -3884,16 +3991,19 @@
           continue;
         }
         // Only skip cells whose reachable upstream neighborhood (<= 1.2 cols, <= 0.7 rows) is empty
-        const x0n = gx > 1 ? gx - 2 : 0;
-        const x1n = gx < INK_COLS - 2 ? gx + 2 : INK_COLS - 1;
-        let near = false;
-        for (let yy = y0n; yy <= y1n && !near; yy++) {
-          const row = yy * INK_COLS;
-          for (let xx = x0n; xx <= x1n; xx++) {
-            if (inkGrid[row + xx] > 0) { near = true; break; }
+        // Fast-path: interior ink cells (inkGrid[i] > 0) skip the 3x5 scan immediately.
+        if (!(inkGrid[i] > 0)) {
+          const x0n = gx > 1 ? gx - 2 : 0;
+          const x1n = gx < INK_COLS - 2 ? gx + 2 : INK_COLS - 1;
+          let near = false;
+          for (let yy = y0n; yy <= y1n && !near; yy++) {
+            const row = yy * INK_COLS;
+            for (let xx = x0n; xx <= x1n; xx++) {
+              if (inkGrid[row + xx] > 0) { near = true; break; }
+            }
           }
+          if (!near) { continue; }
         }
-        if (!near) { continue; }
         const u0 = (gx + 0.5) * invInkCols;
         const fgx = u0 * fColMax;
         const fxA = Math.min(fColMax - 1, fgx | 0);
@@ -3911,8 +4021,10 @@
           const sc = maxStep / Math.sqrt(mag2);
           du *= sc; dv *= sc;
         }
-        const u = clampNum(u0 - du, 0, 1);
-        const v = clampNum(v0 - dv, 0, 1);
+        let u = u0 - du;
+        if (u < 0) u = 0; else if (u > 1) u = 1;
+        let v = v0 - dv;
+        if (v < 0) v = 0; else if (v > 1) v = 1;
         let val;
         if (anyWalls) {
           if (!segmentHitsWall(u0, v0, u, v)) {
@@ -4664,8 +4776,9 @@
     // Owned farms add high raid value (black farms weighted highest)
     const wNorm = Math.max(1.0, CFG.sim.farmRaidWeightNormal ?? 2.2);
     const wBlack = Math.max(wNorm, CFG.sim.farmRaidWeightBlack ?? 5.0);
-    for (let fi = 0; fi < world.farms.length; fi++) {
-      const fm = world.farms[fi];
+    const ownFarms = targetCol._ownedFarms || world.farms;
+    for (let fi = 0; fi < ownFarms.length; fi++) {
+      const fm = ownFarms[fi];
       if (fm.ownerColId !== targetCol.id || fm.hp <= 0) continue;
       if (fm.isBlack) {
         wealth += (fm.pool * (fm.foodValue || 2.0) + 90) * wBlack;
@@ -4676,12 +4789,14 @@
     return wealth;
   }
   function pickBestEnemyFarmForRaid(targetCol, refX, refY) {
-    if (!targetCol || world.farms.length === 0) return null;
+    if (!targetCol) return null;
+    const ownFarms = targetCol._ownedFarms || world.farms;
+    if (ownFarms.length === 0) return null;
     const wNorm = Math.max(1.0, CFG.sim.farmRaidWeightNormal ?? 2.2);
     const wBlack = Math.max(wNorm, CFG.sim.farmRaidWeightBlack ?? 5.0);
     let bestFm = null, bestScore = -Infinity;
-    for (let fi = 0; fi < world.farms.length; fi++) {
-      const fm = world.farms[fi];
+    for (let fi = 0; fi < ownFarms.length; fi++) {
+      const fm = ownFarms[fi];
       if (fm.ownerColId !== targetCol.id || fm.hp <= 0) continue;
       const weight = fm.isBlack ? wBlack : wNorm;
       const poolBonus = 1.0 + (fm.pool * (fm.foodValue || 1.0)) * 0.04;
@@ -4771,11 +4886,12 @@
     const structCheckR = Math.max(2.5, (CFG.sim.structureAttackRadius || 1.2) + 1.5);
     if (hasOwnStructureWithin(col, tgt.x, tgt.y, structCheckR)) return true;
     // Also exempt enemies actively threatening an owned farm
-    if (world.farms.length > 0) {
+    const ownFarms = col._ownedFarms || world.farms;
+    if (ownFarms.length > 0) {
       const fgR = Math.max(3.0, CFG.sim.farmGuardRadius ?? 8.0);
       const fgR2 = fgR * fgR;
-      for (let fi = 0; fi < world.farms.length; fi++) {
-        const fm = world.farms[fi];
+      for (let fi = 0; fi < ownFarms.length; fi++) {
+        const fm = ownFarms[fi];
         if (fm.ownerColId !== col.id || fm.hp <= 0) continue;
         const fdx = tgt.x - fm.x, fdy = tgt.y - fm.y;
         if (fdx * fdx + fdy * fdy <= fgR2) return true;
@@ -5021,6 +5137,8 @@
   let _solidCoarse = null;
   let _solidCoarseW = 0, _solidCoarseH = 0, _solidCoarseCols = 0, _solidCoarseRows = 0;
   let _solidCoarseDirty = true;
+  // Tight sim-cell bounding box of ant-built walls (kind === 1) for O(1) tunneling reject
+  let _antWallMinX = 1e9, _antWallMaxX = -1, _antWallMinY = 1e9, _antWallMaxY = -1;
   function ensureSolidCoarse() {
     const cols = world.cols, rows = world.rows;
     if (cols <= 0 || rows <= 0) return;
@@ -5033,6 +5151,7 @@
     }
     _solidCoarseW = cw; _solidCoarseH = ch;
     _solidCoarseCols = cols; _solidCoarseRows = rows;
+    _antWallMinX = cols; _antWallMaxX = -1; _antWallMinY = rows; _antWallMaxY = -1;
     const sc = _solidCoarse;
     const cwM1 = cw - 1, chM1 = ch - 1;
     if ((antWallCount > 0 || antGateCount > 0) && world.blockKind) {
@@ -5042,6 +5161,12 @@
           const k = bk[idx];
           if (k !== 1 && k !== 2) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
+          if (k === 1) {
+            if (bx < _antWallMinX) _antWallMinX = bx;
+            if (bx > _antWallMaxX) _antWallMaxX = bx;
+            if (by < _antWallMinY) _antWallMinY = by;
+            if (by > _antWallMaxY) _antWallMaxY = by;
+          }
           let x0 = (bx - 2) >> 2; if (x0 < 0) x0 = 0;
           let x1 = (bx + 2) >> 2; if (x1 > cwM1) x1 = cwM1;
           let y0 = (by - 2) >> 2; if (y0 < 0) y0 = 0;
@@ -5057,6 +5182,12 @@
           const k = bk[idx];
           if (k !== 1 && k !== 2) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
+          if (k === 1) {
+            if (bx < _antWallMinX) _antWallMinX = bx;
+            if (bx > _antWallMaxX) _antWallMaxX = bx;
+            if (by < _antWallMinY) _antWallMinY = by;
+            if (by > _antWallMaxY) _antWallMaxY = by;
+          }
           let x0 = (bx - 2) >> 2; if (x0 < 0) x0 = 0;
           let x1 = (bx + 2) >> 2; if (x1 > cwM1) x1 = cwM1;
           let y0 = (by - 2) >> 2; if (y0 < 0) y0 = 0;
@@ -6178,7 +6309,7 @@
       if (col.gateDeficit > 0) col.gateDeficit--;
     }
     if (isWallToGate || isWallToTendril) _solidCoarseDirty = true;
-    blockTexDirty = true;
+    markBlockGridDirty();
     if (!isSeed) {
       blockPlacementLog.push({ colonyIndex: col.index, x, y, kind: k, neighbors, time: anim.time });
       if (blockPlacementLog.length > 1000) blockPlacementLog.shift();
@@ -6204,7 +6335,7 @@
     world.blockSmokeTime[idx] = 0;
     antWallCount = Math.max(0, antWallCount - 1);
     col.demolishCount = (col.demolishCount || 0) + 1;
-    blockTexDirty = true;
+    markBlockGridDirty();
     wallFlowDirty = true;
     _solidCoarseDirty = true;
     wake();
@@ -6228,7 +6359,7 @@
     world.blockSmokeTime[idx] = 0;
     antWallCount = Math.max(0, antWallCount - 1);
     col.tunnelledCount = (col.tunnelledCount || 0) + 1;
-    blockTexDirty = true;
+    markBlockGridDirty();
     wallFlowDirty = true;
     _solidCoarseDirty = true;
     recomputeColonyHealth(col);
@@ -6693,7 +6824,7 @@
     col.activeWallBuilder = null;
     col.pendingWallTarget = null;
     col.pendingGateTarget = null;
-    blockTexDirty = true;
+    markBlockGridDirty();
     _solidCoarseDirty = true;
     if (removedWall) wallFlowDirty = true;
   }
@@ -6724,7 +6855,7 @@
     world.blockSmokeTime[idx] = 0;
     col.health = (col.health || 0) + newHp;
     col.neutralWallsConverted = (col.neutralWallsConverted || 0) + 1;
-    blockTexDirty = true;
+    markBlockGridDirty();
     _solidCoarseDirty = true;
     return { ok: true, x: xi, y: yi, kind: k, owner: ownerVal, hp: newHp, foodCost: cost };
   }
@@ -6732,10 +6863,12 @@
   function reindexColonyBlocks() {
     // Remap user-wall ownership after a colony removal (indices shift): drop owners beyond the
     // new colony count. Runs even when world.blockGrid is null (deleteColonyAtPx path).
+    let clearedWallOwner = false;
     for (let i = 0; i < wallOwner.length; i++) {
       const o = wallOwner[i];
-      if (o > 0 && o > colonies.length) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); }
+      if (o > 0 && o > colonies.length) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); clearedWallOwner = true; }
     }
+    if (clearedWallOwner) { wallDirty = true; _unclaimedWallDirty = true; }
     if (!world.blockGrid) return;
     for (let i = 0; i < colonies.length; i++) {
       const col = colonies[i];
@@ -6743,7 +6876,7 @@
       const ownerVal = i + 1;
       for (const idx of col.blockCells) world.blockGrid[idx] = ownerVal;
     }
-    blockTexDirty = true;
+    markBlockGridDirty();
   }
 
   function mutateColonyColor(parentHex) {
@@ -6948,7 +7081,7 @@
 
     ensureTendrilTips(col);
     recomputeColonyHealth(col);
-    blockTexDirty = true;
+    markBlockGridDirty();
     if (spawnedMutants > 0) {
       uploadPherAtlas();
       updateColonyCapUi();
@@ -6970,9 +7103,13 @@
       home: { x: nx, y: ny },
       pher: new Float32Array(cols * rows),
       tmp: new Float32Array(cols * rows),
+      _retBox: new Int32Array([cols, -1, rows, -1]),
+      _retTmpBox: new Int32Array([cols, -1, rows, -1]),
       get pherReturn() { return this.pher; },
       pherExit: new Float32Array(cols * rows),
       tmpExit: new Float32Array(cols * rows),
+      _exBox: new Int32Array([cols, -1, rows, -1]),
+      _exTmpBox: new Int32Array([cols, -1, rows, -1]),
       pherAlarm: new Float32Array(cols * rows),
       tmpAlarm: new Float32Array(cols * rows),
       _alBox: new Int32Array([cols, -1, rows, -1]),
@@ -6986,6 +7123,7 @@
       helpActive: false,
       _helpCalls: null,
       _helpBeacons: [],
+      _ownedFarms: [],
       _structCoarse: null,
       _structCoarseW: 0,
       _structCoarseH: 0,
@@ -7419,6 +7557,7 @@
       _lastThreatBeacon: -999
     };
     world.farms.push(farm);
+    if (col._ownedFarms) col._ownedFarms.push(farm);
     _farmMetrics.planted++;
     if (isBlack) _farmMetrics.blackPlanted++;
     return farm;
@@ -7492,7 +7631,12 @@
       world.seeds[i].age += dt;
     }
 
-    // 3. Step ant-built farms (production, neglect decay, withering, destruction)
+    // 3. Step ant-built farms (production, neglect decay, withering, destruction) & refresh per-colony _ownedFarms
+    for (let ci = 0; ci < colonies.length; ci++) {
+      const c = colonies[ci];
+      if (!c._ownedFarms) c._ownedFarms = [];
+      else c._ownedFarms.length = 0;
+    }
     for (let i = world.farms.length - 1; i >= 0; i--) {
       const fm = world.farms[i];
       const owner = findLivingColonyById(fm.ownerColId);
@@ -7535,6 +7679,7 @@
         fm.pool += prod;
         fm.producedTotal += prod;
       }
+      if (owner && owner._ownedFarms) owner._ownedFarms.push(fm);
     }
   }
 
@@ -7735,8 +7880,12 @@
         }
         col.pher = newPher;
         col.tmp = new Float32Array(newCols * newRows);
+        col._retBox = new Int32Array([0, newCols - 1, 0, newRows - 1]);
+        col._retTmpBox = new Int32Array([newCols, -1, newRows, -1]);
         col.pherExit = newExit;
         col.tmpExit = new Float32Array(newCols * newRows);
+        col._exBox = new Int32Array([0, newCols - 1, 0, newRows - 1]);
+        col._exTmpBox = new Int32Array([newCols, -1, newRows, -1]);
         col.pherAlarm = newAlarm;
         col.tmpAlarm = new Float32Array(newCols * newRows);
         col._alBox = new Int32Array([0, newCols - 1, 0, newRows - 1]);
@@ -7918,9 +8067,8 @@
     const cols = world.cols, rows = world.rows;
     const cw = Math.max(1, (cols + 3) >> 2);
     const ch = Math.max(1, (rows + 3) >> 2);
-    const dirtyNow = blockTexDirty && col._structCoarseStamp !== _simStepStamp;
     const needRebuild = !col._structCoarse || col._structCoarseW !== cw || col._structCoarseH !== ch ||
-                        col._structCoarseCount !== col.blockCells.size || dirtyNow;
+                        col._structCoarseCount !== col.blockCells.size || col._structCoarseVer !== _blockGridVer;
     if (!needRebuild) return col._structCoarse;
     if (!col._structCoarse || col._structCoarse.length !== cw * ch) {
       col._structCoarse = new Uint8Array(cw * ch);
@@ -7930,7 +8078,7 @@
     col._structCoarseW = cw;
     col._structCoarseH = ch;
     col._structCoarseCount = col.blockCells.size;
-    col._structCoarseStamp = _simStepStamp;
+    col._structCoarseVer = _blockGridVer;
     const coarse = col._structCoarse;
     let minX = cols, maxX = -1, minY = rows, maxY = -1;
     for (const idx of col.blockCells) {
@@ -8172,20 +8320,59 @@
     const _tpm0 = performance.now();
     const pm = world.pherMap;
     if (!pm || !pm.totalDensity) return;
-    const total = world.cols * world.rows;
+    const cols = world.cols, rows = world.rows;
+    const total = cols * rows;
     const tot = pm.totalDensity;
     if (!pm.colMask || pm.colMask.length !== total) pm.colMask = new Uint32Array(total);
     const mask = pm.colMask;
     tot.fill(0);
     mask.fill(0);
     const nCol = colonies.length;
-    const cols = world.cols;
     for (let ci = 0; ci < nCol; ci++) {
       const col = colonies[ci];
       const colBit = ci < 31 ? (1 << ci) : (1 << 31);
       const pR = col.pher;
       const pE = col.pherExit;
-      if (pE) {
+      const rb = col._retBox;
+      const eb = col._exBox;
+      if (rb && eb) {
+        const hasR = rb[1] >= rb[0];
+        const hasE = !!(pE && eb[1] >= eb[0]);
+        if (hasR && hasE) {
+          const x0 = rb[0] < eb[0] ? rb[0] : eb[0];
+          const x1 = rb[1] > eb[1] ? rb[1] : eb[1];
+          const y0 = rb[2] < eb[2] ? rb[2] : eb[2];
+          const y1 = rb[3] > eb[3] ? rb[3] : eb[3];
+          for (let y = y0; y <= y1; y++) {
+            const ro = y * cols;
+            for (let x = x0; x <= x1; x++) {
+              const i = ro + x;
+              const d = pR[i] + pE[i] * 0.45;
+              if (d > 0) { tot[i] += d; mask[i] |= colBit; }
+            }
+          }
+        } else if (hasR) {
+          const x0 = rb[0], x1 = rb[1], y0 = rb[2], y1 = rb[3];
+          for (let y = y0; y <= y1; y++) {
+            const ro = y * cols;
+            for (let x = x0; x <= x1; x++) {
+              const i = ro + x;
+              const d = pR[i];
+              if (d > 0) { tot[i] += d; mask[i] |= colBit; }
+            }
+          }
+        } else if (hasE) {
+          const x0 = eb[0], x1 = eb[1], y0 = eb[2], y1 = eb[3];
+          for (let y = y0; y <= y1; y++) {
+            const ro = y * cols;
+            for (let x = x0; x <= x1; x++) {
+              const i = ro + x;
+              const d = pE[i] * 0.45;
+              if (d > 0) { tot[i] += d; mask[i] |= colBit; }
+            }
+          }
+        }
+      } else if (pE) {
         for (let i = 0; i < total; i++) {
           const d = pR[i] + pE[i] * 0.45;
           if (d > 0) { tot[i] += d; mask[i] |= colBit; }
@@ -8386,115 +8573,236 @@
     return pherCrossAt(col, cols, rows, x, y, true);
   }
 
-  const _paPR = [], _paPE = [], _paPA = [], _paPH = [];
-  const _paRcR = new Float32Array(64), _paRcG = new Float32Array(64), _paRcB = new Float32Array(64);
-  const _paEcR = new Float32Array(64), _paEcG = new Float32Array(64), _paEcB = new Float32Array(64);
+  function getColonyLinearRgb(col) {
+    const cKey = col.spec.color;
+    if (col._rgbLinear && col._rgbKey === cKey) return col._rgbLinear;
+    const rgb = parseColor(cKey);
+    col._rgbKey = cKey;
+    col._rgbLinear = rgb;
+    return rgb;
+  }
+  let _paAccR = null, _paAccG = null, _paAccB = null, _paAccAl = null;
   function uploadPherAtlas() {
     const _tpu0 = performance.now();
     _perf.uploadPherAtlasCalls++;
     const cols = world.cols, rows = world.rows;
     const total = cols * rows;
     if (!pherMapRgba || pherMapRgba.length !== total * 4) allocPherTex(cols, rows);
+    if (!_paAccR || _paAccR.length !== total) {
+      _paAccR = new Float32Array(total);
+      _paAccG = new Float32Array(total);
+      _paAccB = new Float32Array(total);
+      _paAccAl = new Float32Array(total);
+    }
     const tot = world.pherMap.totalDensity;
+    const mask = world.pherMap.colMask;
+    const rgba = pherMapRgba;
+    const rgba32 = pherMapRgba32;
+    tot.fill(0);
+    if (mask) mask.fill(0);
+    rgba32.fill(0);
 
-    // Hoist flat colony typed-array refs & tint scalars once before scanning total cells
     const nCol = colonies.length;
-    _paPR.length = nCol; _paPE.length = nCol; _paPA.length = nCol; _paPH.length = nCol;
+    let uX0 = cols, uX1 = -1, uY0 = rows, uY1 = -1;
     let anyAlarmOrHelp = false;
+    // First pass: compute global union active bbox across all colonies
     for (let ci = 0; ci < nCol; ci++) {
       const col = colonies[ci];
-      _paPR[ci] = col.pher;
-      _paPE[ci] = col.pherExit || null;
-      _paPA[ci] = (col.alarmActive && col.pherAlarm) ? col.pherAlarm : null;
-      _paPH[ci] = (col.helpActive && col.pherHelp) ? col.pherHelp : null;
-      if (_paPA[ci] || _paPH[ci]) anyAlarmOrHelp = true;
-      const rgb = parseColor(col.spec.color);
-      const lum = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
-      if (ci < 64) {
-        _paRcR[ci] = rgb[0] * 0.90; _paRcG[ci] = rgb[1] * 0.90; _paRcB[ci] = rgb[2] * 0.90;
-        _paEcR[ci] = (lum * 0.45 + rgb[0] * 0.55) * 0.44;
-        _paEcG[ci] = (lum * 0.45 + rgb[1] * 0.55) * 0.44;
-        _paEcB[ci] = (lum * 0.45 + rgb[2] * 0.55) * 0.44;
+      const rb = col._retBox;
+      if (!rb) { uX0 = 0; uX1 = cols - 1; uY0 = 0; uY1 = rows - 1; }
+      else if (rb[1] >= rb[0]) {
+        if (rb[0] < uX0) uX0 = rb[0];
+        if (rb[1] > uX1) uX1 = rb[1];
+        if (rb[2] < uY0) uY0 = rb[2];
+        if (rb[3] > uY1) uY1 = rb[3];
+      }
+      if (col.pherExit) {
+        const eb = col._exBox;
+        if (!eb) { uX0 = 0; uX1 = cols - 1; uY0 = 0; uY1 = rows - 1; }
+        else if (eb[1] >= eb[0]) {
+          if (eb[0] < uX0) uX0 = eb[0];
+          if (eb[1] > uX1) uX1 = eb[1];
+          if (eb[2] < uY0) uY0 = eb[2];
+          if (eb[3] > uY1) uY1 = eb[3];
+        }
+      }
+      if (col.alarmActive && col.pherAlarm) {
+        anyAlarmOrHelp = true;
+        const ab = col._alBox;
+        if (!ab) { uX0 = 0; uX1 = cols - 1; uY0 = 0; uY1 = rows - 1; }
+        else if (ab[1] >= ab[0]) {
+          if (ab[0] < uX0) uX0 = ab[0];
+          if (ab[1] > uX1) uX1 = ab[1];
+          if (ab[2] < uY0) uY0 = ab[2];
+          if (ab[3] > uY1) uY1 = ab[3];
+        }
+      }
+      if (col.helpActive && col.pherHelp) {
+        anyAlarmOrHelp = true;
+        const hb = col._hlBox;
+        if (!hb) { uX0 = 0; uX1 = cols - 1; uY0 = 0; uY1 = rows - 1; }
+        else if (hb[1] >= hb[0]) {
+          if (hb[0] < uX0) uX0 = hb[0];
+          if (hb[1] > uX1) uX1 = hb[1];
+          if (hb[2] < uY0) uY0 = hb[2];
+          if (hb[3] > uY1) uY1 = hb[3];
+        }
       }
     }
 
-    const rgba = pherMapRgba;
-    const rgba32 = pherMapRgba32;
-    const mask = world.pherMap.colMask;
-    if (!anyAlarmOrHelp) {
-      for (let i = 0; i < total; i++) {
-        let rr = 0, gg = 0, bb = 0, sumD = 0, cm = 0;
-        for (let ci = 0; ci < nCol; ci++) {
-          const rv = _paPR[ci][i];
-          const pE = _paPE[ci];
-          const ev = pE ? pE[i] : 0;
-          if (rv === 0 && ev === 0) continue;
-          const d = rv + ev * 0.45;
-          if (d > 0) { sumD += d; cm |= (ci < 31 ? (1 << ci) : (1 << 31)); }
-          if (rv > 1.0) {
-            rr += _paRcR[ci] * rv;
-            gg += _paRcG[ci] * rv;
-            bb += _paRcB[ci] * rv;
-          }
-          if (ev > 1.0) {
-            rr += _paEcR[ci] * ev;
-            gg += _paEcG[ci] * ev;
-            bb += _paEcB[ci] * ev;
+    if (uX1 >= uX0 && uY1 >= uY0) {
+      const accR = _paAccR, accG = _paAccG, accB = _paAccB, accAl = _paAccAl;
+      const fillEndOff = uX1 + 1;
+      for (let y = uY0; y <= uY1; y++) {
+        const ro = y * cols;
+        accR.fill(0, ro + uX0, ro + fillEndOff);
+        accG.fill(0, ro + uX0, ro + fillEndOff);
+        accB.fill(0, ro + uX0, ro + fillEndOff);
+        if (anyAlarmOrHelp) accAl.fill(0, ro + uX0, ro + fillEndOff);
+      }
+
+      // Colony-outer boxed accumulation (sequential L1-friendly memory access per colony)
+      for (let ci = 0; ci < nCol; ci++) {
+        const col = colonies[ci];
+        const pR = col.pher;
+        const pE = col.pherExit || null;
+        const pA = (col.alarmActive && col.pherAlarm) ? col.pherAlarm : null;
+        const pH = (col.helpActive && col.pherHelp) ? col.pherHelp : null;
+        let cx0 = cols, cx1 = -1, cy0 = rows, cy1 = -1;
+        const rb = col._retBox;
+        if (!rb) { cx0 = 0; cx1 = cols - 1; cy0 = 0; cy1 = rows - 1; }
+        else if (rb[1] >= rb[0]) { cx0 = rb[0]; cx1 = rb[1]; cy0 = rb[2]; cy1 = rb[3]; }
+        if (pE) {
+          const eb = col._exBox;
+          if (!eb) { cx0 = 0; cx1 = cols - 1; cy0 = 0; cy1 = rows - 1; }
+          else if (eb[1] >= eb[0]) {
+            if (eb[0] < cx0) cx0 = eb[0];
+            if (eb[1] > cx1) cx1 = eb[1];
+            if (eb[2] < cy0) cy0 = eb[2];
+            if (eb[3] > cy1) cy1 = eb[3];
           }
         }
-        tot[i] = sumD;
-        if (mask) mask[i] = cm;
-        if (rr === 0 && gg === 0 && bb === 0) {
-          rgba32[i] = 0;
-        } else {
-          const maxC = rr > gg ? (rr > bb ? rr : bb) : (gg > bb ? gg : bb);
-          if (maxC > 255) {
-            const s = 255 / maxC;
-            rr *= s; gg *= s; bb *= s;
+        if (pA) {
+          const ab = col._alBox;
+          if (!ab) { cx0 = 0; cx1 = cols - 1; cy0 = 0; cy1 = rows - 1; }
+          else if (ab[1] >= ab[0]) {
+            if (ab[0] < cx0) cx0 = ab[0];
+            if (ab[1] > cx1) cx1 = ab[1];
+            if (ab[2] < cy0) cy0 = ab[2];
+            if (ab[3] > cy1) cy1 = ab[3];
           }
-          const o = i << 2;
-          rgba[o] = rr; rgba[o + 1] = gg; rgba[o + 2] = bb; rgba[o + 3] = 0;
+        }
+        if (pH) {
+          const hb = col._hlBox;
+          if (!hb) { cx0 = 0; cx1 = cols - 1; cy0 = 0; cy1 = rows - 1; }
+          else if (hb[1] >= hb[0]) {
+            if (hb[0] < cx0) cx0 = hb[0];
+            if (hb[1] > cx1) cx1 = hb[1];
+            if (hb[2] < cy0) cy0 = hb[2];
+            if (hb[3] > cy1) cy1 = hb[3];
+          }
+        }
+        if (cx1 < cx0 || cy1 < cy0) continue;
+
+        const rgb = getColonyLinearRgb(col);
+        const lum = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        const rcR = rgb[0] * 0.90, rcG = rgb[1] * 0.90, rcB = rgb[2] * 0.90;
+        const ecR = (lum * 0.45 + rgb[0] * 0.55) * 0.44;
+        const ecG = (lum * 0.45 + rgb[1] * 0.55) * 0.44;
+        const ecB = (lum * 0.45 + rgb[2] * 0.55) * 0.44;
+        const colBit = ci < 31 ? (1 << ci) : (1 << 31);
+
+        if (!pA && !pH) {
+          for (let y = cy0; y <= cy1; y++) {
+            const ro = y * cols;
+            for (let x = cx0; x <= cx1; x++) {
+              const i = ro + x;
+              const rv = pR[i];
+              const ev = pE ? pE[i] : 0;
+              if (rv === 0 && ev === 0) continue;
+              const d = rv + ev * 0.45;
+              if (d > 0) {
+                tot[i] += d;
+                if (mask) mask[i] |= colBit;
+              }
+              if (rv > 1.0) {
+                accR[i] += rcR * rv;
+                accG[i] += rcG * rv;
+                accB[i] += rcB * rv;
+              }
+              if (ev > 1.0) {
+                accR[i] += ecR * ev;
+                accG[i] += ecG * ev;
+                accB[i] += ecB * ev;
+              }
+            }
+          }
+        } else {
+          for (let y = cy0; y <= cy1; y++) {
+            const ro = y * cols;
+            for (let x = cx0; x <= cx1; x++) {
+              const i = ro + x;
+              const rv = pR[i];
+              const ev = pE ? pE[i] : 0;
+              const av = pA ? pA[i] : 0;
+              const hv = pH ? pH[i] : 0;
+              if (rv === 0 && ev === 0 && av === 0 && hv === 0) continue;
+              const d = rv + ev * 0.45 + av * 0.15 + hv * 0.15;
+              if (d > 0) {
+                tot[i] += d;
+                if (mask) mask[i] |= colBit;
+              }
+              if (rv > 1.0) {
+                accR[i] += rcR * rv;
+                accG[i] += rcG * rv;
+                accB[i] += rcB * rv;
+              }
+              if (ev > 1.0) {
+                accR[i] += ecR * ev;
+                accG[i] += ecG * ev;
+                accB[i] += ecB * ev;
+              }
+              let al = accAl[i];
+              if (av > al) al = av;
+              if (hv > al) al = hv;
+              accAl[i] = al;
+            }
+          }
         }
       }
-    } else {
-      for (let i = 0; i < total; i++) {
-        let rr = 0, gg = 0, bb = 0, al = 0, sumD = 0, cm = 0;
-        for (let ci = 0; ci < nCol; ci++) {
-          const rv = _paPR[ci][i];
-          const pE = _paPE[ci];
-          const ev = pE ? pE[i] : 0;
-          const pA = _paPA[ci];
-          const av = pA ? pA[i] : 0;
-          const pH = _paPH[ci];
-          const hv = pH ? pH[i] : 0;
-          if (rv === 0 && ev === 0 && av === 0 && hv === 0) continue;
-          const d = rv + ev * 0.45 + av * 0.15 + hv * 0.15;
-          if (d > 0) { sumD += d; cm |= (ci < 31 ? (1 << ci) : (1 << 31)); }
-          if (rv > 1.0) {
-            rr += _paRcR[ci] * rv;
-            gg += _paRcG[ci] * rv;
-            bb += _paRcB[ci] * rv;
+
+      if (!anyAlarmOrHelp) {
+        for (let y = uY0; y <= uY1; y++) {
+          const ro = y * cols;
+          for (let x = uX0; x <= uX1; x++) {
+            const i = ro + x;
+            let rr = accR[i], gg = accG[i], bb = accB[i];
+            if (rr === 0 && gg === 0 && bb === 0) continue;
+            const maxC = rr > gg ? (rr > bb ? rr : bb) : (gg > bb ? gg : bb);
+            if (maxC > 255) {
+              const s = 255 / maxC;
+              rr *= s; gg *= s; bb *= s;
+            }
+            const o = i << 2;
+            rgba[o] = rr; rgba[o + 1] = gg; rgba[o + 2] = bb; rgba[o + 3] = 0;
           }
-          if (ev > 1.0) {
-            rr += _paEcR[ci] * ev;
-            gg += _paEcG[ci] * ev;
-            bb += _paEcB[ci] * ev;
-          }
-          if (av > al) al = av;
-          if (hv > al) al = hv;
         }
-        tot[i] = sumD;
-        if (mask) mask[i] = cm;
-        if (rr === 0 && gg === 0 && bb === 0 && al === 0) {
-          rgba32[i] = 0;
-        } else {
-          const maxC = rr > gg ? (rr > bb ? rr : bb) : (gg > bb ? gg : bb);
-          if (maxC > 255) {
-            const s = 255 / maxC;
-            rr *= s; gg *= s; bb *= s;
+      } else {
+        for (let y = uY0; y <= uY1; y++) {
+          const ro = y * cols;
+          for (let x = uX0; x <= uX1; x++) {
+            const i = ro + x;
+            let rr = accR[i], gg = accG[i], bb = accB[i];
+            const al = accAl[i];
+            if (rr === 0 && gg === 0 && bb === 0 && al === 0) continue;
+            const maxC = rr > gg ? (rr > bb ? rr : bb) : (gg > bb ? gg : bb);
+            if (maxC > 255) {
+              const s = 255 / maxC;
+              rr *= s; gg *= s; bb *= s;
+            }
+            const o = i << 2;
+            rgba[o] = rr; rgba[o + 1] = gg; rgba[o + 2] = bb; rgba[o + 3] = al < 255 ? al : 255;
           }
-          const o = i << 2;
-          rgba[o] = rr; rgba[o + 1] = gg; rgba[o + 2] = bb; rgba[o + 3] = al < 255 ? al : 255;
         }
       }
     }
@@ -8625,12 +8933,35 @@
   // Reusable scratch buffers & constants for decomposed TurboFan-compilable simulation passes
   const COS_065 = Math.cos(0.65);
   const SIN_065 = Math.sin(0.65);
+  const COS_11 = Math.cos(1.1);
+  const SIN_11 = Math.sin(1.1);
   let _foodAvoidMask = new Uint8Array(64);
   const _woundedAllies = [];
   let _waX = new Float32Array(256);
   let _waY = new Float32Array(256);
   const _breachedStructs = [];
   const _routineStructs = [];
+  const _structEntryPool = [];
+  let _structEntryPoolUsed = 0;
+  function allocStructEntry(idx, x, y, maxHp) {
+    let e = _structEntryPool[_structEntryPoolUsed];
+    if (!e) {
+      e = { idx, x, y, maxHp };
+      _structEntryPool.push(e);
+    } else {
+      e.idx = idx; e.x = x; e.y = y; e.maxHp = maxHp;
+    }
+    _structEntryPoolUsed++;
+    return e;
+  }
+  let _defHomeX = new Float32Array(32);
+  let _defHomeY = new Float32Array(32);
+  let _defR2Arr = new Float32Array(32);
+  let _defHasBlk = new Uint8Array(32);
+  let _defMinX = new Float32Array(32);
+  let _defMaxX = new Float32Array(32);
+  let _defMinY = new Float32Array(32);
+  let _defMaxY = new Float32Array(32);
   let _nestDmgByCol = new Float32Array(32);
   let _nestThreatened = new Uint8Array(32);
   let _grpMemHead = new Int32Array(1024);
@@ -8807,20 +9138,41 @@
     // 1. Defensive intrusion detection: enemy ants within defendOuterR of a colony's home
     //    OR within personalAggroRadius of ANY colony structure (tendril/hub/wall/gate) trigger aggro.
     const personalAggroR = Math.max(1.5, CFG.sim.personalAggroRadius ?? 5.0);
+    if (_defHomeX.length < nCol) {
+      const nSz = nCol * 2;
+      _defHomeX = new Float32Array(nSz); _defHomeY = new Float32Array(nSz);
+      _defR2Arr = new Float32Array(nSz); _defHasBlk = new Uint8Array(nSz);
+      _defMinX = new Float32Array(nSz); _defMaxX = new Float32Array(nSz);
+      _defMinY = new Float32Array(nSz); _defMaxY = new Float32Array(nSz);
+    }
+    for (let cj = 0; cj < nCol; cj++) {
+      const dc = colonies[cj];
+      _defHomeX[cj] = dc.home.x;
+      _defHomeY[cj] = dc.home.y;
+      _defR2Arr[cj] = dc._defendR2;
+      const hb = dc.blockCells.size > 0 ? 1 : 0;
+      _defHasBlk[cj] = hb;
+      if (hb) {
+        _defMinX[cj] = dc._structMinX - personalAggroR;
+        _defMaxX[cj] = dc._structMaxX + 1 + personalAggroR;
+        _defMinY[cj] = dc._structMinY - personalAggroR;
+        _defMaxY[cj] = dc._structMaxY + 1 + personalAggroR;
+      }
+    }
     for (let i = 0; i < wi; i++) {
       const ax = warX[i], ay = warY[i], ci = warCol[i];
       for (let cj = 0; cj < nCol; cj++) {
         if (cj === ci) continue;
-        const defCol = colonies[cj];
-        const dx = ax - defCol.home.x, dy = ay - defCol.home.y;
-        const nearHome = (dx * dx + dy * dy <= defCol._defendR2);
+        const dx = ax - _defHomeX[cj], dy = ay - _defHomeY[cj];
+        const nearHome = (dx * dx + dy * dy <= _defR2Arr[cj]);
         let nearStruct = false;
-        if (!nearHome && defCol.blockCells.size > 0 &&
-            ax + personalAggroR >= defCol._structMinX && ax - personalAggroR <= defCol._structMaxX + 1 &&
-            ay + personalAggroR >= defCol._structMinY && ay - personalAggroR <= defCol._structMaxY + 1) {
-          nearStruct = hasOwnStructureWithin(defCol, ax, ay, personalAggroR);
+        if (!nearHome && _defHasBlk[cj] &&
+            ax >= _defMinX[cj] && ax <= _defMaxX[cj] &&
+            ay >= _defMinY[cj] && ay <= _defMaxY[cj]) {
+          nearStruct = hasOwnStructureWithin(colonies[cj], ax, ay, personalAggroR);
         }
         if (nearHome || nearStruct) {
+          const defCol = colonies[cj];
           triggerAggro(defCol, colonies[ci]);
           if (!defCol._intruders) defCol._intruders = [];
           defCol._intruders.push(warAntRef[i]);
@@ -9640,7 +9992,7 @@
       for (let ci = 0; ci < nCol; ci++) {
         const c = colonies[ci];
         const sz = c.blockCells ? c.blockCells.size : 0;
-        if (!blockTexDirty && c._hubPtsCount === sz && c._hubPtsCols === cols) continue;
+        if (c._hubPtsVer === _blockGridVer && c._hubPtsCount === sz && c._hubPtsCols === cols) continue;
         let pts = null;
         if (bkHub && sz > 0) {
           for (const idx of c.blockCells) {
@@ -9653,6 +10005,7 @@
         c._hubPts = pts;
         c._hubPtsCount = sz;
         c._hubPtsCols = cols;
+        c._hubPtsVer = _blockGridVer;
       }
     }
     const chaseLeashR = Math.max(4.0, CFG.sim.chaseLeashRadius ?? 18.0);
@@ -10204,20 +10557,29 @@
   function stepColonyPheromones(col, dt, cols, rows) {
     const _tPher0 = performance.now();
     const A = col.spec;
-    // 1. Return pheromone (col.pher)
-    const maxRetPher = diffusePherGrid(col.pher, col.tmp, cols, rows, A.evaporate, A.diffusion, dt, true);
+    // 1. Return pheromone (col.pher) — boxed active diffusion
+    if (!col._retBox) col._retBox = new Int32Array([0, cols - 1, 0, rows - 1]);
+    if (!col._retTmpBox) col._retTmpBox = new Int32Array([cols, -1, rows, -1]);
+    const maxRetPher = diffusePherGridBoxed(
+      col.pher, col.tmp, col._retBox, col._retTmpBox, cols, rows,
+      A.evaporate, A.diffusion, dt
+    );
     { const sw = col.pher; col.pher = col.tmp; col.tmp = sw; }
+    { const swb = col._retBox; col._retBox = col._retTmpBox; col._retTmpBox = swb; }
     col._hasReturnTrail = (maxRetPher > 1.5);
 
-    // 2. Exit pheromone (col.pherExit)
+    // 2. Exit pheromone (col.pherExit) — boxed active diffusion
     if (col.pherExit && col.tmpExit) {
-      diffusePherGrid(
-        col.pherExit, col.tmpExit, cols, rows,
+      if (!col._exBox) col._exBox = new Int32Array([0, cols - 1, 0, rows - 1]);
+      if (!col._exTmpBox) col._exTmpBox = new Int32Array([cols, -1, rows, -1]);
+      diffusePherGridBoxed(
+        col.pherExit, col.tmpExit, col._exBox, col._exTmpBox, cols, rows,
         CFG.sim.exitEvaporate ?? 0.20,
         CFG.sim.exitDiffusion ?? 0.06,
-        dt, false
+        dt
       );
-      const sw = col.pherExit; col.pherExit = col.tmpExit; col.tmpExit = sw;
+      { const sw = col.pherExit; col.pherExit = col.tmpExit; col.tmpExit = sw; }
+      { const swb = col._exBox; col._exBox = col._exTmpBox; col._exTmpBox = swb; }
     }
 
     // 3. Alarm pheromone (col.pherAlarm) — boxed active diffusion & active-box 4x4 peak scan
@@ -10325,7 +10687,7 @@
   function refreshColonyNavCaches(col, cols, rows, ownerVal, thresh, forceRebuild) {
     const hx = col.home.x, hy = col.home.y;
     const sz = col.blockCells.size;
-    const needRebuild = forceRebuild || blockTexDirty || !col._navHubs ||
+    const needRebuild = forceRebuild || col._navVer !== _blockGridVer || !col._navHubs ||
       col._navBlockCount !== sz || col._navCols !== cols ||
       col._navHomeX !== hx || col._navHomeY !== hy ||
       col._navAntGateCount !== antGateCount || col._navAntWallCount !== antWallCount;
@@ -10342,6 +10704,8 @@
     const colHubs = col._navHubs || (col._navHubs = []);
     colHubs.length = 0;
     let colGates = null;
+    let liveGatePts = null;
+    let renderHubPts = null;
     let hasLiveGate = false;
     const bk = world.blockKind;
     if (bk) {
@@ -10351,9 +10715,14 @@
           const hbx = (idx % cols) + 0.5, hby = ((idx / cols) | 0) + 0.5;
           const isHome = ((hbx - hx) * (hbx - hx) + (hby - hy) * (hby - hy)) <= 4.0;
           colHubs.push({ x: hbx, y: hby, isHome });
+          if (!renderHubPts) renderHubPts = [];
+          renderHubPts.push({ x: hbx, y: hby });
         } else if (k === 2 && antGateCount > 0) {
+          const gbx = (idx % cols) + 0.5, gby = ((idx / cols) | 0) + 0.5;
           if (!colGates) colGates = [];
-          colGates.push(makeGateEntryObj((idx % cols) + 0.5, ((idx / cols) | 0) + 0.5, hx, hy, ownerVal, thresh));
+          colGates.push(makeGateEntryObj(gbx, gby, hx, hy, ownerVal, thresh));
+          if (!liveGatePts) liveGatePts = [];
+          liveGatePts.push({ x: gbx, y: gby });
           hasLiveGate = true;
         }
       }
@@ -10379,10 +10748,15 @@
       }
     }
     col._navGates = colGates;
+    col._liveGatePts = liveGatePts;
+    col._renderHubPts = renderHubPts;
+    col._renderHubVer = _blockGridVer;
+    col._renderHubCols = cols;
     col._hasLiveGate = hasLiveGate;
     col._ringOwnCount = ringOwnCount;
     col._navBlockCount = sz;
     col._navCols = cols;
+    col._navVer = _blockGridVer;
     col._navHomeX = hx;
     col._navHomeY = hy;
     col._navAntGateCount = antGateCount;
@@ -10785,10 +11159,11 @@
       if (ant.guardFarm && (world.farms.indexOf(ant.guardFarm) === -1 || ant.guardFarm.hp <= 0 || ant.guardFarm.ownerColId !== col.id)) {
         ant.guardFarm = null;
       }
-      if (!ant.guardFarm && world.farms.length > 0 && (ant.guardState !== 'guard' || !ant.guardNode)) {
+      const ownFarmsG = col._ownedFarms || world.farms;
+      if (!ant.guardFarm && ownFarmsG.length > 0 && (ant.guardState !== 'guard' || !ant.guardNode)) {
         let bestFm = null, bestFmSc = -Infinity;
-        for (let fi = 0; fi < world.farms.length; fi++) {
-          const fm = world.farms[fi];
+        for (let fi = 0; fi < ownFarmsG.length; fi++) {
+          const fm = ownFarmsG[fi];
           if (fm.ownerColId !== col.id || fm.hp <= 0) continue;
           // Deterministic per-ant spread across owned farms, weighting black farms 2.5x higher
           const hash = ((ant.id * 2654435761 + fm.id * 40503) >>> 0) / 4294967296;
@@ -12013,36 +12388,38 @@
           }
         }
 
-        // Priority B: enemy ant within archerRange (skipping allied colonies)
+        // Priority B: enemy ant within archerRange (O(1) range-mask skip when no enemies nearby)
         if (!tgtType && canScanWar) {
           let cx = (ant.x * invWarCell) | 0;
           if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
           let cy = (ant.y * invWarCell) | 0;
           if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
-          const x0 = cx > searchCells ? cx - searchCells : 0;
-          const x1 = cx + searchCells < gwM1 ? cx + searchCells : gwM1;
-          const y0 = cy > searchCells ? cy - searchCells : 0;
-          const y1 = cy + searchCells < ghM1 ? cy + searchCells : ghM1;
-          for (let by = y0; by <= y1; by++) {
-            const rowOff = by * gw;
-            for (let bx = x0; bx <= x1; bx++) {
-              if ((warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-              for (let j = warHead[rowOff + bx]; j !== -1; j = warNext[j]) {
-                const eci = warCol[j];
-                if (eci === ci) continue;
-                const ecol = colonies[eci];
-                if (!ecol || areColoniesAllied(col, ecol)) continue;
-                const eAnt = warAntRef[j];
-                if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
-                const dx = warX[j] - ant.x, dy = warY[j] - ant.y;
-                const d2 = dx * dx + dy * dy;
-                if (d2 <= aRange2 && d2 < bestD2) {
-                  bestD2 = d2;
-                  tgtType = 'ant';
-                  tgtRef = eAnt;
-                  tgtCol = ecol;
-                  tx = eAnt.x;
-                  ty = eAnt.y;
+          if (ci >= 31 || searchCells > warRangeRad || (warBucketRangeMask[cy * gw + cx] & enemyMask) !== 0) {
+            const x0 = cx > searchCells ? cx - searchCells : 0;
+            const x1 = cx + searchCells < gwM1 ? cx + searchCells : gwM1;
+            const y0 = cy > searchCells ? cy - searchCells : 0;
+            const y1 = cy + searchCells < ghM1 ? cy + searchCells : ghM1;
+            for (let by = y0; by <= y1; by++) {
+              const rowOff = by * gw;
+              for (let bx = x0; bx <= x1; bx++) {
+                if ((warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
+                for (let j = warHead[rowOff + bx]; j !== -1; j = warNext[j]) {
+                  const eci = warCol[j];
+                  if (eci === ci) continue;
+                  const ecol = colonies[eci];
+                  if (!ecol || areColoniesAllied(col, ecol)) continue;
+                  const eAnt = warAntRef[j];
+                  if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
+                  const dx = warX[j] - ant.x, dy = warY[j] - ant.y;
+                  const d2 = dx * dx + dy * dy;
+                  if (d2 <= aRange2 && d2 < bestD2) {
+                    bestD2 = d2;
+                    tgtType = 'ant';
+                    tgtRef = eAnt;
+                    tgtCol = ecol;
+                    tx = eAnt.x;
+                    ty = eAnt.y;
+                  }
                 }
               }
             }
@@ -12051,37 +12428,55 @@
 
         // Priority C: enemy structure (wall/gate/hub/tendril) or enemy nest within archerRange
         if (!tgtType && warOn && nCol >= 2 && bg) {
-          const rScan = Math.ceil(aRange);
-          const gx0 = Math.max(0, Math.floor(ant.x) - rScan);
-          const gx1 = Math.min(cols - 1, Math.floor(ant.x) + rScan);
-          const gy0 = Math.max(0, Math.floor(ant.y) - rScan);
-          const gy1 = Math.min(rows - 1, Math.floor(ant.y) + rScan);
-          // Stride 1 for compact range (~10 cells)
-          let bestStructScore = Infinity;
-          for (let gy = gy0; gy <= gy1; gy++) {
-            const rowOff = gy * cols;
-            for (let gx = gx0; gx <= gx1; gx++) {
-              const idx = rowOff + gx;
-              const own = bg[idx];
-              if (own === 0 || own === ownerVal) continue;
-              const ecol = colonies[own - 1];
-              if (!ecol || areColoniesAllied(col, ecol)) continue;
-              const sx = gx + 0.5, sy = gy + 0.5;
-              const dx = sx - ant.x, dy = sy - ant.y;
-              const d2 = dx * dx + dy * dy;
-              if (d2 > aRange2) continue;
-              // Prioritize walls & gates (siege specialty) slightly over tendrils
-              const k = bk ? bk[idx] : 0;
-              const prio = (k === 1 || k === 2) ? 0.75 : 1.0;
-              const sc = d2 * prio;
-              if (sc < bestStructScore) {
-                bestStructScore = sc;
-                tgtType = 'struct';
-                tgtIdx = idx;
-                tgtCol = ecol;
-                tx = sx;
-                ty = sy;
-                bestD2 = d2;
+          // O(colonies) enemy structure bbox pre-check avoids 441-cell blockGrid scan when far from enemy bases
+          let anyEnemyStructInRange = false;
+          let esx0 = cols, esx1 = -1, esy0 = rows, esy1 = -1;
+          for (let cj = 0; cj < nCol; cj++) {
+            if (cj === ci) continue;
+            const ecol = colonies[cj];
+            if (!ecol || ecol.blockCells.size === 0 || areColoniesAllied(col, ecol)) continue;
+            if (ant.x + aRange >= ecol._structMinX && ant.x - aRange <= ecol._structMaxX + 1 &&
+                ant.y + aRange >= ecol._structMinY && ant.y - aRange <= ecol._structMaxY + 1) {
+              anyEnemyStructInRange = true;
+              if (ecol._structMinX < esx0) esx0 = ecol._structMinX;
+              if (ecol._structMaxX > esx1) esx1 = ecol._structMaxX;
+              if (ecol._structMinY < esy0) esy0 = ecol._structMinY;
+              if (ecol._structMaxY > esy1) esy1 = ecol._structMaxY;
+            }
+          }
+          if (anyEnemyStructInRange) {
+            const rScan = Math.ceil(aRange);
+            const gx0 = Math.max(0, esx0, Math.floor(ant.x) - rScan);
+            const gx1 = Math.min(cols - 1, esx1, Math.floor(ant.x) + rScan);
+            const gy0 = Math.max(0, esy0, Math.floor(ant.y) - rScan);
+            const gy1 = Math.min(rows - 1, esy1, Math.floor(ant.y) + rScan);
+            // Stride 1 for compact range (~10 cells)
+            let bestStructScore = Infinity;
+            for (let gy = gy0; gy <= gy1; gy++) {
+              const rowOff = gy * cols;
+              for (let gx = gx0; gx <= gx1; gx++) {
+                const idx = rowOff + gx;
+                const own = bg[idx];
+                if (own === 0 || own === ownerVal) continue;
+                const ecol = colonies[own - 1];
+                if (!ecol || areColoniesAllied(col, ecol)) continue;
+                const sx = gx + 0.5, sy = gy + 0.5;
+                const dx = sx - ant.x, dy = sy - ant.y;
+                const d2 = dx * dx + dy * dy;
+                if (d2 > aRange2) continue;
+                // Prioritize walls & gates (siege specialty) slightly over tendrils
+                const k = bk ? bk[idx] : 0;
+                const prio = (k === 1 || k === 2) ? 0.75 : 1.0;
+                const sc = d2 * prio;
+                if (sc < bestStructScore) {
+                  bestStructScore = sc;
+                  tgtType = 'struct';
+                  tgtIdx = idx;
+                  tgtCol = ecol;
+                  tx = sx;
+                  ty = sy;
+                  bestD2 = d2;
+                }
               }
             }
           }
@@ -12287,28 +12682,30 @@
       const cx = clampNum((ant.x * invWarCell) | 0, 0, gw - 1);
       const cy = clampNum((ant.y * invWarCell) | 0, 0, gh - 1);
       const sc = Math.max(1, Math.ceil(kiteR / WAR_CELL));
-      const x0 = Math.max(0, cx - sc), x1 = Math.min(gw - 1, cx + sc);
-      const y0 = Math.max(0, cy - sc), y1 = Math.min(gh - 1, cy + sc);
       const colBit = myColIdx < 31 ? (1 << myColIdx) : 0;
       const enemyMask = myColIdx < 31 ? ~colBit : -1;
-      for (let by = y0; by <= y1; by++) {
-        const rowOff = by * gw;
-        for (let bx = x0; bx <= x1; bx++) {
-          if ((warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-          for (let j = warHead[rowOff + bx]; j !== -1; j = warNext[j]) {
-            const eci = warCol[j];
-            if (eci === myColIdx) continue;
-            const ecol = colonies[eci];
-            if (!ecol || areColoniesAllied(col, ecol)) continue;
-            const eAnt = warAntRef[j];
-            if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
-            const dx = warX[j] - ant.x, dy = warY[j] - ant.y;
-            const d2 = dx * dx + dy * dy;
-            if (d2 < nearThreatD2) {
-              hasCloseThreat = true;
-              nearThreatD2 = d2;
-              nearThreatX = warX[j];
-              nearThreatY = warY[j];
+      if (myColIdx >= 31 || sc > warRangeRad || (warBucketRangeMask[cy * gw + cx] & enemyMask) !== 0) {
+        const x0 = Math.max(0, cx - sc), x1 = Math.min(gw - 1, cx + sc);
+        const y0 = Math.max(0, cy - sc), y1 = Math.min(gh - 1, cy + sc);
+        for (let by = y0; by <= y1; by++) {
+          const rowOff = by * gw;
+          for (let bx = x0; bx <= x1; bx++) {
+            if ((warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
+            for (let j = warHead[rowOff + bx]; j !== -1; j = warNext[j]) {
+              const eci = warCol[j];
+              if (eci === myColIdx) continue;
+              const ecol = colonies[eci];
+              if (!ecol || areColoniesAllied(col, ecol)) continue;
+              const eAnt = warAntRef[j];
+              if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
+              const dx = warX[j] - ant.x, dy = warY[j] - ant.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < nearThreatD2) {
+                hasCloseThreat = true;
+                nearThreatD2 = d2;
+                nearThreatX = warX[j];
+                nearThreatY = warY[j];
+              }
             }
           }
         }
@@ -12396,72 +12793,116 @@
     return false;
   }
 
+  let _tunGoalX = 0, _tunGoalY = 0;
+  let _foodInUserWall = new Uint8Array(64);
+  let _foodInUserWallLen = 0;
   // Pick the food/farm goal this forager would head to (remembered target first).
+  // Zero-alloc: writes coordinates into _tunGoalX/_tunGoalY and returns true if found.
   function _tunnelGoal(col, ant) {
     if (ant.target && ant.target.amount > 0 && _foodsContains(ant.target)) {
-      return { x: ant.target.x, y: ant.target.y };
+      _tunGoalX = ant.target.x;
+      _tunGoalY = ant.target.y;
+      return true;
     }
-    if (ant.carrying) return null;
-    let best = null, bestD2 = Infinity;
+    if (ant.carrying) return false;
+    let found = false, bestD2 = Infinity;
     const senseR = Math.max(4, CFG.sim.tunnelSenseR || 26);
-    for (let f = 0; f < world.foods.length; f++) {
-      const fd = world.foods[f];
+    const senseR2 = senseR * senseR;
+    const ax = ant.x, ay = ant.y;
+    const foods = world.foods;
+    const nF = foods.length;
+    for (let f = 0; f < nF; f++) {
+      const fd = foods[f];
       if (!fd || fd.amount <= 0) continue;
-      if (hasWalls && wallAtSim(fd.x, fd.y)) continue;
-      const d2 = (fd.x - ant.x) * (fd.x - ant.x) + (fd.y - ant.y) * (fd.y - ant.y);
-      if (d2 < bestD2 && d2 <= senseR * senseR) { bestD2 = d2; best = { x: fd.x, y: fd.y }; }
+      if (hasWalls && (f < _foodInUserWallLen ? _foodInUserWall[f] : wallAtSim(fd.x, fd.y))) continue;
+      const dx = fd.x - ax, dy = fd.y - ay;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2 && d2 <= senseR2) { bestD2 = d2; _tunGoalX = fd.x; _tunGoalY = fd.y; found = true; }
     }
-    if (best) return best;
-    if (world.farms.length > 0) {
-      for (let fi = 0; fi < world.farms.length; fi++) {
-        const fm = world.farms[fi];
+    if (found) return true;
+    const fms = col._ownedFarms || world.farms;
+    if (fms.length > 0) {
+      for (let fi = 0; fi < fms.length; fi++) {
+        const fm = fms[fi];
         if (fm.ownerColId !== col.id || fm.pool < 1.0 || fm.hp <= 0) continue;
-        const d2 = (fm.x - ant.x) * (fm.x - ant.x) + (fm.y - ant.y) * (fm.y - ant.y);
-        if (d2 < bestD2 && d2 <= senseR * senseR) { bestD2 = d2; best = { x: fm.x, y: fm.y }; }
+        const dx = fm.x - ax, dy = fm.y - ay;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2 && d2 <= senseR2) { bestD2 = d2; _tunGoalX = fm.x; _tunGoalY = fm.y; found = true; }
       }
     }
-    return best;
+    return found;
   }
 
   // Cost-benefit decision: if a tunnelable ant-wall cell sits between the forager
   // and its goal and the walking detour is long relative to tunneling, tunnel it.
   // Straight-line geometric estimate only (no A*). Returns {x,y,idx} cell to chew.
   function findTunnelTarget(col, ant) {
-    if (!world.blockGrid || !world.blockKind) return null;
+    if (antWallCount === 0 || !world.blockGrid || !world.blockKind) return null;
     if (ant.role === 'soldier') return null; // only foragers/workers tunnel
-    const goal = _tunnelGoal(col, ant);
-    if (!goal) return null;
+    if (!_tunnelGoal(col, ant)) return null;
     const cols = world.cols, rows = world.rows;
-    const gx = goal.x, gy = goal.y;
-    const straight = Math.hypot(gx - ant.x, gy - ant.y);
-    if (straight < 1.0) return null;
-    const dirx = (gx - ant.x) / straight, diry = (gy - ant.y) / straight;
+    const ax = ant.x, ay = ant.y;
+    const gx = _tunGoalX, gy = _tunGoalY;
+    const gdx = gx - ax, gdy = gy - ay;
+    const straight2 = gdx * gdx + gdy * gdy;
+    if (straight2 < 1.0) return null;
+    const straight = Math.sqrt(straight2);
+    const invStraight = 1 / straight;
+    const dirx = gdx * invStraight, diry = gdy * invStraight;
     // Cheap gate: only scan for tunnels when the straight line to the goal is blocked.
-    const probeD = Math.min(2.5, straight);
-    if (!isSolidForAnt(ant.x + dirx * probeD, ant.y + diry * probeD, col.index + 1)) return null;
+    const probeD = straight < 2.5 ? straight : 2.5;
+    const ownerVal = col.index + 1;
+    if (!isSolidForAnt(ax + dirx * probeD, ay + diry * probeD, ownerVal)) return null;
     const senseR = Math.max(4, CFG.sim.tunnelSenseR || 26);
+    const maxD = straight < senseR ? straight : senseR;
+    // O(1) bounding-box reject against all ant-built walls (skips corridor scans triggered by user walls)
+    if (!_solidCoarseDirty) {
+      if (_antWallMaxX < _antWallMinX) return null;
+      const ex = ax + dirx * maxD, ey = ay + diry * maxD;
+      const cMinX = (ax < ex ? ax : ex) - 1.5;
+      const cMaxX = (ax > ex ? ax : ex) + 1.5;
+      const cMinY = (ay < ey ? ay : ey) - 1.5;
+      const cMaxY = (ay > ey ? ay : ey) + 1.5;
+      if (cMaxX < _antWallMinX || cMinX > _antWallMaxX || cMaxY < _antWallMinY || cMinY > _antWallMaxY) return null;
+    }
     const perCell = Math.max(0.05, CFG.sim.tunnelPerCellTime || 0.8);
     const detourRatio = Math.max(1.0, CFG.sim.tunnelDetourRatio || 1.5);
     const speed = Math.max(1, col.spec.speed || 20);
     // Scan a corridor toward the goal for the nearest tunnelable wall cell.
-    const maxD = Math.min(straight, senseR);
     const steps = Math.max(2, Math.ceil(maxD));
+    const invStepsMaxD = maxD / steps;
+    const maxDPlusSq = (maxD + 1.5) * (maxD + 1.5);
+    const stepDirX = Math.round(dirx), stepDirY = Math.round(diry);
+    const bk = world.blockKind;
+    const bg = world.blockGrid;
+    const awMinX = !_solidCoarseDirty ? _antWallMinX : 0;
+    const awMaxX = !_solidCoarseDirty ? _antWallMaxX : (cols - 1);
+    const awMinY = !_solidCoarseDirty ? _antWallMinY : 0;
+    const awMaxY = !_solidCoarseDirty ? _antWallMaxY : (rows - 1);
+    let prevBx = -999, prevBy = -999;
     for (let s = 1; s <= steps; s++) {
-      const d = (s / steps) * maxD;
-      const px = ant.x + dirx * d, py = ant.y + diry * d;
-      const bx = px | 0, by = py | 0;
+      const d = s * invStepsMaxD;
+      const bx = (ax + dirx * d) | 0;
+      const by = (ay + diry * d) | 0;
+      if (bx === prevBx && by === prevBy) continue;
+      prevBx = bx; prevBy = by;
+      if (bx + 1 < awMinX || bx - 1 > awMaxX || by + 1 < awMinY || by - 1 > awMaxY) continue;
       for (let oy = -1; oy <= 1; oy++) {
+        const cy = by + oy;
+        if (cy < awMinY || cy > awMaxY) continue;
+        const rowOff = cy * cols;
         for (let ox = -1; ox <= 1; ox++) {
-          const cx = bx + ox, cy = by + oy;
-          const tIdx = tunnelableWallCellIdx(cx, cy, cols, rows);
-          if (tIdx < 0) continue;
-          const wx = cx + 0.5 - ant.x, wy = cy + 0.5 - ant.y;
-          const wd = Math.hypot(wx, wy);
-          if (wd > maxD + 1.5) continue;
+          const cx = bx + ox;
+          if (cx < awMinX || cx > awMaxX) continue;
+          const tIdx = rowOff + cx;
+          if (bk[tIdx] !== 1) continue;
+          if (hasWalls && wallAtSim(cx + 0.5, cy + 0.5)) continue;
+          const wx = cx + 0.5 - ax, wy = cy + 0.5 - ay;
+          if (wx * wx + wy * wy > maxDPlusSq) continue;
           // Wall thickness along the goal direction: count consecutive wall cells.
           let thick = 1;
           for (let t = 1; t <= 4; t++) {
-            const nx2 = cx + Math.round(dirx) * t, ny2 = cy + Math.round(diry) * t;
+            const nx2 = cx + stepDirX * t, ny2 = cy + stepDirY * t;
             if (tunnelableWallCellIdx(nx2, ny2, cols, rows) >= 0) thick++; else break;
           }
           // Cost model: tunnel time (chew all `thick` cells) vs a detour of
@@ -12469,7 +12910,7 @@
           // Own-colony walls are heavily discouraged: the colony keeps its own
           // fortifications intact as the default path; only a collective decision
           // (a real detour disadvantage or an explicit gate relocation) may chew them.
-          const isOwnWall = world.blockGrid[tIdx] === (col.index + 1);
+          const isOwnWall = bg[tIdx] === ownerVal;
           const ownWallMult = isOwnWall ? (CFG.sim.ownWallTunnelPenalty ?? 8.0) : 1.0;
           const tunnelTime = thick * perCell * ownWallMult;
           const detourWalk = (straight * detourRatio) / speed;
@@ -12516,15 +12957,39 @@
     let haveFoodSense = false;
     let nearFood0 = -1, nearFood1 = -1;
     const curFoodsLen = nFoods < foods.length ? nFoods : foods.length;
-    if (!carrying && curFoodsLen > 0) {
-      for (let f = 0; f < curFoodsLen; f++) {
-        if (isWorker && hasAnyAvoidFood && _foodAvoidMask[f]) continue;
-        const fd = foods[f];
-        if (!fd) continue;
-        const fdx = fd.x - ax, fdy = fd.y - ay;
-        if (fdx * fdx + fdy * fdy < foodPreR2) {
-          if (nearFood0 === -1) nearFood0 = f;
-          else { nearFood1 = f; break; }
+    const ownFarms = col._ownedFarms || world.farms;
+    let hasNearFarm = false;
+    let hasNearSeed = false;
+    const seedSenseR2 = foodSenseR2 * 2.25;
+    const invSeedSenseR = invFoodSenseR / 1.5;
+    if (!carrying) {
+      if (curFoodsLen > 0) {
+        for (let f = 0; f < curFoodsLen; f++) {
+          if (isWorker && hasAnyAvoidFood && _foodAvoidMask[f]) continue;
+          const fd = foods[f];
+          if (!fd) continue;
+          const fdx = fd.x - ax, fdy = fd.y - ay;
+          if (fdx * fdx + fdy * fdy < foodPreR2) {
+            if (nearFood0 === -1) nearFood0 = f;
+            else { nearFood1 = f; break; }
+          }
+        }
+      }
+      if (ownFarms.length > 0) {
+        for (let fi = 0; fi < ownFarms.length; fi++) {
+          const fm = ownFarms[fi];
+          if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
+          const fdx = fm.x - ax, fdy = fm.y - ay;
+          if (fdx * fdx + fdy * fdy < foodPreR2) { hasNearFarm = true; break; }
+        }
+      }
+      if (world.seeds.length > 0) {
+        const seedPreR = foodSenseR * 1.5 + A.senseDist;
+        const seedPreR2 = seedPreR * seedPreR;
+        for (let si = 0; si < world.seeds.length; si++) {
+          const sd = world.seeds[si];
+          const sdx = sd.x - ax, sdy = sd.y - ay;
+          if (sdx * sdx + sdy * sdy < seedPreR2) { hasNearSeed = true; break; }
         }
       }
     }
@@ -12592,10 +13057,10 @@
             }
           }
         }
-        // Sense own farms with harvestable pool
-        if (world.farms.length > 0) {
-          for (let fi = 0; fi < world.farms.length; fi++) {
-            const fm = world.farms[fi];
+        // Sense own farms with harvestable pool (pre-filtered outside 3-antenna loop)
+        if (hasNearFarm) {
+          for (let fi = 0; fi < ownFarms.length; fi++) {
+            const fm = ownFarms[fi];
             if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
             const fdx = fm.x - sx, fdy = fm.y - sy;
             const fd2 = fdx * fdx + fdy * fdy;
@@ -12605,10 +13070,8 @@
             }
           }
         }
-        // Sense loose seeds on ground (especially black boss seeds!)
-        if (world.seeds.length > 0) {
-          const seedSenseR2 = foodSenseR2 * 2.25;
-          const invSeedSenseR = invFoodSenseR / 1.5;
+        // Sense loose seeds on ground (pre-filtered outside 3-antenna loop)
+        if (hasNearSeed) {
           for (let si = 0; si < world.seeds.length; si++) {
             const sd = world.seeds[si];
             const sdx = sd.x - sx, sdy = sd.y - sy;
@@ -13235,9 +13698,10 @@
       }
     }
     // 0b. Dispatch farm tenders for owned farms needing tending or repair
-    if (world.farms.length > 0 && !col._suppressFarmTending) {
-      for (let fi = 0; fi < world.farms.length; fi++) {
-        const fm = world.farms[fi];
+    const ownFarmsD = col._ownedFarms || world.farms;
+    if (ownFarmsD.length > 0 && !col._suppressFarmTending) {
+      for (let fi = 0; fi < ownFarmsD.length; fi++) {
+        const fm = ownFarmsD[fi];
         if (fm.ownerColId !== col.id) continue;
         if (fm._tendingAnt && !fm._tendingAnt._dead && fm._tendingAnt.tendingFarm === fm) continue;
         fm._tendingAnt = null;
@@ -13391,12 +13855,17 @@
     const foodPreR2 = foodPreR * foodPreR;
     const allowPickupSkip = (foodPreR > 3.5 + stepLen);
     if (nFoods > _foodAvoidMask.length) _foodAvoidMask = new Uint8Array(nFoods * 2);
+    if (nFoods > _foodInUserWall.length) _foodInUserWall = new Uint8Array(nFoods * 2);
     let hasAnyAvoidFood = false;
+    const precheckWallFood = hasWalls && antWallCount > 0;
     for (let f = 0; f < nFoods; f++) {
-      const av = shouldWorkerAvoidNode(foods[f], col) ? 1 : 0;
+      const fd = foods[f];
+      const av = shouldWorkerAvoidNode(fd, col) ? 1 : 0;
       _foodAvoidMask[f] = av;
       if (av) hasAnyAvoidFood = true;
+      if (precheckWallFood) _foodInUserWall[f] = wallAtSim(fd.x, fd.y) ? 1 : 0;
     }
+    _foodInUserWallLen = precheckWallFood ? nFoods : 0;
     const trailAvoidThresh = clampNum(CFG.sim.trailAvoidThreshold ?? 0.5, 0.05, 2.0);
     const trailAvoidW = Math.max(0, CFG.sim.trailAvoidWeight ?? 1.5);
     const useTrailAvoid = (trailAvoidW > 0 && colonies.length > 1);
@@ -13456,6 +13925,7 @@
     }
     _breachedStructs.length = 0;
     _routineStructs.length = 0;
+    _structEntryPoolUsed = 0;
     if (hasHealers && world.blockHp && world.blockKind && col.blockCells.size > 0) {
       const bkH = world.blockKind;
       const bhH = world.blockHp;
@@ -13471,7 +13941,7 @@
           const sx = (idx % cols) + 0.5;
           const sy = ((idx / cols) | 0) + 0.5;
           const underThreat = (curHp < maxHpK * 0.6) || (bsH && bsH[idx] > 0.5) || !!(col.alarmActive && pherAlarmCur && pherAt(pherAlarmCur, cols, rows, sx, sy) > 2.0);
-          const entry = { idx, x: sx, y: sy, maxHp: maxHpK };
+          const entry = allocStructEntry(idx, sx, sy, maxHpK);
           if (underThreat) _breachedStructs.push(entry);
           else _routineStructs.push(entry);
         }
@@ -13483,11 +13953,15 @@
     const raidTargetCol = col._raidTargetCol || null;
     let raidTargetGates = null;
     if (raidTargetCol && antGateCount > 0 && world.blockKind) {
-      const bk = world.blockKind;
-      for (const idx of raidTargetCol.blockCells) {
-        if (bk[idx] === 2) {
-          if (!raidTargetGates) raidTargetGates = [];
-          raidTargetGates.push({ x: (idx % cols) + 0.5, y: ((idx / cols) | 0) + 0.5 });
+      if (raidTargetCol._navVer === _blockGridVer && raidTargetCol._navCols === cols && raidTargetCol._navAntGateCount === antGateCount) {
+        raidTargetGates = raidTargetCol._liveGatePts || null;
+      } else {
+        const bk = world.blockKind;
+        for (const idx of raidTargetCol.blockCells) {
+          if (bk[idx] === 2) {
+            if (!raidTargetGates) raidTargetGates = [];
+            raidTargetGates.push({ x: (idx % cols) + 0.5, y: ((idx / cols) | 0) + 0.5 });
+          }
         }
       }
     }
@@ -13500,6 +13974,11 @@
     const localRallyR2 = localRallyR * localRallyR;
     const bossSenseR2 = 36.0 * 36.0;
     const bossMiniSenseR2 = 18.0 * 18.0;
+
+    const retBox = col._retBox || (col._retBox = new Int32Array([cols, -1, rows, -1]));
+    const exBox = col._exBox || (col._exBox = new Int32Array([cols, -1, rows, -1]));
+    let retX0 = retBox[0], retX1 = retBox[1], retY0 = retBox[2], retY1 = retBox[3];
+    let exX0 = exBox[0], exX1 = exBox[1], exY0 = exBox[2], exY1 = exBox[3];
 
     for (let sub = 0; sub < subSteps; sub++) {
       if (col.buildCooldown > 0) {
@@ -13708,7 +14187,7 @@
 
         // 2b. Tunneling: a blocked forager/worker chews through an ant-built wall
         //     (never user-drawn walls) when the cost-benefit says tunnel beats detour.
-        if (role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell && anySolid) {
+        if (antWallCount > 0 && role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell) {
           const tun = findTunnelTarget(col, ant);
           if (tun) {
             ant.tunnelCell = tun;
@@ -13773,18 +14252,20 @@
             ant.a += (Math.random() - 0.5) * 0.35;
             angleChanged = true;
           } else {
-            const lx = ant.x + Math.cos(ant.a - 1.1) * effStep;
-            const ly = ant.y + Math.sin(ant.a - 1.1) * effStep;
-            const rx = ant.x + Math.cos(ant.a + 1.1) * effStep;
-            const ry = ant.y + Math.sin(ant.a + 1.1) * effStep;
+            const lx = ant.x + (moveCa * COS_11 + moveSa * SIN_11) * effStep;
+            const ly = ant.y + (moveSa * COS_11 - moveCa * SIN_11) * effStep;
             if (!segmentHitsSolidForAnt(ant.x, ant.y, lx, ly, ownerVal)) {
               ant.a -= 1.1;
               ant.x = lx; ant.y = ly;
-            } else if (!segmentHitsSolidForAnt(ant.x, ant.y, rx, ry, ownerVal)) {
-              ant.a += 1.1;
-              ant.x = rx; ant.y = ry;
             } else {
-              ant.a += Math.PI + (Math.random() - 0.5) * 0.6;
+              const rx = ant.x + (moveCa * COS_11 - moveSa * SIN_11) * effStep;
+              const ry = ant.y + (moveSa * COS_11 + moveCa * SIN_11) * effStep;
+              if (!segmentHitsSolidForAnt(ant.x, ant.y, rx, ry, ownerVal)) {
+                ant.a += 1.1;
+                ant.x = rx; ant.y = ry;
+              } else {
+                ant.a += Math.PI + (Math.random() - 0.5) * 0.6;
+              }
             }
             angleChanged = true;
           }
@@ -13896,9 +14377,10 @@
           // 4b. Raider stealing from enemy farm pool (highest priority raid target) or enemy nest bank
           if (!stoleFood && isRaider && raidTargetCol) {
             // Check enemy farms first
-            if (world.farms.length > 0) {
-              for (let fi = 0; fi < world.farms.length; fi++) {
-                const fm = world.farms[fi];
+            const enemyFarms = raidTargetCol._ownedFarms || world.farms;
+            if (enemyFarms.length > 0) {
+              for (let fi = 0; fi < enemyFarms.length; fi++) {
+                const fm = enemyFarms[fi];
                 if (fm.ownerColId !== raidTargetCol.id || fm.pool < 1.0) continue;
                 const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
                 if (fdx * fdx + fdy * fdy <= 7.84) {
@@ -13947,9 +14429,10 @@
             }
           }
           // 4c. Own-farm food pool harvesting by workers
-          if (!stoleFood && !isSoldier && !isHealer && world.farms.length > 0) {
-            for (let fi = 0; fi < world.farms.length; fi++) {
-              const fm = world.farms[fi];
+          const ownFarmsH = col._ownedFarms || world.farms;
+          if (!stoleFood && !isSoldier && !isHealer && ownFarmsH.length > 0) {
+            for (let fi = 0; fi < ownFarmsH.length; fi++) {
+              const fm = ownFarmsH[fi];
               if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
               const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
               if (fdx * fdx + fdy * fdy < 5.76) {
@@ -14017,7 +14500,9 @@
                   if (f < nFoods) {
                     for (let k = f; k < foods.length && k < nFoods; k++) {
                       _foodAvoidMask[k] = shouldWorkerAvoidNode(foods[k], col) ? 1 : 0;
+                      if (k < _foodInUserWallLen) _foodInUserWall[k] = wallAtSim(foods[k].x, foods[k].y) ? 1 : 0;
                     }
+                    if (_foodInUserWallLen > foods.length) _foodInUserWallLen = foods.length;
                   }
                   if (fd.spawnerId == null) scheduleFoodRespawn();
                 }
@@ -14050,6 +14535,10 @@
               if (frac < 0) frac = 0; else if (frac > 1) frac = 1;
               const nv = pherCur[gi] + depositAmt * (1.0 + 0.55 * frac);
               pherCur[gi] = nv < 255 ? nv : 255;
+              if (xi < retX0) retX0 = xi;
+              if (xi > retX1) retX1 = xi;
+              if (yi < retY0) retY0 = yi;
+              if (yi > retY1) retY1 = yi;
             }
           } else if (!ant.building && pherExitCur && exitDepositAmt > 1e-6) {
             const nh = cachedHub || pickNearestHub(colHubs, ant.x, ant.y);
@@ -14059,11 +14548,19 @@
             const headingOut = (dxH * cDep + dyH * sDep) >= 0;
             const nv = pherExitCur[gi] + exitDepositAmt * (headingOut ? 1.25 : 0.75);
             pherExitCur[gi] = nv < 255 ? nv : 255;
+            if (xi < exX0) exX0 = xi;
+            if (xi > exX1) exX1 = xi;
+            if (yi < exY0) exY0 = yi;
+            if (yi > exY1) exY1 = yi;
           }
           // Tunneling ants mark the chewed route with food-trail pheromone, like normal foragers.
           if (tunneling && pherCur && depositAmt > 1e-6 && !ant.carrying) {
             const nv = pherCur[gi] + depositAmt * 0.6;
             pherCur[gi] = nv < 255 ? nv : 255;
+            if (xi < retX0) retX0 = xi;
+            if (xi > retX1) retX1 = xi;
+            if (yi < retY0) retY0 = yi;
+            if (yi > retY1) retY1 = yi;
           }
         }
       }
@@ -14073,6 +14570,8 @@
         wallMinBank, pauseWalls, gateReserveAmt, gateCostNow, popMargin
       );
     }
+    retBox[0] = retX0; retBox[1] = retX1; retBox[2] = retY0; retBox[3] = retY1;
+    exBox[0] = exX0; exBox[1] = exX1; exBox[2] = exY0; exBox[3] = exY1;
 
     if (antsArr.length === 0 && col.foodBank >= CFG.sim.foodPerAnt && CFG.sim.maxAntsPerColony > 0) {
       col.foodBank -= CFG.sim.foodPerAnt;
@@ -14101,7 +14600,42 @@
   //   (reuses convertNeutralWall; non-healers use the free path, healers pay convertFoodCost).
   // User walls take no sim damage (they are indestructible), so HP only exists after test damage;
   // regen restores toward wallMaxHp. Bedrock cells are never claimed, healed, or erased.
+  // Reusable spatial hash buffers for stepWallClaims (avoids O(wallCells * ants) scans & Array.from allocs)
+  let _clHead = new Int32Array(0);
+  let _clNearMask = new Uint8Array(0);
+  let _clGridW = 0, _clGridH = 0;
+  let _clCap = 0;
+  let _clNext = new Int32Array(0);
+  let _clX = new Float32Array(0);
+  let _clY = new Float32Array(0);
+  let _clCol = new Uint16Array(0);
+  let _clAntIdx = new Int32Array(0);
+  let _clIsHealer = new Uint8Array(0);
+
+  function rebuildUnclaimedWallCoarse() {
+    _unclaimedWallCoarse.fill(0);
+    _unclaimedWallTotal = 0;
+    _unclaimedWallDirty = false;
+    if (!hasWalls) return;
+    if (_wallBboxDirty) updateWallSimBounds();
+    if (_wallMaxIx < _wallMinIx) return;
+    const wg = wallGrid, bg = bedrockGrid, wo = wallOwner;
+    for (let iy = _wallMinIy; iy <= _wallMaxIy; iy++) {
+      const ro = iy * WALL_COLS;
+      const byRow = (iy >> WALL_CLAIM_BSHIFT) * WALL_CLAIM_BW;
+      for (let ix = _wallMinIx; ix <= _wallMaxIx; ix++) {
+        const idx = ro + ix;
+        if (wg[idx] && !bg[idx] && !wo[idx]) {
+          _unclaimedWallCoarse[byRow + (ix >> WALL_CLAIM_BSHIFT)]++;
+          _unclaimedWallTotal++;
+        }
+      }
+    }
+  }
+
   function stepWallClaims(dt) {
+    const nCols = colonies.length;
+    if (nCols === 0) return;
     const claimR = Math.max(1, CFG.sim.claimRadius || 10);
     const claimR2 = claimR * claimR;
     const regenPerSec = Math.max(0, CFG.sim.wallClaimRegenPerSec || 2.0);
@@ -14109,51 +14643,173 @@
     const healR = Math.max(1, CFG.sim.healRadius || 4.0);
     const healR2 = healR * healR;
     const convCost = Math.max(0, CFG.sim.convertFoodCost ?? 15);
-    const nCols = colonies.length;
-    if (nCols === 0) return;
 
-    // Pass 1: claim unclaimed user-wall cells. Iterate wall cells inside the union of ant
-    // positions expanded by the claim radius (sim space).
-    if (hasWalls) {
-      let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
-      for (const col of colonies) {
-        for (const a of col.ants) {
+    if (hasWalls && _unclaimedWallDirty) rebuildUnclaimedWallCoarse();
+    const doPass1 = hasWalls && _unclaimedWallTotal > 0;
+    const doPass2 = _claimedWalls.size > 0;
+    const doPass3 = !!(world.neutralCells && world.neutralCells.size > 0 && antWallCount + antGateCount > 0);
+    if (!doPass1 && !doPass2 && !doPass3) return;
+
+    // Build reusable ant spatial hash lazily (only when at least one pass actually needs proximity queries)
+    const bucketSz = Math.max(2.6, claimR, healR);
+    const invBucket = 1 / bucketSz;
+    const gw = Math.max(1, Math.ceil(world.cols * invBucket));
+    const gh = Math.max(1, Math.ceil(world.rows * invBucket));
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    let hashBuilt = false;
+    let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+
+    function ensureClaimAntHash() {
+      if (hashBuilt) return;
+      hashBuilt = true;
+      let totalAnts = 0;
+      for (let ci = 0; ci < nCols; ci++) totalAnts += colonies[ci].ants.length;
+      if (_clGridW !== gw || _clGridH !== gh) {
+        _clGridW = gw; _clGridH = gh;
+        _clHead = new Int32Array(gw * gh);
+        _clNearMask = new Uint8Array(gw * gh);
+      }
+      if (totalAnts > _clCap) {
+        _clCap = Math.max(256, totalAnts * 2);
+        _clNext = new Int32Array(_clCap);
+        _clX = new Float32Array(_clCap);
+        _clY = new Float32Array(_clCap);
+        _clCol = new Uint16Array(_clCap);
+        _clAntIdx = new Int32Array(_clCap);
+        _clIsHealer = new Uint8Array(_clCap);
+      }
+      _clHead.fill(-1);
+      _clNearMask.fill(0);
+      let k = 0;
+      for (let ci = 0; ci < nCols; ci++) {
+        const ants = colonies[ci].ants;
+        const nA = ants.length;
+        for (let ai = 0; ai < nA; ai++) {
+          const a = ants[ai];
           if (a._dead || a.hp <= 0) continue;
-          if (a.x < ax0) ax0 = a.x;
-          if (a.x > ax1) ax1 = a.x;
-          if (a.y < ay0) ay0 = a.y;
-          if (a.y > ay1) ay1 = a.y;
+          const x = a.x, y = a.y;
+          if (x < ax0) ax0 = x;
+          if (x > ax1) ax1 = x;
+          if (y < ay0) ay0 = y;
+          if (y > ay1) ay1 = y;
+          _clX[k] = x;
+          _clY[k] = y;
+          _clCol[k] = ci;
+          _clAntIdx[k] = ai;
+          _clIsHealer[k] = (a.role === 'healer') ? 1 : 0;
+          let bx = (x * invBucket) | 0;
+          if (bx < 0) bx = 0; else if (bx > gwM1) bx = gwM1;
+          let by = (y * invBucket) | 0;
+          if (by < 0) by = 0; else if (by > ghM1) by = ghM1;
+          const bIdx = by * gw + bx;
+          _clNext[k] = _clHead[bIdx];
+          _clHead[bIdx] = k;
+          k++;
         }
       }
+      // 3x3 dilate occupied buckets into _clNearMask so empty 8x8 wall blocks reject in O(1)
+      for (let by = 0; by < gh; by++) {
+        const ro = by * gw;
+        for (let bx = 0; bx < gw; bx++) {
+          if (_clHead[ro + bx] === -1) continue;
+          const nx0 = bx > 0 ? bx - 1 : 0, nx1 = bx < gwM1 ? bx + 1 : gwM1;
+          const ny0 = by > 0 ? by - 1 : 0, ny1 = by < ghM1 ? by + 1 : ghM1;
+          for (let ny = ny0; ny <= ny1; ny++) {
+            const nro = ny * gw;
+            for (let nx = nx0; nx <= nx1; nx++) _clNearMask[nro + nx] = 1;
+          }
+        }
+      }
+    }
+
+    const sxStep = size.w / (WALL_COLS * world.cellSize);
+    const syStep = size.h / (WALL_ROWS * world.cellSize);
+
+    // Pass 1: claim unclaimed user-wall cells using 8x8 coarse blocks + ant spatial hash.
+    if (doPass1) {
+      ensureClaimAntHash();
       if (ax1 > ax0 || ay1 > ay0) {
-        const gx0 = Math.max(0, Math.floor((ax0 - claimR) * world.cellSize / size.w * WALL_COLS));
-        const gx1 = Math.min(WALL_COLS - 1, Math.ceil((ax1 + claimR) * world.cellSize / size.w * WALL_COLS));
-        const gy0 = Math.max(0, Math.floor((ay0 - claimR) * world.cellSize / size.h * WALL_ROWS));
-        const gy1 = Math.min(WALL_ROWS - 1, Math.ceil((ay1 + claimR) * world.cellSize / size.h * WALL_ROWS));
-        for (let iy = gy0; iy <= gy1; iy++) {
-          const ro = iy * WALL_COLS;
-          for (let ix = gx0; ix <= gx1; ix++) {
-            const idx = ro + ix;
-            if (!wallGrid[idx] || bedrockGrid[idx] || wallOwner[idx]) continue;
-            // Cell center in sim space (wall row iy=0 is the screen BOTTOM; sim y is y-up).
-            const wx = (ix + 0.5) / WALL_COLS * size.w;
-            const wy = (1 - (iy + 0.5) / WALL_ROWS) * size.h;
-            const sx = wx / world.cellSize, sy = (size.h - wy) / world.cellSize;
-            let bestD2 = claimR2, bestOwner = 0;
-            for (let ci = 0; ci < nCols; ci++) {
-              const col = colonies[ci];
-              for (let ai = 0; ai < col.ants.length; ai++) {
-                const a = col.ants[ai];
-                if (a._dead || a.hp <= 0) continue;
-                const ddx = a.x - sx, ddy = a.y - sy;
-                const d2 = ddx * ddx + ddy * ddy;
-                if (d2 < bestD2) { bestD2 = d2; bestOwner = ci + 1; }
+        let gx0 = Math.floor((ax0 - claimR) * world.cellSize / size.w * WALL_COLS);
+        let gx1 = Math.ceil((ax1 + claimR) * world.cellSize / size.w * WALL_COLS);
+        let gy0 = Math.floor((ay0 - claimR) * world.cellSize / size.h * WALL_ROWS);
+        let gy1 = Math.ceil((ay1 + claimR) * world.cellSize / size.h * WALL_ROWS);
+        if (gx0 < _wallMinIx) gx0 = _wallMinIx;
+        if (gx1 > _wallMaxIx) gx1 = _wallMaxIx;
+        if (gy0 < _wallMinIy) gy0 = _wallMinIy;
+        if (gy1 > _wallMaxIy) gy1 = _wallMaxIy;
+        if (gx0 < 0) gx0 = 0;
+        if (gx1 >= WALL_COLS) gx1 = WALL_COLS - 1;
+        if (gy0 < 0) gy0 = 0;
+        if (gy1 >= WALL_ROWS) gy1 = WALL_ROWS - 1;
+        if (gx0 <= gx1 && gy0 <= gy1) {
+          const wg = wallGrid, bg = bedrockGrid, wo = wallOwner;
+          const bxStart = gx0 >> WALL_CLAIM_BSHIFT, bxEnd = gx1 >> WALL_CLAIM_BSHIFT;
+          const byStart = gy0 >> WALL_CLAIM_BSHIFT, byEnd = gy1 >> WALL_CLAIM_BSHIFT;
+          for (let cby = byStart; cby <= byEnd; cby++) {
+            const cbyRow = cby * WALL_CLAIM_BW;
+            const iy0 = Math.max(gy0, cby << WALL_CLAIM_BSHIFT);
+            const iy1 = Math.min(gy1, ((cby + 1) << WALL_CLAIM_BSHIFT) - 1);
+            let aby0 = (((iy0 + 0.5) * syStep) * invBucket) | 0;
+            let aby1 = (((iy1 + 0.5) * syStep) * invBucket) | 0;
+            if (aby0 < 0) aby0 = 0; else if (aby0 > ghM1) aby0 = ghM1;
+            if (aby1 < 0) aby1 = 0; else if (aby1 > ghM1) aby1 = ghM1;
+            for (let cbx = bxStart; cbx <= bxEnd; cbx++) {
+              const blkIdx = cbyRow + cbx;
+              if (_unclaimedWallCoarse[blkIdx] === 0) continue;
+              const ix0 = Math.max(gx0, cbx << WALL_CLAIM_BSHIFT);
+              const ix1 = Math.min(gx1, ((cbx + 1) << WALL_CLAIM_BSHIFT) - 1);
+              let abx0 = (((ix0 + 0.5) * sxStep) * invBucket) | 0;
+              let abx1 = (((ix1 + 0.5) * sxStep) * invBucket) | 0;
+              if (abx0 < 0) abx0 = 0; else if (abx0 > gwM1) abx0 = gwM1;
+              if (abx1 < 0) abx1 = 0; else if (abx1 > gwM1) abx1 = gwM1;
+              let nearAnyAnt = false;
+              for (let aby = aby0; aby <= aby1 && !nearAnyAnt; aby++) {
+                const aro = aby * gw;
+                for (let abx = abx0; abx <= abx1; abx++) {
+                  if (_clNearMask[aro + abx]) { nearAnyAnt = true; break; }
+                }
               }
-            }
-            if (bestOwner > 0) {
-              wallOwner[idx] = bestOwner;
-              _claimedWalls.add(idx);
-              wallDirty = true;
+              if (!nearAnyAnt) continue;
+              for (let iy = iy0; iy <= iy1; iy++) {
+                const ro = iy * WALL_COLS;
+                const sy = (iy + 0.5) * syStep;
+                let cy = (sy * invBucket) | 0;
+                if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+                const qy0 = cy > 0 ? cy - 1 : 0, qy1 = cy < ghM1 ? cy + 1 : ghM1;
+                for (let ix = ix0; ix <= ix1; ix++) {
+                  const idx = ro + ix;
+                  if (!wg[idx] || bg[idx] || wo[idx]) continue;
+                  const sx = (ix + 0.5) * sxStep;
+                  let cx = (sx * invBucket) | 0;
+                  if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+                  if (!_clNearMask[cy * gw + cx]) continue;
+                  const qx0 = cx > 0 ? cx - 1 : 0, qx1 = cx < gwM1 ? cx + 1 : gwM1;
+                  let bestD2 = claimR2, bestOwner = 0;
+                  for (let qy = qy0; qy <= qy1; qy++) {
+                    const qro = qy * gw;
+                    for (let qx = qx0; qx <= qx1; qx++) {
+                      for (let j = _clHead[qro + qx]; j !== -1; j = _clNext[j]) {
+                        const ddx = _clX[j] - sx, ddy = _clY[j] - sy;
+                        const d2 = ddx * ddx + ddy * ddy;
+                        if (d2 < bestD2) {
+                          bestD2 = d2;
+                          bestOwner = _clCol[j] + 1;
+                        } else if (d2 === bestD2 && bestOwner > 0) {
+                          const own = _clCol[j] + 1;
+                          if (own < bestOwner) bestOwner = own;
+                        }
+                      }
+                    }
+                  }
+                  if (bestOwner > 0) {
+                    wo[idx] = bestOwner;
+                    _claimedWalls.add(idx);
+                    wallDirty = true;
+                    if (_unclaimedWallCoarse[blkIdx] > 0) _unclaimedWallCoarse[blkIdx]--;
+                    if (_unclaimedWallTotal > 0) _unclaimedWallTotal--;
+                  }
+                }
+              }
             }
           }
         }
@@ -14161,31 +14817,46 @@
     }
 
     // Pass 2: heal damaged claimed user walls (healer boost + worker passive regen).
-    if (_claimedWalls.size > 0) {
+    if (doPass2) {
       const maxHp = Math.max(1, wallMaxHp);
-      for (const idx of Array.from(_claimedWalls)) {
+      for (const idx of _claimedWalls) {
         if (!wallGrid[idx] || bedrockGrid[idx]) { _claimedWalls.delete(idx); wallOwner[idx] = 0; continue; }
         const hp = wallHp[idx];
         if (hp <= 0) { _claimedWalls.delete(idx); continue; }   // undamaged: nothing to heal
         if (hp >= maxHp - 0.05) { wallHp[idx] = 0; _claimedWalls.delete(idx); wallDirty = true; continue; }
         const ownerVal = wallOwner[idx];
-        if (ownerVal < 1 || ownerVal > nCols) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); continue; }
-        const col = colonies[ownerVal - 1];
-        if (!col) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); continue; }
+        if (ownerVal < 1 || ownerVal > nCols) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); _unclaimedWallDirty = true; continue; }
+        const ownerCi = ownerVal - 1;
+        if (!colonies[ownerCi]) { wallOwner[idx] = 0; wallHp[idx] = 0; _claimedWalls.delete(idx); _unclaimedWallDirty = true; continue; }
+        ensureClaimAntHash();
         const ixw = idx % WALL_COLS, iyw = (idx / WALL_COLS) | 0;
-        // Wall row iyw=0 is the screen BOTTOM (matches paintWallPx); sim y is y-up.
-        const sx = (ixw + 0.5) / WALL_COLS * size.w / world.cellSize;
-        const sy = (iyw + 0.5) / WALL_ROWS * size.h / world.cellSize;
-        let nearestD2 = Infinity, hasHealerNear = false;
-        for (let ai = 0; ai < col.ants.length; ai++) {
-          const a = col.ants[ai];
-          if (a._dead || a.hp <= 0) continue;
-          const ddx = a.x - sx, ddy = a.y - sy;
-          const d2 = ddx * ddx + ddy * ddy;
-          if (d2 < nearestD2) nearestD2 = d2;
-          if (a.role === 'healer' && d2 <= healR2) { hasHealerNear = true; break; }
+        const sx = (ixw + 0.5) * sxStep;
+        const sy = (iyw + 0.5) * syStep;
+        let cx = (sx * invBucket) | 0;
+        if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+        let cy = (sy * invBucket) | 0;
+        if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+        if (!_clNearMask[cy * gw + cx]) continue;
+        const qx0 = cx > 0 ? cx - 1 : 0, qx1 = cx < gwM1 ? cx + 1 : gwM1;
+        const qy0 = cy > 0 ? cy - 1 : 0, qy1 = cy < ghM1 ? cy + 1 : ghM1;
+        let hasAntNear = false, hasHealerNear = false;
+        for (let qy = qy0; qy <= qy1 && !(hasAntNear && hasHealerNear); qy++) {
+          const qro = qy * gw;
+          for (let qx = qx0; qx <= qx1; qx++) {
+            for (let j = _clHead[qro + qx]; j !== -1; j = _clNext[j]) {
+              if (_clCol[j] !== ownerCi) continue;
+              const ddx = _clX[j] - sx, ddy = _clY[j] - sy;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 <= claimR2) hasAntNear = true;
+              if (_clIsHealer[j] && d2 <= healR2) {
+                hasHealerNear = true;
+                if (hasAntNear) break;
+              }
+            }
+            if (hasAntNear && hasHealerNear) break;
+          }
         }
-        if (nearestD2 > claimR2) continue;   // no colony ant nearby: no regen
+        if (!hasAntNear) continue;   // no colony ant nearby: no regen
         const rate = (hasHealerNear ? healPerSec : regenPerSec) * dt;
         if (rate > 0) {
           const newHp = Math.min(maxHp, hp + rate);
@@ -14197,31 +14868,62 @@
     }
 
     // Pass 3: convert ant-built neutral walls/gates adjacent to a live colony ant.
-    if (world.neutralCells && world.neutralCells.size > 0 && antWallCount + antGateCount > 0) {
-      const convR2 = 2.6 * 2.6;
-      for (const col of colonies) {
-        if (!col.ants || col.ants.length === 0) continue;
-        if ((col.foodBank || 0) < convCost) continue;
-        for (const idx of Array.from(world.neutralCells)) {
-          if (world.blockGrid[idx] !== 0) continue;
-          const k = world.blockKind[idx];
+    if (doPass3) {
+      let anyCanAfford = false;
+      for (let ci = 0; ci < nCols; ci++) {
+        if (colonies[ci].ants.length > 0 && (colonies[ci].foodBank || 0) >= convCost) {
+          anyCanAfford = true;
+          break;
+        }
+      }
+      if (anyCanAfford) {
+        ensureClaimAntHash();
+        const convR2 = 2.6 * 2.6;
+        const colsW = world.cols;
+        const bgW = world.blockGrid, bkW = world.blockKind;
+        for (const idx of world.neutralCells) {
+          if (bgW[idx] !== 0) continue;
+          const k = bkW[idx];
           if (k !== 1 && k !== 2) continue;
-          const bx = idx % world.cols, by = (idx / world.cols) | 0;
-          const cx = bx + 0.5, cy = by + 0.5;
-          for (let ai = 0; ai < col.ants.length; ai++) {
-            const a = col.ants[ai];
-            if (a._dead || a.hp <= 0) continue;
-            const ddx = a.x - cx, ddy = a.y - cy;
-            if (ddx * ddx + ddy * ddy <= convR2) {
-              // Healers pay convertFoodCost; workers convert for free (claim-by-proximity).
-              const res = convertNeutralWall(col, bx, by, a.role === 'healer' ? { ant: a } : { free: true });
+          const bx = idx % colsW, by = (idx / colsW) | 0;
+          const sx = bx + 0.5, sy = by + 0.5;
+          let cx = (sx * invBucket) | 0;
+          if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+          let cy = (sy * invBucket) | 0;
+          if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+          if (!_clNearMask[cy * gw + cx]) continue;
+          const qx0 = cx > 0 ? cx - 1 : 0, qx1 = cx < gwM1 ? cx + 1 : gwM1;
+          const qy0 = cy > 0 ? cy - 1 : 0, qy1 = cy < ghM1 ? cy + 1 : ghM1;
+          let bestCi = nCols, bestAi = 0x7fffffff;
+          for (let qy = qy0; qy <= qy1; qy++) {
+            const qro = qy * gw;
+            for (let qx = qx0; qx <= qx1; qx++) {
+              for (let j = _clHead[qro + qx]; j !== -1; j = _clNext[j]) {
+                const cIdx = _clCol[j];
+                if (cIdx > bestCi) continue;
+                const aIdx = _clAntIdx[j];
+                if (cIdx === bestCi && aIdx >= bestAi) continue;
+                const colC = colonies[cIdx];
+                if ((colC.foodBank || 0) < convCost) continue;
+                const ddx = _clX[j] - sx, ddy = _clY[j] - sy;
+                if (ddx * ddx + ddy * ddy <= convR2) {
+                  bestCi = cIdx;
+                  bestAi = aIdx;
+                }
+              }
+            }
+          }
+          if (bestCi < nCols) {
+            const colC = colonies[bestCi];
+            const a = colC.ants[bestAi];
+            if (a && !a._dead && a.hp > 0) {
+              const res = convertNeutralWall(colC, bx, by, a.role === 'healer' ? { ant: a } : { free: true });
               if (res.ok) {
                 world.neutralCells.delete(idx);
-                blockTexDirty = true;
+                markBlockGridDirty();
                 _solidCoarseDirty = true;
                 wallFlowDirty = true;
               }
-              break;
             }
           }
         }
@@ -14314,7 +15016,7 @@
             world.blockSmokeTime[idx] = 0;
           }
           if (wallDied) wallFlowDirty = true;
-          blockTexDirty = true;
+          markBlockGridDirty();
           _solidCoarseDirty = true;
           recomputeColonyHealth(col);
           if (structureBlockDied) checkColonyConnectivity(col);
@@ -14378,7 +15080,7 @@
             }
           }
           if (neutralWallDied) wallFlowDirty = true;
-          blockTexDirty = true;
+          markBlockGridDirty();
           _solidCoarseDirty = true;
         }
         _totalBlocks += world.neutralCells.size;
@@ -14481,7 +15183,7 @@
     col.foodBank = Math.max(0, (col.foodBank || 0) * 0.5);
     col.capitalTransfers = xferIdx;
     recomputeColonyHealth(col);
-    blockTexDirty = true;
+    markBlockGridDirty();
     return true;
   }
 
@@ -14593,33 +15295,39 @@
 
     // FEATURE 4c: attribute nest damage to the last attacking colony. When a
     // colony's nest HP crosses a damage threshold, record who hit it last.
-    for (const [defId, dmgAcc] of colNestDmgAccum.entries()) {
-      const defCol = colonies.find((c) => c.id === defId);
-      if (defCol && dmgAcc >= 1) {
-        const last = colLastAttacker.get(defId);
-        if (last && last.attackerId !== defId) {
-          defCol._lastNestAttackerId = last.attackerId;
-          defCol._lastNestAttackerAt = last.at;
+    if (colNestDmgAccum.size > 0) {
+      for (const [defId, dmgAcc] of colNestDmgAccum.entries()) {
+        if (dmgAcc >= 1) {
+          const defCol = colonies.find((c) => c.id === defId);
+          if (defCol) {
+            const last = colLastAttacker.get(defId);
+            if (last && last.attackerId !== defId) {
+              defCol._lastNestAttackerId = last.attackerId;
+              defCol._lastNestAttackerAt = last.at;
+            }
+          }
         }
       }
-      colNestDmgAccum.set(defId, 0);
+      colNestDmgAccum.clear();
     }
 
     // FEATURE 4c: colony-vs-colony annihilation detection. Aggro keys are
     // "defenderId:attackerId"; when the defender drops out of the map entirely
     // (destroyed this step) while an attacker remains, that's a kill.
-    for (let ci = colonies.length - 1; ci >= 0; ci--) {
-      const col = colonies[ci];
-      const pfx = col.id + ':';
-      for (const [k, rem] of colonyAggro.entries()) {
-        if (!k.startsWith(pfx) || rem > 0) continue;
-        const atkId = parseInt(k.slice(pfx.length), 10);
-        const atk = colonies.find((c) => c.id === atkId);
-        if (!atk || atk.ants.length === 0) continue;
-        const key = '_killVs_' + atkId;
-        if (worldSimTime - (col[key] || -999) < 60.0) continue;
-        col[key] = worldSimTime;
-        pushLiveEvent(col.name + ' destroyed ' + atk.name, colColorOf(atk), 'war');
+    if (colonyAggro.size > 0) {
+      for (let ci = colonies.length - 1; ci >= 0; ci--) {
+        const col = colonies[ci];
+        const pfx = col.id + ':';
+        for (const [k, rem] of colonyAggro.entries()) {
+          if (!k.startsWith(pfx) || rem > 0) continue;
+          const atkId = parseInt(k.slice(pfx.length), 10);
+          const atk = colonies.find((c) => c.id === atkId);
+          if (!atk || atk.ants.length === 0) continue;
+          const key = '_killVs_' + atkId;
+          if (worldSimTime - (col[key] || -999) < 60.0) continue;
+          col[key] = worldSimTime;
+          pushLiveEvent(col.name + ' destroyed ' + atk.name, colColorOf(atk), 'war');
+        }
       }
     }
 
@@ -14775,11 +15483,12 @@
     const maxHpNow = Math.max(1, CFG.sim.antMaxHp);
     const invMaxHp = 1.0 / maxHpNow;
     const INV_TWO_PI_128 = 128.0 / (Math.PI * 2);
-    const perColonySync = [];
-    for (let ci = 0; ci < colonies.length; ci++) {
+    const perColonySync = _lastRenderSync.perColony;
+    const nCols = colonies.length;
+    for (let ci = 0; ci < nCols; ci++) {
       const col = colonies[ci];
       const colorSlot = ci % MAX_COLONIES;
-      if (ci < MAX_COLONIES) antColorData.set(parseColor(col.spec.color), colorSlot * 3);
+      if (ci < MAX_COLONIES) antColorData.set(getColonyLinearRgb(col), colorSlot * 3);
       const startAnt = antCount;
       const ants = col.ants;
       const nA = ants.length;
@@ -14819,16 +15528,20 @@
                        + dmg * 0.99;
         antCount++;
       }
-      perColonySync.push({
-        index: ci,
-        id: col.id,
-        simAnts: col.ants.length,
-        renderedAnts: antCount - startAnt
-      });
+      let syncEntry = perColonySync[ci];
+      if (!syncEntry) {
+        syncEntry = { index: ci, id: col.id, simAnts: nA, renderedAnts: antCount - startAnt };
+        perColonySync[ci] = syncEntry;
+      } else {
+        syncEntry.index = ci;
+        syncEntry.id = col.id;
+        syncEntry.simAnts = nA;
+        syncEntry.renderedAnts = antCount - startAnt;
+      }
     }
+    perColonySync.length = nCols;
     _lastRenderSync.simTotal = totalAnts;
     _lastRenderSync.renderedTotal = antCount;
-    _lastRenderSync.perColony = perColonySync;
 
     let foodCount = 0;
     for (let i = 0; i < world.foods.length && foodCount < MAX_FOODS; i++) {
@@ -14978,7 +15691,7 @@
 
     // Upload dirty walls & rebuild deflection/wake field before Pass 1 uses it
     if (wallDirty) uploadWallTex();
-    else if (wallFlowDirty) rebuildWallFlow();
+    if (wallFlowDirty) rebuildWallFlow();
 
     // Pass 1: field -> low-res RGBA8 texture
     gl.disable(gl.BLEND);
@@ -15037,10 +15750,11 @@
     gl.uniform1f(du.uColorNum, CFG.colorNum);
     gl.uniform3fv(du.uWave, parseColor(CFG.waveColor));
     gl.uniform3fv(du.uBackground, parseColor(CFG.backgroundColor));
-    const pal = Array.isArray(CFG.palette) ? CFG.palette.slice(0, 8) : [];
-    pal.forEach((c, i) => paletteData.set(parseColor(c), i * 3));
+    const palArr = Array.isArray(CFG.palette) ? CFG.palette : null;
+    const palLen = palArr ? Math.min(8, palArr.length) : 0;
+    for (let i = 0; i < palLen; i++) paletteData.set(parseColor(palArr[i]), i * 3);
     gl.uniform3fv(du.uPalette, paletteData);
-    gl.uniform1i(du.uPaletteCount, Math.max(pal.length, 1));
+    gl.uniform1i(du.uPaletteCount, palLen > 1 ? palLen : 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     _perf.glDrawCalls++;
 
@@ -15087,13 +15801,26 @@
       nestTacticData[nestCount] = dominantTacticIdx(col);
       nestCount++;
       if (bkRender) {
-        for (const idx of col.blockCells) {
-          if (bkRender[idx] === 3 && hubCount < MAX_HUBS_UNIFORM) {
-            const hxC = (idx % world.cols) + 0.5;
-            const hyC = ((idx / world.cols) | 0) + 0.5;
+        if (col._renderHubVer !== _blockGridVer || col._renderHubCols !== world.cols) {
+          let rPts = null;
+          const wCols = world.cols;
+          for (const idx of col.blockCells) {
+            if (bkRender[idx] === 3) {
+              if (!rPts) rPts = [];
+              rPts.push({ x: (idx % wCols) + 0.5, y: ((idx / wCols) | 0) + 0.5 });
+            }
+          }
+          col._renderHubPts = rPts;
+          col._renderHubVer = _blockGridVer;
+          col._renderHubCols = wCols;
+        }
+        const rHubs = col._renderHubPts;
+        if (rHubs) {
+          for (let hi = 0; hi < rHubs.length && hubCount < MAX_HUBS_UNIFORM; hi++) {
+            const hPt = rHubs[hi];
             const ho = hubCount << 2;
-            hubData[ho]     = hxC * world.cellSize;
-            hubData[ho + 1] = size.h - hyC * world.cellSize;
+            hubData[ho]     = hPt.x * world.cellSize;
+            hubData[ho + 1] = size.h - hPt.y * world.cellSize;
             hubData[ho + 2] = ci;
             hubData[ho + 3] = 1.0;
             hubCount++;
@@ -15910,6 +16637,8 @@
     if (changed) {
       hasWalls = wallCount > 0;
       wallDirty = true;
+      wallFlowDirty = true;
+      _unclaimedWallDirty = true;
       _wallBboxDirty = true;
       _solidCoarseDirty = true;
       updateWallSimBounds();
@@ -16183,9 +16912,11 @@
     clearColonyAggro(colonies[hitIdx].id);
     // Release user-wall claims held by this colony before reindexing (indices shift below it).
     const delOwner = hitIdx + 1;
+    let releasedWall = false;
     for (let i = 0; i < wallOwner.length; i++) {
-      if (wallOwner[i] === delOwner) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); }
+      if (wallOwner[i] === delOwner) { wallOwner[i] = 0; wallHp[i] = 0; _claimedWalls.delete(i); releasedWall = true; }
     }
+    if (releasedWall) { wallDirty = true; _unclaimedWallDirty = true; }
     colonies.splice(hitIdx, 1);
     reindexColonyBlocks();
     uploadPherAtlas();
@@ -16643,6 +17374,9 @@
   function refreshEventsDom(force) {
     if (!eventsBodyEl) return;
     if (!force && !events.open) return;
+    if (!force && events._lastRenderedSeq === liveEventSeq && events._lastRenderedLen === liveEvents.length) return;
+    events._lastRenderedSeq = liveEventSeq;
+    events._lastRenderedLen = liveEvents.length;
     eventsBodyEl.innerHTML = buildLiveEventsHtml();
   }
 
@@ -17301,6 +18035,7 @@
       wallOwner[idx] = Math.max(1, (colIdx | 0) + 1);
       _claimedWalls.add(idx);
       wallDirty = true;
+      _unclaimedWallDirty = true;
       return true;
     },
     paintWallCellPx: (px, py, radiusCss, kind = 0) => paintWallPx(px, py, Math.max(3, radiusCss), kind),
