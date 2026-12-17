@@ -366,6 +366,51 @@
   }
   .insp-kv .k { opacity: 0.66; }
   .insp-kv .v { color: #fff; font-weight: 600; text-align: right; }
+  .brain-panel {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 5px 6px; background: rgba(66, 212, 245, 0.06);
+    border: 1px solid rgba(66, 212, 245, 0.25); border-radius: 3px;
+  }
+  .brain-head {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
+    text-transform: uppercase; color: #42d4f5;
+  }
+  .brain-levers {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px;
+    font-size: 9px;
+  }
+  .brain-lever {
+    display: flex; align-items: center; gap: 4px;
+  }
+  .brain-lever-name {
+    flex: 0 0 52px; opacity: 0.7; font-size: 8px;
+  }
+  .brain-lever-bar {
+    flex: 1; height: 5px; background: rgba(255,255,255,0.08);
+    border-radius: 1px; position: relative; overflow: hidden;
+  }
+  .brain-lever-fill {
+    position: absolute; top: 0; height: 100%; border-radius: 1px;
+    transition: width 0.15s linear, left 0.15s linear;
+  }
+  .brain-lever-val {
+    flex: 0 0 26px; text-align: right; font-size: 8px; opacity: 0.85;
+  }
+  .brain-mutations {
+    display: flex; gap: 3px; flex-wrap: wrap; font-size: 8px;
+  }
+  .brain-mut-badge {
+    padding: 1px 4px; border-radius: 2px; font-size: 8px;
+    background: rgba(227, 37, 107, 0.2); border: 1px solid rgba(227, 37, 107, 0.4);
+  }
+  .brain-mut-badge.pos { background: rgba(82, 224, 124, 0.2); border-color: rgba(82, 224, 124, 0.4); }
+  .brain-sparkline {
+    height: 18px; width: 100%; display: flex; align-items: flex-end; gap: 1px;
+  }
+  .brain-spark-bar {
+    flex: 1; min-width: 2px; border-radius: 1px 1px 0 0;
+  }
   .insp-actions {
     display: flex; gap: 4px; margin-top: 2px;
   }
@@ -1046,12 +1091,16 @@
       miniBossSpeed: 9.0,          // mini-boss movement speed (sim cells/s)
       bossFoodDrop: 1800,          // total food units dropped across nodes on boss death (meaningful, not game-breaking)
       bossAttackStrengthRatio: 0.18, // colony (or alliance) soldier+archer HP >= ratio * boss.hp to attack (must be reachable by a developed colony, else the spider is unkillable)
-      // --- Colony learning / lightweight adaptive tactics ---
-      tacticsEnabled: true,        // enable per-colony exponential-weights tactic learning & behavioral biases
-      tacticsLearningRate: 0.18,   // exponential-weights step size (eta) per outcome event
-      tacticsEvalInterval: 15.0,   // sim seconds between periodic combat-exchange tactic evaluations
-      tacticsMinWeight: 0.35,      // lower clamp on each tactic weight
-      tacticsMaxWeight: 2.50,      // upper clamp on each tactic weight
+      // --- Colony genome learning (9-lever ES + inheritance) ---
+      tacticsEnabled: true,        // enable per-colony genome learning & derived behavioral biases
+      tacticsLearningRate: 0.18,   // ES sigma adaptation base (raises when losing, lowers when winning)
+      tacticsEvalInterval: 25.0,   // sim seconds per fitness-evaluation window (ES step cadence)
+      tacticsMinWeight: 0.35,      // unused (kept for config compat)
+      tacticsMaxWeight: 2.50,      // unused (kept for config compat)
+      genomeSigmaStart: 0.15,      // initial per-lever perturbation size for the (1+1)-ES
+      genomeSigmaMin: 0.02,        // lower clamp on adaptive ES sigma
+      genomeSigmaMax: 0.40,        // upper clamp on adaptive ES sigma
+      genomeSplitMutation: 0.08,   // per-lever mutation magnitude on colony split inheritance
       // --- Natural seed spawners, loose seeds & ant-built farms ---
       spawnerFoodRate: 7.0,        // food units/sim-sec grown by each natural spawner into its food blob (economy parity with foodRegrow)
       spawnerRegrowDelay: 25.0,    // sim seconds before a depleted spawner sprouts a fresh food blob
@@ -1886,7 +1935,7 @@
   uniform vec3  uSelAnt;               // xy = selected ant world CSS px (y-down), z = active (>0.5)
   uniform int   uNestCount;
   uniform vec4  uNests[${MAX_COLONIES}]; // xy = CSS px (y-down), z = colonyIdx, w = population fraction
-  uniform vec3  uNestMeta[${MAX_COLONIES}]; // x = aggro (0..1), y = allied (0/1), z = dominant tactic idx (0..5, -1 = none)
+  uniform vec3  uNestMeta[${MAX_COLONIES}]; // x = aggro (0..1), y = allied (0/1), z = genome archetype idx (0..5, 6 = Balanced clamps to 5, -1 = none)
   uniform int   uHoverColony;            // hovered colony index in uNests (-1 = none)
   uniform int   uHubCount;
   uniform vec4  uHubs[${MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
@@ -4437,175 +4486,276 @@
   }
   /*
    * =========================================================================
-   * COLONY LEARNING / ADAPTIVE TACTICS DESIGN (Lightweight Bandit Prototype)
+   * COLONY LEARNING — PER-COLONY LEVER GENOME + HYBRID (1+1)-ES LEARNING
    * =========================================================================
-   * Architecture comparison evaluated:
-   *   (a) CHOSEN — Per-colony Exponential-Weights Multi-Armed Bandit:
-   *       Each colony maintains 6 scalar tactic weights (wallUp, archerSiege,
-   *       soldierRush, guardHubs, retaliateRaid, focusBossFire) in [0.35, 2.50].
-   *       Discrete outcome hooks (combat exchanges every 15 sim-s, raid end,
-   *       boss spider kills) update weights via w <- clamp(w * exp(eta * r)).
-   *       Derived behavioral bias floats are precomputed ONLY on weight change,
-   *       so hot-path per-ant / build / quota checks read cached floats with
-   *       O(1) cost and near-zero (<0.1ms) frame overhead.
-   *       Memory: O(colonies * 6) floats. Deterministic per colony, pause-safe
-   *       (all timers in worldSimTime).
-   *   (b) Hashed situation->action table: bounded memory, good future extension
-   *       once coarse state buckets (e.g. threat x economy x neighbor-count) are
-   *       desired, but adds hash lookup & credit-assignment complexity not
-   *       needed for the initial prototype.
-   *   (c) REJECTED — Neural network / full RL per ant or per colony: far too
-   *       heavy for single-file zero-dep JS at 60fps with 500-2000+ ants.
-   *
-   * Future extension path:
-   *   - Inherit mutated parent tactic weights on colony split/mutation.
-   *   - Partition weights into 2-3 coarse contexts (peace / war / boss).
-   *   - Surface dominant tactic badge in Colony Inspector UI.
+   * Architecture (chosen over the previous 6-tactic bandit):
+   *   Each colony carries col.genome = Float32Array(9) in [0,1] — nine
+   *   continuous behavioral levers the colony evolves through its lifetime.
+   *   A (1+1)-ES step runs once per ~25 sim-seconds per colony:
+   *     1. Windowed fitness ΔF: bounded, normalized terms (pop growth via
+   *        tanh of net pop rate, net food rate, combat exchange, nest-HP
+   *        retention) summed into [-1,1], plus discrete outcome pulses
+   *        (raid end, boss kills, nest damage) added to the current window.
+   *     2. Perturb 1-2 random levers by ±sigma; if ΔF improved, keep,
+   *        else revert from col.genomePrev. Sigma adapts: raised when the
+   *        colony is losing (ants/HP), lowered while winning.
+   *   Derived behavior biases (same cached field names as the old bandit)
+   *   are recomputed ONLY when the genome changes, so hot paths read cached
+   *   floats at O(1). Five new cached floats (trailTrustMult,
+   *   forageRangeMult, expansionDriveMult, repairUrgencyMult,
+   *   riskToleranceMult) feed the new behavior hooks.
+   *   Inheritance: colony splits mutate the parent genome (±0.08/lever);
+   *   respawns seed ~70% from a mutated top-fitness genome (living or
+   *   hall-of-fame), ~30% fresh random. col.parentId / col.gen track lineage.
+   *   Archetype labels (Fortress/Swarm/Siege/Forager/Expansionist/Slayer)
+   *   are descriptive-only: nearest prototype by cosine similarity with
+   *   hysteresis, never constraining behavior.
+   *   Memory: O(colonies * 9) floats. Deterministic per colony, pause-safe
+   *   (all timers in worldSimTime). Learning never runs per-ant.
    * =========================================================================
    */
-  const TACTIC_KEYS = ['wallUp', 'archerSiege', 'soldierRush', 'guardHubs', 'retaliateRaid', 'focusBossFire'];
-  function recomputeTacticBiases(t) {
-    const w = t.weights;
-    const b = t.biases;
-    b.wallBuildMult = clampNum(0.60 + 0.40 * w.wallUp, 0.70, 1.60);
-    b.archerShareMult = clampNum(0.55 + 0.45 * w.archerSiege, 0.65, 1.65);
-    b.warriorShareMult = clampNum(0.75 + 0.25 * w.soldierRush, 0.80, 1.30);
-    b.guardSquadMult = clampNum(0.65 + 0.35 * w.guardHubs, 0.70, 1.50);
-    b.raidAggrMult = clampNum(1.25 - 0.25 * w.retaliateRaid, 0.70, 1.20);
-    b.bossRatioMult = clampNum(1.20 - 0.20 * w.focusBossFire, 0.75, 1.15);
+  const LEVER_KEYS = ['aggression', 'defenseInvestment', 'unitMix', 'trailTrust', 'forageRange', 'expansionDrive', 'bossResponse', 'repairUrgency', 'riskTolerance'];
+  const K_LEVERS = 9;
+  // Descriptive archetype prototypes over the 9 levers (read-only labels; never constrain behavior).
+  const ARCHETYPES = [
+    { name: 'Fortress',     v: [0.15, 0.90, 0.30, 0.55, 0.35, 0.20, 0.30, 0.85, 0.25] },
+    { name: 'Swarm',        v: [0.45, 0.25, 0.15, 0.75, 0.65, 0.45, 0.20, 0.25, 0.70] },
+    { name: 'Siege',        v: [0.45, 0.45, 0.85, 0.45, 0.35, 0.20, 0.60, 0.40, 0.60] },
+    { name: 'Forager',      v: [0.05, 0.20, 0.10, 0.80, 0.95, 0.55, 0.10, 0.20, 0.15] },
+    { name: 'Expansionist', v: [0.20, 0.30, 0.35, 0.55, 0.50, 0.95, 0.15, 0.35, 0.40] },
+    { name: 'Slayer',       v: [0.90, 0.40, 0.55, 0.35, 0.30, 0.25, 0.85, 0.30, 0.80] }
+  ];
+  const ARCHETYPE_BALANCED_IDX = 6;
+
+  function genomeRandomFill() {
+    const g = new Float32Array(K_LEVERS);
+    for (let i = 0; i < K_LEVERS; i++) g[i] = 0.35 + Math.random() * 0.45;
+    return g;
   }
-  function createColonyTactics(colonyId) {
-    const t = {
-      colonyId,
-      weights: {
-        wallUp: 1.0,
-        archerSiege: 1.0,
-        soldierRush: 1.0,
-        guardHubs: 1.0,
-        retaliateRaid: 1.0,
-        focusBossFire: 1.0
-      },
+  function genomeMutate(src, mag) {
+    const g = new Float32Array(K_LEVERS);
+    for (let i = 0; i < K_LEVERS; i++) g[i] = clampNum(src[i] + (Math.random() * 2 - 1) * mag, 0, 1);
+    return g;
+  }
+  // col.tactics is kept as the biases container (same field names) so the ~6 existing
+  // behavior read sites are unchanged; only the derivation (genome -> biases) is new.
+  function initColonyGenome(col, inherit, parentId, gen) {
+    col.genome = inherit ? new Float32Array(inherit) : genomeRandomFill();
+    col.genomePrev = new Float32Array(col.genome);
+    col.parentId = (parentId !== undefined && parentId !== null) ? parentId : null;
+    col.gen = gen || 0;
+    col.fitnessEMA = 0;
+    col.tactics = {
       biases: {
-        wallBuildMult: 1.0,
-        archerShareMult: 1.0,
-        warriorShareMult: 1.0,
-        guardSquadMult: 1.0,
-        raidAggrMult: 1.0,
-        bossRatioMult: 1.0
-      },
-      updates: 0,
-      lastUpdateSimTime: 0,
+        wallBuildMult: 1.0, archerShareMult: 1.0, warriorShareMult: 1.0,
+        guardSquadMult: 1.0, raidAggrMult: 1.0, bossRatioMult: 1.0,
+        trailTrustMult: 1.0, forageRangeMult: 1.0, expansionDriveMult: 1.0,
+        repairUrgencyMult: 1.0, riskToleranceMult: 1.0
+      }
+    };
+    col.learn = {
+      sigma: clampNum(CFG.sim.genomeSigmaStart ?? 0.15, 0.01, 1.0),
+      trialActive: false,
+      baselineDF: 0,
+      baselineEMA: 0,
+      windowPulses: 0,
       lastEvalSimTime: worldSimTime,
+      lastDeliveries: 0,
       lastDamageDealt: 0,
       lastDamageTaken: 0,
       lastCombatDeaths: 0,
-      lastArcherShots: 0,
       lastNestHp: Math.max(1, CFG.sim.nestHp),
-      history: []
+      trials: 0,
+      accepted: 0,
+      history: [],
+      lastDelta: 0,
+      lastMutations: []
     };
-    recomputeTacticBiases(t);
-    return t;
+    recomputeColonyBiases(col);
   }
-  function recordColonyTacticOutcome(col, tacticKey, reward, reason = 'outcome') {
-    if (!CFG.sim.tacticsEnabled || !col || !col.tactics) return false;
-    const t = col.tactics;
-    if (t.weights[tacticKey] === undefined) return false;
-    const eta = clampNum(CFG.sim.tacticsLearningRate ?? 0.18, 0.01, 1.0);
-    const minW = Math.max(0.1, CFG.sim.tacticsMinWeight ?? 0.35);
-    const maxW = Math.max(minW, CFG.sim.tacticsMaxWeight ?? 2.50);
-    const r = clampNum(Number(reward) || 0, -1.5, 1.5);
-    const nextW = clampNum(t.weights[tacticKey] * Math.exp(eta * r), minW, maxW);
-    t.weights[tacticKey] = nextW;
-    t.updates++;
-    t.lastUpdateSimTime = worldSimTime;
-    t.history.push({ t: +worldSimTime.toFixed(2), tactic: tacticKey, reward: +r.toFixed(3), reason, weight: +nextW.toFixed(4) });
-    if (t.history.length > 8) t.history.shift();
-    recomputeTacticBiases(t);
+  function recomputeColonyBiases(col) {
+    const g = col.genome, b = col.tactics.biases;
+    b.wallBuildMult = clampNum(0.55 + 1.00 * g[1], 0.55, 1.55);            // defenseInvestment
+    b.archerShareMult = clampNum(0.60 + 0.85 * g[2], 0.60, 1.45);          // unitMix (high = archers)
+    b.warriorShareMult = clampNum(0.78 + 0.44 * g[0], 0.78, 1.22);         // aggression
+    b.guardSquadMult = clampNum(0.65 + 0.75 * g[1], 0.65, 1.40);           // defenseInvestment
+    b.raidAggrMult = clampNum(0.60 + 0.90 * g[0], 0.60, 1.50);             // aggression -> raid propensity
+    b.bossRatioMult = clampNum(0.78 + 0.52 * g[6], 0.78, 1.30);            // bossResponse
+    // New hooks (cached floats; behavior sites read O(1)):
+    b.trailTrustMult = clampNum(0.35 + 1.40 * g[3], 0.35, 1.75);           // trailTrust
+    b.forageRangeMult = clampNum(0.65 + 0.75 * g[4], 0.65, 1.40);          // forageRange
+    b.expansionDriveMult = clampNum(0.55 + 1.00 * g[5], 0.55, 1.55);       // expansionDrive
+    b.repairUrgencyMult = clampNum(0.50 + 1.10 * g[7], 0.50, 1.60);        // repairUrgency
+    b.riskToleranceMult = clampNum(1.45 - 0.75 * g[8], 0.70, 1.45);        // riskTolerance (high = fight longer = lower retreat HP threshold)
+  }
+  // Discrete outcome hooks (reward sources): add a pulse to the current window's ΔF.
+  function recordColonyOutcomePulse(col, reward, reason) {
+    if (!CFG.sim.tacticsEnabled || !col || !col.genome || !col.learn) return false;
+    col.learn.windowPulses += clampNum(Number(reward) || 0, -1.5, 1.5);
     return true;
   }
-  function stepColonyTactics() {
+  function colonyPopRate(col) {
+    const h = col.popHistory;
+    if (!h || h.length < 2) return 0;
+    const dt = h[h.length - 1].t - h[0].t;
+    if (dt <= 0) return 0;
+    return (h[h.length - 1].n - h[0].n) / dt;
+  }
+  // Hall of fame: (genome, fitnessEMA) of dead colonies, kept for respawn seeding.
+  const genomeHallOfFame = [];
+  function recordGenomeHallOfFame(col) {
+    if (!col || !col.genome) return;
+    genomeHallOfFame.push({ genome: new Float32Array(col.genome), fitnessEMA: +(col.fitnessEMA || 0).toFixed(3), name: col.name, color: col.spec ? col.spec.color : null });
+    genomeHallOfFame.sort((a, b) => b.fitnessEMA - a.fitnessEMA);
+    while (genomeHallOfFame.length > 8) genomeHallOfFame.pop();
+  }
+  function pickRespawnGenome() {
+    // ~70%: mutated top-fitness genome (best living or hall-of-fame); ~30%: fresh random.
+    if (Math.random() < 0.70) {
+      let bestLiving = null;
+      for (let i = 0; i < colonies.length; i++) {
+        const c = colonies[i];
+        if (!c.genome) continue;
+        if (!bestLiving || (c.fitnessEMA || 0) > (bestLiving.fitnessEMA || 0)) bestLiving = c;
+      }
+      const hof = genomeHallOfFame.length ? genomeHallOfFame[0] : null;
+      let src = null;
+      if (bestLiving && hof) src = (bestLiving.fitnessEMA || 0) >= hof.fitnessEMA ? bestLiving.genome : hof.genome;
+      else if (bestLiving) src = bestLiving.genome;
+      else if (hof) src = hof.genome;
+      if (src) {
+        return { genome: genomeMutate(src, clampNum(CFG.sim.genomeSplitMutation ?? 0.08, 0.01, 0.5)), parentId: null };
+      }
+    }
+    return { genome: genomeRandomFill(), parentId: null };
+  }
+  function stepColonyLearning() {
     if (!CFG.sim.tacticsEnabled) return;
-    const interval = Math.max(2.0, CFG.sim.tacticsEvalInterval ?? 15.0);
+    const interval = Math.max(2.0, CFG.sim.tacticsEvalInterval ?? 25.0);
+    const sigmaBase = clampNum(CFG.sim.genomeSigmaStart ?? 0.15, 0.01, 1.0);
+    const sigmaMin = clampNum(CFG.sim.genomeSigmaMin ?? 0.02, 0.005, 1.0);
+    const sigmaMax = clampNum(CFG.sim.genomeSigmaMax ?? 0.40, 0.05, 2.0);
     for (let ci = 0; ci < colonies.length; ci++) {
       const col = colonies[ci];
-      const t = col.tactics;
-      if (!t) continue;
-      if (worldSimTime - t.lastEvalSimTime < interval) continue;
-      t.lastEvalSimTime = worldSimTime;
+      const g = col.genome;
+      const L = col.learn;
+      if (!g || !L) continue;
+      if (worldSimTime - L.lastEvalSimTime < interval) continue;
+      L.lastEvalSimTime = worldSimTime;
 
+      // --- 1. Windowed fitness ΔF (bounded terms, sum ~[-1,1]) ---
+      const pop = col.ants.length;
+      const popRate = colonyPopRate(col);
+      const popTerm = Math.tanh(popRate * 0.5);
+      const dDelivered = Math.max(0, (col.deliveries || 0) - L.lastDeliveries);
+      const foodTerm = clampNum(pop > 0 ? dDelivered / (pop * 0.5) : 0, 0, 1);
       const dealtNow = col.damageDealt || 0;
       const takenNow = col.damageTaken || 0;
-      const deathsNow = col.combatDeaths || 0;
-      let archerShotsNow = 0;
-      const ants = col.ants;
-      for (let ai = 0; ai < ants.length; ai++) {
-        if (ants[ai].role === 'archer') archerShotsNow += (ants[ai].archerShotsFired || 0);
-      }
-      const dDealt = Math.max(0, dealtNow - t.lastDamageDealt);
-      const dTaken = Math.max(0, takenNow - t.lastDamageTaken);
-      const dDeaths = Math.max(0, deathsNow - t.lastCombatDeaths);
-      const dShots = Math.max(0, archerShotsNow - t.lastArcherShots);
-      const dNestLost = Math.max(0, t.lastNestHp - col.nestHp);
+      const dDealt = Math.max(0, dealtNow - L.lastDamageDealt);
+      const dTaken = Math.max(0, takenNow - L.lastDamageTaken);
+      const combatTerm = (dDealt + dTaken > 0) ? (dDealt - dTaken) / Math.max(30, dDealt + dTaken) : 0;
+      const dNestLost = Math.max(0, L.lastNestHp - col.nestHp);
+      const nestTerm = clampNum(1 - 2 * dNestLost / Math.max(1, L.lastNestHp), -1, 1);
+      let dF = 0.30 * popTerm + 0.30 * foodTerm + 0.25 * clampNum(combatTerm, -1, 1) + 0.15 * nestTerm;
+      dF += L.windowPulses;
+      L.windowPulses = 0;
+      dF = clampNum(dF, -1.5, 1.5);
+      L.lastDelta = dF;
 
-      if (dDealt + dTaken >= 25 || dDeaths >= 2) {
-        const net = (dDealt - dTaken) / Math.max(30, dDealt + dTaken);
-        if (dShots >= 3) {
-          recordColonyTacticOutcome(col, 'archerSiege', net >= 0 ? (0.35 + 0.40 * net) : -0.25, 'combat_archer');
+      // --- 2. (1+1)-ES with alternating baseline/trial windows ---
+      // Window N (parent): measure baseline fitness. Window N+1 (trial): measure the
+      // mutant launched in window N, then judge it against the baseline. The baseline
+      // is a rolling EMA so a saturating colony isn't compared against a stale value.
+      if (L.trialActive) {
+        // Trial window: judge the mutant against the parent baseline.
+        if (dF > L.baselineDF) {
+          L.accepted++;
+          L.sigma = clampNum(L.sigma * 0.92, sigmaMin, sigmaMax);
+        } else {
+          col.genome = new Float32Array(col.genomePrev);
+          recomputeColonyBiases(col);
+          L.sigma = clampNum(L.sigma * 1.15, sigmaMin, sigmaMax);
         }
-        if (net > 0.15) {
-          recordColonyTacticOutcome(col, 'soldierRush', 0.30 + 0.40 * net, 'combat_win');
-        } else if (net < -0.15) {
-          recordColonyTacticOutcome(col, 'soldierRush', -0.35, 'combat_loss');
-          recordColonyTacticOutcome(col, 'wallUp', 0.35, 'combat_loss_fortify');
+        L.trialActive = false;
+        // Next window is a baseline window — no new trial launched here.
+      } else {
+        // Parent window: update rolling baseline, then launch a trial for the next window.
+        L.baselineEMA = L.baselineEMA * 0.5 + dF * 0.5;
+        L.baselineDF = L.baselineEMA;
+        col.genomePrev = new Float32Array(col.genome);
+        const nMut = 1 + ((Math.random() < 0.5) ? 1 : 0);
+        const mutIdx = [];
+        for (let m = 0; m < nMut; m++) {
+          const idx = (Math.random() * K_LEVERS) | 0;
+          if (mutIdx.indexOf(idx) === -1) mutIdx.push(idx);
         }
-      }
-      if (dNestLost >= 10) {
-        recordColonyTacticOutcome(col, 'wallUp', 0.45, 'nest_damaged');
-        recordColonyTacticOutcome(col, 'guardHubs', 0.30, 'nest_damaged');
+        const deltas = [];
+        for (let m = 0; m < mutIdx.length; m++) {
+          const i = mutIdx[m];
+          const d = (Math.random() < 0.5 ? -1 : 1) * L.sigma * (0.5 + Math.random() * 0.5);
+          const nv = clampNum(col.genome[i] + d, 0, 1);
+          deltas.push({ i, lever: LEVER_KEYS[i], d: +(nv - col.genome[i]).toFixed(4), t: +worldSimTime.toFixed(1) });
+          col.genome[i] = nv;
+        }
+        recomputeColonyBiases(col);
+        L.trialActive = true;
+        L.trials++;
+        L.lastMutations = deltas;
+        if (L.lastMutations.length > 6) L.lastMutations = L.lastMutations.slice(-6);
       }
 
-      t.lastDamageDealt = dealtNow;
-      t.lastDamageTaken = takenNow;
-      t.lastCombatDeaths = deathsNow;
-      t.lastArcherShots = archerShotsNow;
-      t.lastNestHp = col.nestHp;
+      // Sigma adaptation: losing (ants/HP) raises sigma, winning lowers it.
+      const dDeaths = Math.max(0, (col.combatDeaths || 0) - L.lastCombatDeaths);
+      const losing = (dDeaths >= 2 || col.nestHp < L.lastNestHp - 10 || popRate < -0.05);
+      if (losing) L.sigma = clampNum(L.sigma * 1.18, sigmaMin, sigmaMax);
+      else if (dF > L.baselineDF) L.sigma = clampNum(L.sigma * 0.90, sigmaMin, sigmaMax);
+      else L.sigma = clampNum(L.sigma + (sigmaBase - L.sigma) * 0.10, sigmaMin, sigmaMax);
 
-      // FEATURE 4b: detect dominant-tactic change for the live event feed
-      const domKey = dominantTacticKey(col);
-      if (domKey && domKey !== col._lastDomTactic) {
-        if (col._lastDomTactic) {
-          // Strategy shifts are evident from nest graphics and inspector — no event needed.
-        }
-        col._lastDomTactic = domKey;
-      }
+      // --- bookkeeping ---
+      L.history.push(+dF.toFixed(3));
+      if (L.history.length > 24) L.history.shift();
+      col.fitnessEMA = +(col.fitnessEMA * 0.7 + dF * 0.3).toFixed(4);
+      L.lastDeliveries = col.deliveries || 0;
+      L.lastDamageDealt = dealtNow;
+      L.lastDamageTaken = takenNow;
+      L.lastCombatDeaths = col.combatDeaths || 0;
+      L.lastNestHp = col.nestHp;
     }
   }
-  // FEATURE 4b: human label for each tactic key (inspector + events feed)
-  const TACTIC_LABELS = {
-    wallUp: 'Fortify',
-    archerSiege: 'Archer siege',
-    soldierRush: 'Soldier rush',
-    guardHubs: 'Hub guard',
-    retaliateRaid: 'Raid retaliation',
-    focusBossFire: 'Boss focus'
-  };
-  function tacticLabel(key) { return TACTIC_LABELS[key] || key; }
-  function dominantTacticKey(col) {
-    if (!col || !col.tactics) return null;
-    const w = col.tactics.weights;
-    let best = null, bestV = -Infinity;
-    for (const k of TACTIC_KEYS) {
-      const v = w[k];
-      if (v > bestV) { bestV = v; best = k; }
+  // Descriptive archetype labels: cosine similarity to prototypes, hysteresis margin +0.08.
+  function genomeArchetypeIdx(col) {
+    if (!col || !col.genome) return -1;
+    const g = col.genome;
+    let norm = 0;
+    for (let i = 0; i < K_LEVERS; i++) norm += g[i] * g[i];
+    norm = Math.sqrt(norm);
+    if (norm < 1e-6) return -1;
+    const simOf = (v) => {
+      let dot = 0, pn = 0;
+      for (let i = 0; i < K_LEVERS; i++) { dot += g[i] * v[i]; pn += v[i] * v[i]; }
+      return dot / (norm * Math.sqrt(pn));
+    };
+    let best = 0, bestSim = -Infinity;
+    for (let a = 0; a < ARCHETYPES.length; a++) {
+      const s = simOf(ARCHETYPES[a].v);
+      if (s > bestSim) { bestSim = s; best = a; }
     }
+    if (bestSim < 0.72) return ARCHETYPE_BALANCED_IDX;
+    const cur = col._archetypeIdx;
+    if (typeof cur === 'number' && cur >= 0 && cur < ARCHETYPES.length && cur !== best) {
+      if (bestSim < simOf(ARCHETYPES[cur].v) + 0.08) return cur;
+    }
+    col._archetypeIdx = best;
     return best;
   }
-  // FEATURE 4b: dominant tactic index for nest shader (0..5, -1 = none)
+  function archetypeLabel(idx) {
+    if (idx === null || idx === undefined || idx < 0) return null;
+    if (idx >= ARCHETYPES.length) return 'Balanced';
+    return ARCHETYPES[idx].name;
+  }
+  // Nest shader index (0..5 prototype, 6 = Balanced -> shader clamps to 5) — contract unchanged.
   function dominantTacticIdx(col) {
-    const k = dominantTacticKey(col);
-    if (!k) return -1;
-    const i = TACTIC_KEYS.indexOf(k);
-    return i >= 0 ? i : -1;
+    return genomeArchetypeIdx(col);
   }
   function getWarriorShare(col) {
     const base = clampNum(CFG.sim.warriorShare, 0, 1);
@@ -5025,24 +5175,24 @@
   function endColonyRaid(col, applyCooldown = true) {
     if (col.raidState) {
       const rs = col.raidState;
-      // Record raid outcome feedback for attacker & defender tactics
+      // Record raid outcome feedback as genome fitness pulses (attacker & defender)
       if (CFG.sim.tacticsEnabled) {
         const succeeded = (rs.deliveredTotal >= 10 || rs.stolenTotal >= 15);
         if (succeeded) {
-          recordColonyTacticOutcome(col, 'retaliateRaid', 0.55, 'raid_success');
-          recordColonyTacticOutcome(col, 'soldierRush', 0.30, 'raid_success');
+          recordColonyOutcomePulse(col, 0.55, 'raid_success');
+          recordColonyOutcomePulse(col, 0.30, 'raid_success');
         } else {
-          recordColonyTacticOutcome(col, 'retaliateRaid', -0.40, 'raid_failed');
-          recordColonyTacticOutcome(col, 'guardHubs', 0.25, 'raid_failed');
+          recordColonyOutcomePulse(col, -0.40, 'raid_failed');
+          recordColonyOutcomePulse(col, 0.25, 'raid_failed');
         }
         const defCol = findLivingColonyById(rs.targetId);
         if (defCol) {
           if (defCol.nestHp >= defCol.maxNestHp * 0.85) {
-            recordColonyTacticOutcome(defCol, 'wallUp', 0.45, 'survived_raid');
-            recordColonyTacticOutcome(defCol, 'guardHubs', 0.30, 'survived_raid');
+            recordColonyOutcomePulse(defCol, 0.45, 'survived_raid');
+            recordColonyOutcomePulse(defCol, 0.30, 'survived_raid');
           } else {
-            recordColonyTacticOutcome(defCol, 'retaliateRaid', 0.45, 'raided_retaliate');
-            recordColonyTacticOutcome(defCol, 'wallUp', 0.35, 'raided_fortify');
+            recordColonyOutcomePulse(defCol, 0.45, 'raided_retaliate');
+            recordColonyOutcomePulse(defCol, 0.35, 'raided_fortify');
           }
         }
       }
@@ -5700,7 +5850,8 @@
       tip.length = (tip.length || 0) + 1;
       tip.dirAngle = wrapAngle(tip.dirAngle + wrapAngle(stepAng - tip.dirAngle) * 0.45 + (Math.random() - 0.5) * 0.32);
       // Side branching: perpendicular-ish sprout from active tendril tip
-      if (tip.length >= 3 && col.tendrilTips.length < maxTips && Math.random() < (CFG.sim.branchChance ?? 0.35)) {
+      const expandMult = (col.tactics && CFG.sim.tacticsEnabled) ? col.tactics.biases.expansionDriveMult : 1.0;
+      if (tip.length >= 3 && col.tendrilTips.length < maxTips && Math.random() < clampNum((CFG.sim.branchChance ?? 0.35) * expandMult, 0.05, 0.85)) {
         const side = Math.random() < 0.5 ? 1 : -1;
         const sideAng = wrapAngle(tip.dirAngle + side * (1.05 + Math.random() * 0.55));
         col.tendrilTips.push({
@@ -6623,8 +6774,9 @@
     }
 
     // Upkeep priority: if a wall or gate recently decayed, rebuild it promptly
-    if (col.wallDeficit > 0 && Math.random() < clampNum(0.55 * wallMult, 0.20, 0.90)) return 1;
-    if (col.gateDeficit > 0 && !hasGate && col.ants.length >= 30 && (foodAng === null || ringOwnWalls === 0) && Math.random() < 0.7) return 2;
+    const repairMult = (CFG.sim.tacticsEnabled && col.tactics) ? col.tactics.biases.repairUrgencyMult : 1.0;
+    if (col.wallDeficit > 0 && Math.random() < clampNum(0.55 * wallMult * repairMult, 0.15, 0.92)) return 1;
+    if (col.gateDeficit > 0 && !hasGate && col.ants.length >= 30 && (foodAng === null || ringOwnWalls === 0) && Math.random() < clampNum(0.7 * repairMult, 0.2, 0.95)) return 2;
 
     // Sample smokeAtExact in inner & outer rings around home to detect smoke pressure
     let smokePressure = false;
@@ -7165,7 +7317,8 @@
             fy: clampNum((by + 0.5) / Math.max(1, rows), 0.03, 0.97)
           }
         });
-        const newCol = createColony(spec, newIdx, true);
+        const splitMag = clampNum(CFG.sim.genomeSplitMutation ?? 0.08, 0.01, 0.5);
+        const newCol = createColony(spec, newIdx, true, col.genome ? genomeMutate(col.genome, splitMag) : null, col.id, (col.gen || 0) + 1);
         newCol.home.x = clampNum(bx + 0.5, 1, Math.max(1, cols - 2));
         newCol.home.y = clampNum(by + 0.5, 1, Math.max(1, rows - 2));
         const newOwnerVal = newIdx + 1;
@@ -7212,7 +7365,7 @@
     return spawnedMutants;
   }
 
-  function createColony(spec, index, skipSeed = false) {
+  function createColony(spec, index, skipSeed = false, genomeInherit = null, parentId = null, gen = 0) {
     const cols = world.cols, rows = world.rows;
     const nx = clampNum(spec.nest.fx * cols, 2, Math.max(2, cols - 3));
     const ny = clampNum(spec.nest.fy * rows, 2, Math.max(2, rows - 3));
@@ -7314,7 +7467,7 @@
       farmsDestroyed: 0,
       ants: []
     };
-    col.tactics = createColonyTactics(col.id);
+    initColonyGenome(col, genomeInherit, parentId, gen);
     const initHp = Math.max(1, CFG.sim.antMaxHp);
     for (let i = 0; i < spec.count; i++) {
       col.ants.push(makeAnt(
@@ -7398,7 +7551,8 @@
         fy: clampNum(ry / Math.max(1, rows), 0.03, 0.97)
       }
     });
-    colonies.push(createColony(spec, colonies.length));
+    const respawnGenome = pickRespawnGenome();
+    colonies.push(createColony(spec, colonies.length, false, respawnGenome.genome, respawnGenome.parentId, 0));
     _respawnStats.spawned++;
     pushLiveEvent(spec.name + ' respawns', spec.color, 'birth');
     uploadPherAtlas();
@@ -10241,7 +10395,7 @@
           }
         } else {
           col._raidTargetCol = tCol;
-          const raiderRetreatHp = maxAntHp * 0.35;
+          const raiderRetreatHp = maxAntHp * clampNum(0.35 * (col.tactics ? col.tactics.biases.riskToleranceMult : 1.0), 0.10, 0.50);
           const raidMobR = (col._defendR || 10) + 14.0;
           const raidMobR2 = raidMobR * raidMobR;
           for (let ai = 0; ai < nA; ai++) {
@@ -10267,7 +10421,9 @@
           col.starveTimer = Math.max(0, (col.starveTimer || 0) - dt * 2.0);
         }
         const starveTrigger = (col.foodBank < starveThresh && popDeclining && col.starveTimer >= 15.0) && readiness.hasStarveArmy;
-        const aggrCond = (curAggr >= raidAggrMin) || (curAggr > 0 && popDeclining && col.foodBank < starveThresh + curAggr * raidAggrBonus);
+        // aggression lever: high raidAggrMult lowers the raid trigger threshold
+        const raidAggrEff = raidAggrMin / clampNum((col.tactics && CFG.sim.tacticsEnabled) ? col.tactics.biases.raidAggrMult : 1.0, 0.6, 1.5);
+        const aggrCond = (curAggr >= raidAggrEff) || (curAggr > 0 && popDeclining && col.foodBank < starveThresh + curAggr * raidAggrBonus);
         const aggrTrigger = aggrCond && readiness.hasBankSurplus && readiness.hasArmyReady;
         if (starveTrigger || aggrTrigger) {
           const tCol = pickRaidTarget(col);
@@ -11948,8 +12104,8 @@
         for (let ci = 0; ci < colonies.length; ci++) {
           const c = colonies[ci];
           if (c._bossAttack || c === attackerCol) {
-            recordColonyTacticOutcome(c, 'focusBossFire', 0.70, 'boss_killed');
-            if (countArchers(c) > 0) recordColonyTacticOutcome(c, 'archerSiege', 0.45, 'boss_killed_archers');
+            recordColonyOutcomePulse(c, 0.70, 'boss_killed');
+            if (countArchers(c) > 0) recordColonyOutcomePulse(c, 0.45, 'boss_killed_archers');
           }
         }
       }
@@ -13200,7 +13356,8 @@
       if (val > bestVal) { bestVal = val; bestSide = s * senseAngle; }
     }
 
-    ant.a += bestSide * A.pherGlide * subDt * 2.2
+    const trailTrustMult = (col.tactics && CFG.sim.tacticsEnabled) ? col.tactics.biases.trailTrustMult : 1.0;
+    ant.a += bestSide * A.pherGlide * trailTrustMult * subDt * 2.2
            + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 3.2;
 
     if (useTrailAvoid && !carrying && !haveFoodSense) {
@@ -13945,7 +14102,8 @@
     const maxX = cols - 2;
     const maxY = rows - 2;
     const hx = col.home.x, hy = col.home.y;
-    const foodSenseR = A.senseDist * 3.2;
+    const forageMult = (col.tactics && CFG.sim.tacticsEnabled) ? col.tactics.biases.forageRangeMult : 1.0;
+    const foodSenseR = A.senseDist * 3.2 * forageMult;
     const foodSenseR2 = foodSenseR * foodSenseR;
     const invFoodSenseR = 1 / foodSenseR;
     const homeSenseR = A.senseDist * 3.5;
@@ -15318,6 +15476,7 @@
         } else {
           pushLiveEvent(col.name + ' was destroyed', colColorOf(col), 'death');
         }
+        recordGenomeHallOfFame(col);
         colonies.splice(ci, 1);
         colonyDied = true;
         scheduleColonyRespawn();
@@ -15451,7 +15610,7 @@
     structDmgMap = stepWarTargeting(dt, cols, rows, warOn, engR, chaseTimeout, targetCooldown, maxAntHp, structDmgMap);
     structDmgMap = stepBossSpiderAndAlliances(dt, cols, rows, warOn, structDmgMap);
     structDmgMap = stepArchersAndProjectiles(dt, cols, rows, warOn, structDmgMap);
-    stepColonyTactics();
+    stepColonyLearning();
     const _warDt = performance.now() - _tWar0;
     _perf.combatMs += _warDt;
     _perf.antLoopMs += _warDt;
@@ -17400,6 +17559,7 @@
       },
       war: buildWarSnapshot(col),
       strategy: buildStrategySnapshot(col),
+      brain: buildBrainSnapshot(col),
       guardSquadSize
     };
   }
@@ -17425,12 +17585,65 @@
     };
   }
 
-  // FEATURE 4b: dominant tactic name for the inspector.
+  // Genome archetype snapshot for the inspector (descriptive label only).
   function buildStrategySnapshot(col) {
-    if (!col || !col.tactics || !CFG.sim.tacticsEnabled) return null;
-    const key = dominantTacticKey(col);
-    if (!key) return null;
-    return { key, label: tacticLabel(key), weight: +(col.tactics.weights[key] || 0).toFixed(2) };
+    if (!col || !col.genome || !CFG.sim.tacticsEnabled) return null;
+    const idx = genomeArchetypeIdx(col);
+    const label = archetypeLabel(idx);
+    if (!label) return null;
+    return { key: label, label, weight: +(col.fitnessEMA || 0).toFixed(2) };
+  }
+
+  // Brain view snapshot: levers, recent mutation deltas, fitness history.
+  function buildBrainSnapshot(col) {
+    if (!col || !col.genome || !col.learn || !CFG.sim.tacticsEnabled) return null;
+    const levers = [];
+    for (let i = 0; i < K_LEVERS; i++) levers.push({ name: LEVER_KEYS[i], v: +col.genome[i].toFixed(3) });
+    const L = col.learn;
+    return {
+      levers,
+      fitnessEMA: +(col.fitnessEMA || 0).toFixed(3),
+      fitnessHistory: L.history.slice(-20),
+      recentMutations: L.lastMutations.slice(-6),
+      sigma: +L.sigma.toFixed(3),
+      trials: L.trials,
+      accepted: L.accepted,
+      parentId: col.parentId,
+      gen: col.gen || 0
+    };
+  }
+
+  function buildBrainPanelHtml(brain) {
+    if (!brain) return '';
+    const leverHtml = brain.levers.map((l) => {
+      const pct = Math.round(l.v * 100);
+      const hue = Math.round(l.v * 120);
+      return `<div class="brain-lever">
+        <span class="brain-lever-name">${escapeHtml(l.name)}</span>
+        <span class="brain-lever-bar"><span class="brain-lever-fill" style="left:0;width:${pct}%;background:hsl(${hue},70%,55%)"></span></span>
+        <span class="brain-lever-val">${pct}</span>
+      </div>`;
+    }).join('');
+    const mutHtml = brain.recentMutations.length
+      ? brain.recentMutations.map((m) => `<span class="brain-mut-badge${m.d >= 0 ? ' pos' : ''}">${escapeHtml(m.lever)} ${m.d >= 0 ? '+' : ''}${m.d.toFixed(2)}</span>`).join('')
+      : '<span style="opacity:0.5;font-size:8px">no recent mutations</span>';
+    const hist = brain.fitnessHistory;
+    let sparkHtml = '';
+    if (hist.length) {
+      const maxAbs = Math.max(0.05, ...hist.map((h) => Math.abs(h)));
+      sparkHtml = '<div class="brain-sparkline">' + hist.map((h) => {
+        const frac = Math.abs(h) / maxAbs;
+        const barH = Math.max(2, Math.round(frac * 16));
+        const col = h >= 0 ? '#52e07c' : '#e3256b';
+        return `<span class="brain-spark-bar" style="height:${barH}px;background:${col};opacity:0.85"></span>`;
+      }).join('') + '</div>';
+    }
+    return `<div class="brain-panel">
+      <div class="brain-head"><span>Brain</span><span style="margin-left:auto;font-size:8px;opacity:0.7">σ ${brain.sigma.toFixed(2)} · fit ${brain.fitnessEMA.toFixed(2)} · ${brain.accepted}/${brain.trials} kept</span></div>
+      <div class="brain-levers">${leverHtml}</div>
+      <div class="brain-mutations">${mutHtml}</div>
+      ${sparkHtml}
+    </div>`;
   }
 
   function buildLeaderboardSnapshot() {
@@ -17658,8 +17871,10 @@
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Raid</span><span class="v">${raidTxt}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Angry at</span><span class="v">${warHtml(colSnap.war.angryAt, colSnap.war.angryRemaining)}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Raiding</span><span class="v">${warHtml(colSnap.war.raiding, null)}</span></div>
-            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Strategy</span><span class="v">${colSnap.strategy ? escapeHtml(colSnap.strategy.label) + ' (' + colSnap.strategy.weight.toFixed(2) + ')' : '—'}</span></div>
+            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Archetype</span><span class="v">${colSnap.strategy ? escapeHtml(colSnap.strategy.label) + ' (fit ' + colSnap.strategy.weight.toFixed(2) + ')' : '—'}</span></div>
+            <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Gen</span><span class="v">${colSnap.brain ? (colSnap.brain.gen + (colSnap.brain.parentId !== null ? ' · child of #' + colSnap.brain.parentId : '')) : '—'}</span></div>
           </div>
+          ${buildBrainPanelHtml(colSnap.brain)}
           <div class="insp-actions">
             <button type="button" class="insp-btn" data-insp-act="center-colony" data-col-idx="${colSnap.index}">Center on nest</button>
           </div>
@@ -18845,29 +19060,33 @@
     },
     tacticsState: (colonyIdx) => {
       const readOne = (col) => {
-        if (!col || !col.tactics) return null;
-        const t = col.tactics;
-        const weights = {};
-        for (const k of TACTIC_KEYS) weights[k] = +t.weights[k].toFixed(4);
+        if (!col || !col.genome) return null;
         const biases = {};
-        for (const k of Object.keys(t.biases)) biases[k] = +t.biases[k].toFixed(4);
+        for (const k of Object.keys(col.tactics.biases)) biases[k] = +col.tactics.biases[k].toFixed(4);
+        const genome = {};
+        for (let i = 0; i < K_LEVERS; i++) genome[LEVER_KEYS[i]] = +col.genome[i].toFixed(4);
+        const L = col.learn || {};
         return {
           colonyId: col.id,
           name: col.name,
           enabled: !!CFG.sim.tacticsEnabled,
-          weights,
+          genome,
           biases,
-          updates: t.updates,
-          lastUpdateSimTime: +t.lastUpdateSimTime.toFixed(2),
-          history: t.history.slice()
+          fitnessEMA: +(col.fitnessEMA || 0).toFixed(3),
+          parentId: col.parentId,
+          gen: col.gen || 0,
+          sigma: +(L.sigma || 0).toFixed(3),
+          trials: L.trials || 0,
+          accepted: L.accepted || 0,
+          history: (L.history || []).slice(-24)
         };
       };
       if (colonyIdx === undefined) return colonies.map(readOne);
       return readOne(colonies[colonyIdx]);
     },
-    recordTacticOutcome: (colonyIdx, tacticKey, reward, reason = 'manual') => {
+    recordTacticOutcome: (colonyIdx, reward, reason = 'manual') => {
       const col = colonies[colonyIdx];
-      return col ? recordColonyTacticOutcome(col, tacticKey, reward, reason) : false;
+      return col ? recordColonyOutcomePulse(col, reward, reason) : false;
     },
     farmStats: (colonyIdx) => {
       const serFarm = (fm) => ({
