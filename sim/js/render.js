@@ -128,7 +128,6 @@
 
     let antCount = 0;
     const maxHpNow = Math.max(1, S.CFG.sim.antMaxHp);
-    const invMaxHp = 1.0 / maxHpNow;
     const INV_TWO_PI_128 = 128.0 / (Math.PI * 2);
     const perColonySync = S._lastRenderSync.perColony;
     const nCols = S.colonies.length;
@@ -143,8 +142,10 @@
         const a = ants[i];
         const o = antCount << 2;
         let dmg = 0;
-        if (a.hp < maxHpNow) {
-          dmg = 1.0 - a.hp * invMaxHp;
+        // Per-ant HP ceiling (cost-scaled); fall back to the global base HP.
+        const aMaxHp = a._maxHp || maxHpNow;
+        if (a.hp < aMaxHp) {
+          dmg = 1.0 - a.hp / aMaxHp;
           if (dmg > 1) dmg = 1;
         }
         const role = a.role;

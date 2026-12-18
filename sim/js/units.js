@@ -95,6 +95,54 @@
            role === 'broodmother' || role === 'hatchery' || role === 'saboteur';
   }
 
+  // --- Cost-proportional durability (expensive units recoup their food investment) ---
+  // HP and lifespan scale with each role's food cost relative to a worker
+  // (foodPerAnt), each clamped by a tunable ceiling (CFG.sim.unitHpCostMultMax /
+  // unitLifeCostMultMax). Cheap roles (cost <= foodPerAnt) get 1 = unchanged.
+  // Only HP/lifespan scale; no damage/speed changes.
+  function roleFoodCost(role) {
+    const uc = unitCfg();
+    const base = Math.max(1, S.CFG.sim.foodPerAnt || 10);
+    if (role === 'scout') return Math.max(1, uc.scoutFoodCost || base);
+    if (role === 'leader') return Math.max(1, uc.leaderFoodCost || base * 3.2);
+    if (role === 'shieldguard') return Math.max(1, uc.guardFoodCost || base * 2.2);
+    if (role === 'broodmother') return Math.max(1, uc.broodmotherFoodCost || base * 4.5);
+    if (role === 'saboteur') return Math.max(1, uc.saboteurFoodCost || base * 2.4);
+    if (role === 'archer') return getArcherFoodCost();
+    return base; // worker/soldier/healer & anything unknown = worker cost
+  }
+  S.roleFoodCost = roleFoodCost;
+  function costMult(role, max) {
+    return S.clampNum(roleFoodCost(role) / Math.max(1, S.CFG.sim.foodPerAnt || 10), 1, max);
+  }
+  function roleHpMult(role) {
+    const uc = unitCfg();
+    const cm = costMult(role, S.CFG.sim.unitHpCostMultMax ?? 3.0);
+    // Shieldguard keeps its dedicated tank multiplier, applied as the STRONGER of
+    // cost-scaling vs guardHpMult (never multiplied together — no double-apply).
+    if (role === 'shieldguard') return Math.max(cm, uc.guardHpMult || 1.45);
+    return cm;
+  }
+  function roleLifeMult(role) {
+    return costMult(role, S.CFG.sim.unitLifeCostMultMax ?? 2.5);
+  }
+  S.roleHpMult = roleHpMult;
+  S.roleLifeMult = roleLifeMult;
+  // Refresh a live ant's cost-proportional durability after an in-place role
+  // change (enforceRoleQuota promotions/demotions). Only the worker→archer
+  // promotion changes cost (it deducts extra food); other legacy promotions are
+  // all worker-cost (mult 1). HP is topped up to the new role's max (never
+  // reduced); lifeMult is re-stamped.
+  function refreshRoleDurability(ant) {
+    const role = ant.role;
+    const hpMult = roleHpMult(role);
+    const newMax = Math.max(1, S.CFG.sim.antMaxHp) * hpMult;
+    if (ant.hp < newMax) ant.hp = newMax;
+    ant._maxHp = newMax;
+    ant.lifeMult = roleLifeMult(role);
+  }
+  S.refreshRoleDurability = refreshRoleDurability;
+
   // Permissive backstop caps: the REAL limiter on tech-unit counts is each
   // role's food cost (spawnTechUnit deducts it) plus the strategy-weighted
   // pick in pickSpawnRole. Shares stay high so food economy, not the cap,
@@ -171,7 +219,7 @@
     if (col.foodBank < cost) return null;
     col.foodBank -= cost;
     col.spawned++;
-    const initHp = Math.max(1, S.CFG.sim.antMaxHp) * (role === 'shieldguard' ? (uc.guardHpMult || 1.45) : 1);
+    const initHp = Math.max(1, S.CFG.sim.antMaxHp) * roleHpMult(role);
     const ant = makeAnt(col, x, y, turnBias || ((col.spawned & 1) ? 1 : -1), initHp, role);
     ant.unitTimer = 0;
     ant.eggTimer = 0;
@@ -843,9 +891,19 @@
   }
   S.pickSpawnRole = pickSpawnRole;
   function makeAnt(col, x, y, turnBias, initHp, forceRole = null) {
+    // Resolve the role first so cost-proportional durability (HP + lifespan) is
+    // applied uniformly across ALL spawn paths (tech units, archers, promotions,
+    // eggs, initial colony spawn) — callers may pass pre-scaled initHp (e.g.
+    // spawnTechUnit) which is used as-is; otherwise scale the base antMaxHp by
+    // the role's cost-derived HP multiplier. lifeMult is always stamped here so
+    // aging and the UI read one consistent per-ant value.
+    const role = forceRole || pickSpawnRole(col);
+    const hpMult = roleHpMult(role);
+    const lifeMult = roleLifeMult(role);
+    const baseHp = initHp !== undefined ? initHp : Math.max(1, S.CFG.sim.antMaxHp) * hpMult;
     return {
       id: nextAntId++,
-      role: forceRole || pickSpawnRole(col),
+      role,
       x,
       y,
       a: Math.random() * Math.PI * 2,
@@ -861,7 +919,9 @@
       turnBias,
       age: 0,
       lifeJitter: Math.random() * 2 - 1,
-      hp: initHp !== undefined ? initHp : Math.max(1, S.CFG.sim.antMaxHp),
+      lifeMult,                  // cost-proportional lifespan multiplier (aging)
+      hp: baseHp,
+      _maxHp: baseHp,            // per-ant HP ceiling (cost-scaled); UI bars read this
       combatTarget: null,
       chaseOrigin: null,
       chaseTime: 0,
@@ -1015,6 +1075,7 @@
         if (a.role === 'worker' && !a.carrying && !a.building && !a.raiding && a.raidStolenFrom == null) {
           if (extraCost > 0) col.foodBank -= extraCost;
           a.role = 'archer';
+          refreshRoleDurability(a); // archer costs 2x worker food → scale HP/lifespan up
           a.target = null;
           a.combatTarget = null;
           a.archerCooldown = 0;
@@ -1253,14 +1314,14 @@
 
       // Priority 1: Wounded allied ants (packed Float32 coords + swap-prune healed/dead entries in O(1))
       let bestAlly = null, bestAllyD2 = healSeekR2;
-      const hpCap = antMaxHpNow - 0.05;
       const hax = ant.x, hay = ant.y;
       for (let wi2 = woundedAllies.length - 1; wi2 >= 0; wi2--) {
         const adx = _waX[wi2] - hax, ady = _waY[wi2] - hay;
         const ad2 = adx * adx + ady * ady;
         if (ad2 >= bestAllyD2) continue;
         const wa = woundedAllies[wi2];
-        if (wa._dead || wa.hp <= 0 || wa.hp >= hpCap) {
+        const waCap = (wa._maxHp || antMaxHpNow) - 0.05;
+        if (wa._dead || wa.hp <= 0 || wa.hp >= waCap) {
           const last = woundedAllies.length - 1;
           woundedAllies[wi2] = woundedAllies[last];
           _waX[wi2] = _waX[last];
@@ -1278,9 +1339,10 @@
       if (bestAlly) {
         htx = bestAlly.x; hty = bestAlly.y; hasHealGoal = true;
         if (bestAllyD2 <= healR2 && maxAffordableHp > 0) {
-          const dh = Math.min(antHealRate * subDt, antMaxHpNow - bestAlly.hp, maxAffordableHp);
+          const allyCap = bestAlly._maxHp || antMaxHpNow;
+          const dh = Math.min(antHealRate * subDt, allyCap - bestAlly.hp, maxAffordableHp);
           if (dh > 0) {
-            bestAlly.hp = Math.min(antMaxHpNow, bestAlly.hp + dh);
+            bestAlly.hp = Math.min(allyCap, bestAlly.hp + dh);
             const cost = dh * healFoodPerHp;
             col.foodBank = Math.max(0, col.foodBank - cost);
             col.healsAntHp = (col.healsAntHp || 0) + dh;
@@ -3017,14 +3079,15 @@
     const healFoodPerHp = Math.max(0, S.CFG.sim.healFoodCostPerHp ?? 0.08);
     const healReserve = Math.max(0, S.CFG.sim.healFoodReserve ?? 1.0);
     _woundedAllies.length = 0;
-    const hpWoundLim = antMaxHpNow - 0.05;
     const antsArr = col.ants;
     let hasHealers = false;
     let waCount = 0;
     for (let i = 0; i < antsArr.length; i++) {
       const a = antsArr[i];
       if (a.role === 'healer') hasHealers = true;
-      if (!a._dead && a.hp > 0 && a.hp < hpWoundLim) {
+      // Wound threshold is per-ant (cost-scaled max), so expensive units are not
+      // perpetually "wounded" against the global base HP.
+      if (!a._dead && a.hp > 0 && a.hp < (a._maxHp || antMaxHpNow) - 0.05) {
         if (waCount >= _waX.length) {
           const nCap = _waX.length * 2;
           const nxA = new Float32Array(nCap); nxA.set(_waX); _waX = nxA;
@@ -3162,7 +3225,11 @@
           continue;
         }
         ant.age += subDt;
-        const maxAgeRaw = lifeMean + ant.lifeJitter * lifeMeanSpread;
+        // Cost-proportional lifespan: expensive roles live proportionally longer.
+        // lifeMult is stamped at spawn (makeAnt); default 1 keeps legacy ants at
+        // the base lifespan. Spread stays applied on top of the scaled mean.
+        const lifeMult = ant.lifeMult || 1;
+        const maxAgeRaw = lifeMean * lifeMult + ant.lifeJitter * lifeMeanSpread;
         const maxAge = maxAgeRaw > 0.5 ? maxAgeRaw : 0.5;
         if (ant.age >= maxAge) {
           ant._dead = true;

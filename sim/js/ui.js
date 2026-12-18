@@ -1000,10 +1000,12 @@
   function getAntLifespan(ant) {
     const lifeMean = Math.max(1, S.CFG.sim.antLifeMean || 120);
     const lifeSpread = S.clampNum(S.CFG.sim.antLifeSpread ?? 0.5, 0, 0.95);
-    const total = Math.max(0.5, lifeMean * (1 + (ant.lifeJitter || 0) * lifeSpread));
+    const lifeMult = ant.lifeMult || 1; // cost-proportional lifespan (units.js stamps at spawn)
+    const total = Math.max(0.5, lifeMean * lifeMult * (1 + (ant.lifeJitter || 0) * lifeSpread));
     const age = Math.max(0, ant.age || 0);
     return { age, total, remaining: Math.max(0, total - age) };
   }
+  S.getAntLifespan = getAntLifespan;
 
   function getColonyRecentDeliveryRate(col) {
     const arr = col._recentDeliveries;
@@ -1022,7 +1024,7 @@
   }
 
   function buildAntSnapshot(ant, col) {
-    const maxHp = Math.max(1, S.CFG.sim.antMaxHp || 100);
+    const maxHp = Math.max(1, ant._maxHp || S.CFG.sim.antMaxHp || 100);
     const life = getAntLifespan(ant);
     const snap = {
       id: ant.id,
@@ -1049,6 +1051,7 @@
     inspector.lastDeadAnt = Object.assign({}, snap, { alive: false, hp: 0 });
     return snap;
   }
+  S.buildAntSnapshot = buildAntSnapshot;
 
   // === Building inventory for the colony inspect panel (FEATURE 2) ===
   // blockKind table (structures.js): 0 tendril, 1 wall, 2 gate, 3 hub,

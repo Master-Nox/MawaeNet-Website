@@ -502,7 +502,7 @@
     const tCol = S.findLivingColonyById(rs.targetId);
     if (!tCol) { ant.raiding = false; return; } // victim gone: abort (local decision)
 
-    const maxHp = Math.max(1, S.CFG.sim.antMaxHp || 32);
+    const maxHp = ant._maxHp || Math.max(1, S.CFG.sim.antMaxHp || 32); // per-ant cost-scaled ceiling for attrition thresholds
     const hpFracNoCarry = ri.raidReevalHpFrac !== undefined ? ri.raidReevalHpFrac : 0.22;
     const hpFracCarry = ri.raidReevalCarryHpFrac !== undefined ? ri.raidReevalCarryHpFrac : 0.12;
     const timeFrac = ri.raidReevalTimeFrac !== undefined ? ri.raidReevalTimeFrac : 0.75;
@@ -2255,7 +2255,8 @@
       const ants = col.ants;
       for (let ai = 0; ai < ants.length; ai++) {
         const ant = ants[ai];
-        if (gain > 0 && ant.hp < maxAntHp) ant.hp = Math.min(maxAntHp, ant.hp + gain);
+        const antCap = ant._maxHp || maxAntHp; // cost-scaled per-ant HP ceiling
+        if (gain > 0 && ant.hp < antCap) ant.hp = Math.min(antCap, ant.hp + gain);
         if (ant.alarmCooldown > 0) ant.alarmCooldown = Math.max(0, ant.alarmCooldown - dt);
         ant.combatTarget = null;
         ant.chaseOrigin = null;

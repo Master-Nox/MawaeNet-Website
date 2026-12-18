@@ -78,6 +78,8 @@
       maxAntsPerColony: 1500, // soft cap per colony; units beyond this are not spawned, pushing colonies toward infrastructure/research
       antLifeMean: 140,        // mean ant lifespan in sim seconds
       antLifeSpread: 0.45,     // ±45% uniform spread around antLifeMean
+      unitHpCostMultMax: 3.0,  // clamp on cost-proportional HP scaling (hpMult = clamp(cost/foodPerAnt, 1, max))
+      unitLifeCostMultMax: 2.5,// clamp on cost-proportional lifespan scaling (lifeMult = clamp(cost/foodPerAnt, 1, max))
       colonyRespawnDelay: 12,  // sim seconds to wait before respawning a dead colony
       respawnColonyCap: 5,     // max existing colonies for automatic dead-colony respawn (>5 skips scheduling/firing)
       wallFlow: 0.32,          // wall deflection warp strength in uv units

@@ -425,14 +425,16 @@
       ants: []
     };
     S.initColonyGenome(col, genomeInherit, parentId, gen);
-    const initHp = Math.max(1, S.CFG.sim.antMaxHp);
+    // No forced initHp: makeAnt applies the per-role cost-proportional HP
+    // scaling. Initial-spawn workers/soldiers/healers are worker-cost (mult 1,
+    // base 32 HP unchanged); an occasional archer picked by pickSpawnRole gets
+    // its proper 2x durability + lifespan, consistent with every other spawn path.
     for (let i = 0; i < spec.count; i++) {
       col.ants.push(S.makeAnt(
         col,
         S.clampNum(nx + (Math.random() - 0.5) * 4, 1, Math.max(1, cols - 2)),
         S.clampNum(ny + (Math.random() - 0.5) * 4, 1, Math.max(1, rows - 2)),
-        (i & 1) ? 1 : -1,
-        initHp
+        (i & 1) ? 1 : -1
       ));
     }
     if (!skipSeed) S.seedColonyBlocks(col);
