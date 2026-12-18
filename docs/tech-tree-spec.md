@@ -12,6 +12,13 @@ The original contract (kept for provenance): every node ID is stable and referen
 `col.tech.unlocked` is a `Set<string>` of node IDs; a tech is researchable only if ALL its `prereq`
 IDs are unlocked; every node unlocks a TANGIBLE capability — no flat stat boosts.
 
+> **BINDING OVERRIDE (2026-12-17):** `docs/DESIGN-RULES.md` is the authoritative design
+> contract and supersedes this historical spec where they conflict. Two cardinal rules:
+> (1) **no tech node may grant a straight stat buff** — capabilities only; (2) **no instant
+> colony-wide communication** — all coordination via local pheromones. The `myco_spores`
+> node was removed under rule (1); `fort_turret` now prereqs only `fort_traps`, and the
+> Mycology branch roots at `myco_vault`. Registry text below is historical.
+
 ## Fixed constraints (as originally written; single-file premise is now historical)
 
 - ~~Single-file vanilla JS (`sim.html`, ~19,800 lines)~~ — **superseded:** `sim/sim.html` is now an
@@ -72,8 +79,8 @@ MYCO (branch 'myco')
 > pop-60 builder gate). The Mycology branch therefore roots at `myco_spores` (depth 1), not
 > `myco_lab`. The original v1.1 text above listed `myco_lab` as a root node; that is superseded.
 
-Cross-edges (only 2, both thematic and non-trivial):
-- `fort_turret` requires `myco_spores` (bio-acid chemistry to arm turrets).
+Cross-edges (historical; `fort_turret`'s `myco_spores` edge was removed 2026-12-17 — see DESIGN-RULES.md):
+- ~~`fort_turret` requires `myco_spores` (bio-acid chemistry to arm turrets).~~ REMOVED — `fort_turret` prereqs only `fort_traps`.
 - `proj_mortar` requires `brood_scout` (artillery needs forward spotters to outrange walls).
 
 ## 1. Per-colony tech state
