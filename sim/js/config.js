@@ -333,6 +333,8 @@
       // --- Raid intelligence (workstream D): two-stage targeting, defense reward, baffle mazes ---
       raidIntel: {
         enabled: true,             // master switch for the raid-intel layer
+        // --- proj_mortar: forward-deploy cadence while a raid is active ---
+        raidMortarInterval: 5.0,    // sim seconds between mortar deployment attempts
         // --- Stage 2 objective scoring (spec §6) ---
         objValueFarm: 1.0,         // base value: outer_farm objective
         objValueLab: 1.5,          // base value: research_lab objective
@@ -425,6 +427,7 @@
         turretHp: 130,             // destroyable HP
         turretRange: 12.0,         // sim cells firing range
         turretDamagePerShot: 13.0, // acid burst per shot (~11.8 DPS; 3 shots per 32-HP ant)
+        sporeTurretDmgMult: 1.4,   // myco_spores (Cultivated Spores): bio-acid ammo +40% turret dmg
         turretCooldown: 1.1,       // sim seconds between shots
         turretTickInterval: 0.35,  // coarse tick (0.25-0.5s per spec)
         maxTurretsPerColony: 3,    // cap active turrets per colony (strong, still breachable)

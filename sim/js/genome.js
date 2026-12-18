@@ -587,10 +587,12 @@
     if (!col || !col.genome) return 0.5;
     const g = col.genome;
     // Existing levers only: defenseInvestment->fort, aggression->proj,
-    // expansionDrive->brood, forageRange/repairUrgency->myco.
+    // expansionDrive->brood, forageRange/repairUrgency->myco,
+    // riskTolerance/aggression->smoke (bold + aggressive = smoke-tolerant).
     if (branch === 'fort') return g[1];
     if (branch === 'proj') return g[0];
     if (branch === 'brood') return g[5];
+    if (branch === 'smoke') return (1 - g[8]) * 0.5 + g[0] * 0.5; // smoke: bold (low riskTolerance) + aggression
     return (g[4] + g[7]) * 0.5; // myco: forageRange / repairUrgency
   }
 
@@ -628,8 +630,21 @@
     for (let i = 0; i < S.TECH_NODES.length; i++) {
       const n = S.TECH_NODES[i];
       if (!canResearchTech(col, n.id)) continue;
+      // Prereq awareness: a node whose prereqs are PARTIALLY met (some unlocked,
+      // some not) gets a small boost so the AI keeps pushing toward deep nodes
+      // instead of bouncing between shallow ones. Fully-met prereqs (the common
+      // case for canResearchTech) get no bonus — they're already eligible.
+      let prereqBonus = 0;
+      if (n.prereq && n.prereq.length) {
+        let met = 0;
+        for (let pi = 0; pi < n.prereq.length; pi++) {
+          if (t.unlocked.has(n.prereq[pi])) met++;
+        }
+        if (met > 0 && met < n.prereq.length) prereqBonus += 0.15; // partially-met: keep pushing
+      }
       const score = techBranchAffinity(col, n.branch)
         + techPressureBonus(col, n)
+        + prereqBonus
         + Math.random() * (S.CFG.sim.techChoiceNoise ?? 0.06);
       if (score > bestScore) { bestScore = score; bestId = n.id; }
     }

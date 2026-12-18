@@ -3765,11 +3765,16 @@
     const st = S.CFG.sim.structs;
     const range = st.turretRange;
     const range2 = range * range;
-    const dmg = st.turretDamagePerShot;
     const tick = st.turretTickInterval;
     for (const col of S.colonies) {
       const ts = col._tech;
       if (!ts || ts.turrets.length === 0) continue;
+      // myco_spores (Cultivated Spores): bio-acid ammunition — +40% turret damage
+      // while the spore tech is held. This is the node's runtime payoff (it is also
+      // a turret research prereq via the config chain).
+      const sporeDmgMult = (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'myco_spores'))
+        ? (st.sporeTurretDmgMult || 1.4) : 1.0;
+      const dmg = st.turretDamagePerShot * sporeDmgMult;
       const ownerVal = col.index + 1;
       for (const t of ts.turrets) {
         t.cd -= dt;

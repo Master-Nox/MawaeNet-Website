@@ -432,7 +432,13 @@
         const turretPen = S.raidTurretNearPenalty(cd.x, cd.y);
         let sc = (value + prize) * (1.0 + (c.objConfWeight !== undefined ? c.objConfWeight : 1.0) * confidence * depthBonus);
         sc -= distHome * (c.objPathWeight !== undefined ? c.objPathWeight : 0.10);
-        sc -= breach * (c.objBreachCost !== undefined ? c.objBreachCost : 0.35);
+        // proj_breach (Breach Charges): demolition tech lowers the path-attrition
+        // penalty so raiders push through walled objectives more readily.
+        const breachW = (c.objBreachCost !== undefined ? c.objBreachCost : 0.35)
+          * (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(attCol, 'proj_breach')
+             ? (c.objBreachTechMult !== undefined ? c.objBreachTechMult : 0.55)
+             : 1.0);
+        sc -= breach * breachW;
         sc -= turretPen * (c.objTurretNearPenalty !== undefined ? c.objTurretNearPenalty : 0.6);
         // Weak raids skip deep mazes: the deep prize is discounted until the
         // attacker is confident enough to absorb turret/breach attrition.
@@ -2316,6 +2322,30 @@
       }
       const ants = col.ants;
       const nA = ants.length;
+
+      // proj_mortar (Acid Mortar): while a raid is active, the colony with the
+      // tech forward-deploys up to maxMortarsPerColony field mortars near the
+      // objective. Cadenced per raid (raidMortarInterval), not per frame.
+      if (col.raidState && typeof S.deployMortar === 'function'
+          && typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_mortar')) {
+        const ri = riCfg() || {};
+        const interval = ri.raidMortarInterval !== undefined ? ri.raidMortarInterval : 5.0;
+        col._raidMortarT = (col._raidMortarT || 0) - dt;
+        if (col._raidMortarT <= 0) {
+          col._raidMortarT = interval;
+          const oi = col.raidState.objectiveX, oj = col.raidState.objectiveY;
+          if (oi !== null && oi !== undefined && oj !== null && oj !== undefined) {
+            // Spread deployment: deterministic jitter per colony so multiple raiders
+            // don't stack mortars on the exact same cell.
+            const jit = (col.index * 2.3) % 1;
+            deployMortar(col,
+              oi + (jit - 0.5) * 4.0,
+              oj + ((col.index * 1.7) % 1 - 0.5) * 4.0);
+          }
+        }
+      } else {
+        col._raidMortarT = 0;
+      }
 
       col.simTime = (col.simTime || 0) + dt;
       col.popSampleTimer = (col.popSampleTimer || 0) + dt;

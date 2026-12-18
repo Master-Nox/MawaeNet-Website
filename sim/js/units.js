@@ -595,6 +595,14 @@
           col.foodBank >= (unitCfg().scoutFoodCost || 8)) return 'scout';
       if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_saboteur') && countTechUnits(col, 'saboteur') < unitCap(col, 'saboteur') &&
           col.foodBank >= (unitCfg().saboteurFoodCost || 30)) return 'saboteur';
+      // Brood techs: leader (aura buffer), shieldguard (tank), broodmother (mobile
+      // spawn). Cheapest-first so the AI fills cheap slots before expensive ones.
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_leader') && countTechUnits(col, 'leader') < unitCap(col, 'leader') &&
+          col.foodBank >= (unitCfg().leaderFoodCost || 44)) return 'leader';
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_bodyguard') && countTechUnits(col, 'shieldguard') < unitCap(col, 'shieldguard') &&
+          col.foodBank >= (unitCfg().guardFoodCost || 26)) return 'shieldguard';
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_broodmother') && countTechUnits(col, 'broodmother') < unitCap(col, 'broodmother') &&
+          col.foodBank >= (unitCfg().broodmotherFoodCost || 60)) return 'broodmother';
     }
     const maxH = Math.floor(nextN * hShare);
     if (countHealers(col) < maxH) return 'healer';
@@ -3339,9 +3347,12 @@
                 const stolen = Math.min(stealMax, raidTargetCol.foodBank);
                 if (stolen > 0) {
                   raidTargetCol.foodBank = Math.max(0, raidTargetCol.foodBank - stolen);
-                  // Lab siphon (lead merge): steal research points from the victim's
+                  // Lab siphon (proj_pillage): steal research points from the victim's
                   // lab pool and apply the blueprint-steal catch-up discount.
-                  if (raidTargetCol.tech && raidTargetCol.tech.researchPts > 0 && typeof S.stealResearchPoints === 'function') {
+                  // Gated: only raiders that researched Lab Siphon can siphon the lab.
+                  if (raidTargetCol.tech && raidTargetCol.tech.researchPts > 0
+                      && typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_pillage')
+                      && typeof S.stealResearchPoints === 'function') {
                     S.stealResearchPoints(raidTargetCol, Math.ceil(stolen * (S.CFG.sim.techStealFraction || 0.30)));
                     if (typeof S.applyBlueprintDiscount === 'function') S.applyBlueprintDiscount(raidTargetCol);
                   }
