@@ -22,6 +22,12 @@
   const K_WALL = 1, K_GATE = 2, K_HUB = 3;
   const K_REINF_WALL = 4, K_TRAP = 5, K_TURRET = 6, K_WATCH = 7, K_ONEWAY = 8, K_DECOY = 9, K_SMOKESTACK = 10, K_SPORE_EMITTER = 11, K_HATCHERY = 12;
   const _techOn = (col, node) => !!(col && S.isTechUnlocked && S.isTechUnlocked(col, node));
+  // BUILD eligibility must check RESEARCHED only (not physical presence). Using
+  // _techOn here would create a build-side deadlock: canBuildTechKind demands a
+  // live instance to build another one, so a colony with 0 spore emitters could
+  // never build the first. isTechUnlocked keeps the physical gate for EFFECTS
+  // (a lost turret disables turret fire) — that is correct and unchanged.
+  const _techResearched = (col, node) => !!(col && col.tech && col.tech.unlocked && col.tech.unlocked.has(node));
   function isWallKind(k) { return k === K_WALL || k === K_REINF_WALL || k === K_TURRET || k === K_WATCH || k === K_DECOY || k === K_SMOKESTACK || k === K_SPORE_EMITTER || k === K_HATCHERY; }
   function isGateKind(k) { return k === K_GATE || k === K_ONEWAY; }
   function isSolidStructKind(k) { return isWallKind(k) || isGateKind(k); }
@@ -152,15 +158,15 @@
   // True if the given colony may build this tech kind right now (node unlocked + cap not reached).
   function canBuildTechKind(col, kind) {
     if (!col) return false;
-    if (kind === K_REINF_WALL && !_techOn(col, 'fort_reinforced')) return false;
-    if (kind === K_TRAP && !_techOn(col, 'fort_traps')) return false;
-    if (kind === K_TURRET && !_techOn(col, 'fort_turret')) return false;
-    if (kind === K_WATCH && !_techOn(col, 'fort_watchtower')) return false;
-    if (kind === K_ONEWAY && !_techOn(col, 'fort_oneway')) return false;
-    if (kind === K_DECOY && !_techOn(col, 'fort_decoy')) return false;
-    if (kind === K_SMOKESTACK && !_techOn(col, 'smoke_stack')) return false;
-    if (kind === K_SPORE_EMITTER && !_techOn(col, 'smoke_spore')) return false;
-    if (kind === K_HATCHERY && !_techOn(col, 'brood_nursery')) return false;
+    if (kind === K_REINF_WALL && !_techResearched(col, 'fort_reinforced')) return false;
+    if (kind === K_TRAP && !_techResearched(col, 'fort_traps')) return false;
+    if (kind === K_TURRET && !_techResearched(col, 'fort_turret')) return false;
+    if (kind === K_WATCH && !_techResearched(col, 'fort_watchtower')) return false;
+    if (kind === K_ONEWAY && !_techResearched(col, 'fort_oneway')) return false;
+    if (kind === K_DECOY && !_techResearched(col, 'fort_decoy')) return false;
+    if (kind === K_SMOKESTACK && !_techResearched(col, 'smoke_stack')) return false;
+    if (kind === K_SPORE_EMITTER && !_techResearched(col, 'smoke_spore')) return false;
+    if (kind === K_HATCHERY && !_techResearched(col, 'brood_nursery')) return false;
     const cap = techCapForKind(col, kind);
     if (cap <= 0) return false;
     return countTechKind(col, kind) < cap;
