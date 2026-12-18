@@ -582,6 +582,10 @@
       S.resizeFieldTexture();
       S.draw();
     });
+    bindSlider('slider-antOpacity', 'val-antOpacity', (v) => v.toFixed(2), (v) => {
+      S.CFG.sim.antOpacity = v;
+      S.draw();
+    });
     bindSlider('slider-waveSpeed', 'val-waveSpeed', (v) => v.toFixed(3), (v) => {
       S.CFG.waveSpeed = v;
     });

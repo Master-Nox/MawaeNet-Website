@@ -46,6 +46,7 @@
       pherGain: 0.85,          // pheromone contribution to smoke field
       pherUploadEvery: 2,      // upload pheromone texture every N frames
       simSpeed: 1.0,           // global time multiplier (sim + smoke drift)
+      antOpacity: 1.0,         // ant unit opacity (1 = full, 0 = hidden); UI slider-antOpacity
       smokeCacheStride: 4,     // coarse smoke eval grid stride in sim cells
       obstacleThreshold: 0.62, // raw pattern density above which smoke acts as a wall
       obstacleSenseDist: 5,    // lookahead distance in sim cells for smoke walls

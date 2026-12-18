@@ -870,6 +870,7 @@
       S.gl.uniform1f(au.uCellCss, S.size.cellCss);
       S.gl.uniform3f(au.uCam, cam.x, cam.y, cam.zoom);
       S.gl.uniform1f(au.uTime, S.anim.time);
+      S.gl.uniform1f(au.uAntOpacity, S.clampNum(S.CFG.sim.antOpacity, 0, 1));
       S.gl.uniform3fv(au.uAntColors, S.antColorData);
       S.gl.bindVertexArray(S.antVao);
       S.gl.bindBuffer(S.gl.ARRAY_BUFFER, S.antInstVbo);

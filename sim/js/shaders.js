@@ -465,7 +465,11 @@
       float tt = clamp(dot(cellPos - a, ab) / len2, 0.0, 1.0);
       vec2 cp = a + ab * tt;
       float d2 = dot(cellPos - cp, cellPos - cp);
-      float halfW = 1.15;
+      // cellPos is in CSS px and the overlay FBO is 1 fragment = 1 dither cell
+      // (uCellDevice = 1.0). A CSS-px half-width of 1.15 is ~0.19 of a 6 CSS px
+      // cell — the vein could never hit a sample. Scale the half-width so the
+      // vein spans at least ~1 dither cell (full width = 2 * halfW >= uCellCss).
+      float halfW = max(1.15, uCellCss * 0.55);
       if (d2 > halfW * halfW) continue;
       float pulse = 0.72 + 0.28 * sin(uTime * 1.6 + float(i) * 2.1);
       float core = 1.0 - sqrt(d2) / halfW;
@@ -726,6 +730,7 @@
   uniform vec2  uResolution;           // CSS pixels
   uniform float uCellDevice;           // dither cell size in device px
   uniform float uCellCss;              // dither cell size in CSS px
+  uniform float uAntOpacity;           // ant unit opacity (CFG.sim.antOpacity, 0..1)
   uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
   uniform float uTime;                 // animation time for healer ~1.5 Hz pulse
   uniform vec3  uAntColors[${S.MAX_COLONIES}]; // linear rgb per colony
@@ -1109,6 +1114,14 @@
         discard;
       }
     }
+    // Ant unit opacity (CFG.sim.antOpacity via uAntOpacity). The overlay blit
+    // discards fragments with alpha < 0.5, so plain alpha fade would make ants
+    // vanish entirely below 0.5 opacity. Instead, opacity fades the sprite's
+    // color toward the dark scene background (#150411, linear ≈ 0.0075, 0.0012,
+    // 0.0056) while keeping alpha at 1.0, so the result is a smooth fade to the
+    // dark background the ants sit on. Fully transparent (0) skips the pass.
+    if (uAntOpacity < 0.004) discard;
+    outLinear = mix(vec3(0.0075, 0.0012, 0.0056), outLinear, uAntOpacity);
     outColor = vec4(toSrgb(outLinear), 1.0);
   }`;
   S.ANT_FS = ANT_FS;

@@ -153,6 +153,7 @@
     gl.uniform1f(u.uCellCss, t.cellCss);
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.uniform1f(u.uTime, TIME);
+    gl.uniform1f(u.uAntOpacity, 1.0); // gallery cards always render ants at full opacity
     gl.uniform3fv(u.uAntColors, colorData);
     const data = new Float32Array([t.wCss / 2, t.hCss / 2, colIdx, wBits]);
     gl.bindBuffer(gl.ARRAY_BUFFER, antInstVbo);
