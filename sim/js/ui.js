@@ -180,6 +180,7 @@
   S.activeTool = 'inspect';
   const toolbarEl = document.getElementById('toolbar');
   const toolbarToggleBtn = document.getElementById('toolbar-toggle');
+  const drawBarEl = document.getElementById('draw-bar');
   const resetViewBtn = document.getElementById('btn-reset-view');
   const pauseBtn = document.getElementById('btn-pause');
   const placeBtn = document.getElementById('btn-place-colony');
@@ -318,6 +319,22 @@
   }
   S.updateColonyCapUi = updateColonyCapUi;
 
+  // Draw-mode state (unified "Draw" tool): mode = paint | erase, mat = the
+  // material the stroke applies to. Persisted in localStorage so the owner's
+  // last choice survives reloads.
+  const DRAW_STATE_PREFIX = 'mawae-draw-';
+  function readDrawState(key, fallback) {
+    try {
+      const v = localStorage.getItem(DRAW_STATE_PREFIX + key);
+      return (v === 'paint' || v === 'erase' || v === 'wall' || v === 'bedrock' || v === 'food' || v === 'smoke') ? v : fallback;
+    } catch (_) { return fallback; }
+  }
+  function writeDrawState(key, val) {
+    try { localStorage.setItem(DRAW_STATE_PREFIX + key, val); } catch (_) { /* ignore */ }
+  }
+  S.drawMode = readDrawState('mode', 'paint');
+  S.drawMat = readDrawState('mat', 'wall');
+
   function setTool(name) {
     if (name === 'place' && S.colonies.length >= S.MAX_ACTIVE_COLONIES) {
       if (placeBtn) {
@@ -336,8 +353,39 @@
       toolbarToggleBtn.classList.toggle('tool-active', S.activeTool !== 'inspect');
     }
     document.body.classList.toggle('tool-spider', S.activeTool === 'spider');
+    // Draw bar visibility: shown only while the Draw tool is active.
+    if (drawBarEl) drawBarEl.classList.toggle('collapsed', S.activeTool !== 'draw');
+    if (S.activeTool !== 'draw' && S.painting) {
+      S.painting = false;
+      foodStrokeActive = false;
+    }
   }
   S.setTool = setTool;
+
+  // Draw-bar mode/material selection: updates state + button visuals, and
+  // re-derives the effective stroke tool for applyToolStroke.
+  function setDrawMode(mode) {
+    S.drawMode = mode;
+    writeDrawState('mode', mode);
+    if (drawBarEl) {
+      drawBarEl.querySelectorAll('button.db-btn[data-mode]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+    }
+    S.wake();
+  }
+  function setDrawMat(mat) {
+    S.drawMat = mat;
+    writeDrawState('mat', mat);
+    if (drawBarEl) {
+      drawBarEl.querySelectorAll('button.db-btn[data-mat]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mat === mat);
+      });
+    }
+    S.wake();
+  }
+  S.setDrawMode = setDrawMode;
+  S.setDrawMat = setDrawMat;
 
   const uiToastEl = document.getElementById('ui-toast');
   let uiToastTimer = 0;
@@ -491,6 +539,22 @@
     toolbarEl.querySelectorAll('button.tb-btn[data-tool]').forEach((btn) => {
       btn.addEventListener('click', () => setTool(btn.dataset.tool));
     });
+    // Draw-bar mode + material buttons.
+    if (drawBarEl) {
+      drawBarEl.querySelectorAll('button.db-btn[data-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => setDrawMode(btn.dataset.mode));
+      });
+      drawBarEl.querySelectorAll('button.db-btn[data-mat]').forEach((btn) => {
+        btn.addEventListener('click', () => setDrawMat(btn.dataset.mat));
+      });
+      // Sync initial active visuals from persisted state.
+      drawBarEl.querySelectorAll('button.db-btn[data-mode]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === S.drawMode);
+      });
+      drawBarEl.querySelectorAll('button.db-btn[data-mat]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mat === S.drawMat);
+      });
+    }
     const slToggle = document.getElementById('sliders-toggle');
     const slPanel = document.getElementById('sliders-panel');
     if (slToggle && slPanel) {
@@ -529,14 +593,23 @@
     });
   }
 
+  // Unified draw stroke: dispatches on (drawMode, drawMat) when the Draw tool
+  // is active. Erase mode maps material -> erase stroke; paint mode maps
+  // material -> paint stroke.
   function applyToolStroke(fromX, fromY, toX, toY) {
-    if (S.activeTool === 'smoke') paintStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'erase') eraseStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'food') paintFoodStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'wall') paintWallStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'bedrock') paintBedrockStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'erase-wall') eraseWallStroke(fromX, fromY, toX, toY);
-    else if (S.activeTool === 'erase-bedrock') eraseBedrockStroke(fromX, fromY, toX, toY);
+    if (S.activeTool !== 'draw') return;
+    const mat = S.drawMat;
+    if (S.drawMode === 'erase') {
+      if (mat === 'smoke') eraseStroke(fromX, fromY, toX, toY);
+      else if (mat === 'wall') eraseWallStroke(fromX, fromY, toX, toY);
+      else if (mat === 'bedrock') eraseBedrockStroke(fromX, fromY, toX, toY);
+      // food has no erase stroke (food is a node, not a painted layer)
+      return;
+    }
+    if (mat === 'smoke') paintStroke(fromX, fromY, toX, toY);
+    else if (mat === 'food') paintFoodStroke(fromX, fromY, toX, toY);
+    else if (mat === 'wall') paintWallStroke(fromX, fromY, toX, toY);
+    else if (mat === 'bedrock') paintBedrockStroke(fromX, fromY, toX, toY);
   }
 
   // ============================================================== INSPECTOR =
@@ -1273,14 +1346,14 @@
     proj_mortar: 'Unlocks the acid mortar: a forward-deployed field structure that lobs high-arc acid shells over walls.',
     proj_breach: 'Breach charges: raiders can blow open a wall segment for a short window.',
     proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
-    proj_smoke: 'Spore cloud: deploys temporary local clouds that break turret line-of-sight.',
-    proj_smokestack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
-    proj_smoketrails: 'Smoke-Trail Adaptation: the colony\'s ants learn to navigate through smoke — they treat dense smoke as a far weaker obstacle and push through it instead of veering away.',
-    proj_smokesight: 'Smoke-Sight: ants detect food and pheromone trails through smoke — the smoke no longer suppresses their antenna sensing of both.',
-    proj_smokeblight: 'Smoke Blight: enemy ants caught in dense smoke take damage over time — the smoke becomes a weapon against intruders, while your own ants are immune (blighted ants pulse a warning tint).',
-    proj_smokegenes: 'Smoke Genes: the colony\'s genome leans into smoke — it spawns more smoke-tolerant warriors and its ants move and fight inside smoke instead of around it.',
-    proj_smokeover: 'Chimney Overdrive: upgrades every smokestack — 2x emission rate, 1.6x ink gain, 1.4x radius, with a visible overdrive ripple on each dab.',
-    proj_smokesearch: 'Smoke-Search: depth-6 upgrade to Smoke-Sight — soldiers and archers detect and shoot enemy ants through smoke occlusion.',
+    smoke_spore: 'Spore cloud: deploys temporary local clouds that break turret line-of-sight.',
+    smoke_stack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
+    smoke_trails: 'Smoke-Trail Adaptation: the colony\'s ants learn to navigate through smoke — they treat dense smoke as a far weaker obstacle and push through it instead of veering away.',
+    smoke_sight: 'Smoke-Sight: ants detect food and pheromone trails through smoke — the smoke no longer suppresses their antenna sensing of both.',
+    smoke_blight: 'Smoke Blight: enemy ants caught in dense smoke take damage over time — the smoke becomes a weapon against intruders, while your own ants are immune (blighted ants pulse a warning tint).',
+    smoke_genes: 'Smoke Genes: the colony\'s genome leans into smoke — it spawns more smoke-tolerant warriors and its ants move and fight inside smoke instead of around it.',
+    smoke_over: 'Chimney Overdrive: upgrades every smokestack — 2x emission rate, 1.6x ink gain, 1.4x radius, with a visible overdrive ripple on each dab.',
+    smoke_search: 'Smoke-Search: depth-6 upgrade to Smoke-Sight — soldiers and archers detect and shoot enemy ants through smoke occlusion.',
     brood_scout: 'Unlocks the Scout unit: wide-sense intel ant that reveals enemy structures and food to the colony.',
     brood_leader: 'Unlocks the Leader unit: a costly aura unit that buffs nearby allies but draws higher aggro.',
     brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
@@ -2404,7 +2477,7 @@
   let pinchStartDist = 0, pinchStartZoom = 1;
 
   function isUiTarget(target) {
-    return !!(target && target.closest && (target.closest('#toolbar') || target.closest('#inspector') || target.closest('#perf-tracker')));
+    return !!(target && target.closest && (target.closest('#toolbar') || target.closest('#inspector') || target.closest('#perf-tracker') || target.closest('#draw-bar')));
   }
 
   window.addEventListener('keydown', (e) => {
@@ -2568,6 +2641,7 @@
       placeSpiderAtScreenPx(S.pointer.x, S.pointer.y);
       return;
     }
+    if (S.activeTool !== 'draw') return;
     S.painting = true;
     foodStrokeActive = false;
     lastPaintX = S.pointer.x; lastPaintY = S.pointer.y;

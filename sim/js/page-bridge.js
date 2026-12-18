@@ -235,8 +235,9 @@
   var style = document.createElement('style');
   style.textContent =
     '.overlay { display: none !important; }' +
-    '#toolbar, #inspector, #perf-tracker, #events-toggle, #events-panel { display: none !important; }' +
+    '#toolbar, #inspector, #perf-tracker, #events-toggle, #events-panel, #draw-bar { display: none !important; }' +
     'body.mawae-focus #toolbar { display: flex !important; }' +
+    'body.mawae-focus #draw-bar:not(.collapsed) { display: flex !important; }' +
     'body.mawae-focus #inspector { display: flex !important; }' +
     'body.mawae-focus #perf-tracker { display: flex !important; }' +
     'body.mawae-focus #events-toggle { display: inline-flex !important; }' +

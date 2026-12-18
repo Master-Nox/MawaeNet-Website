@@ -16,7 +16,7 @@
   //   7 = watchtower cell (fort_watchtower): own-colony solid + wide alarm relay
   //   8 = one-way gate (fort_oneway): like a gate but foreign ants pass OUTWARD only
   //   9 = decoy beacon cell (fort_decoy): own-colony solid + pheromone lure
-  //   10 = smokestack (proj_smokestack): own-colony solid + emits smoke into the ink grid
+  //   10 = smokestack (smoke_stack): own-colony solid + emits smoke into the ink grid
   const K_WALL = 1, K_GATE = 2, K_HUB = 3;
   const K_REINF_WALL = 4, K_TRAP = 5, K_TURRET = 6, K_WATCH = 7, K_ONEWAY = 8, K_DECOY = 9, K_SMOKESTACK = 10;
   const _techOn = (col, node) => !!(col && S.isTechUnlocked && S.isTechUnlocked(col, node));
@@ -69,7 +69,7 @@
       case 'fort_traps': return ts.traps.length > 0;
       case 'fort_oneway': return ts.oneways.length > 0;
       case 'fort_decoy': return ts.decoys.length > 0;
-      case 'proj_smokestack': return ts.smokestacks.length > 0;
+      case 'smoke_stack': return ts.smokestacks.length > 0;
       case 'myco_vault': case 'myco_overclock': case 'myco_traplab':
         // The Research Lab is a DEFAULT building (auto-placed at colony start,
         // not a tech node), so the vault family acts while the colony still
@@ -91,7 +91,7 @@
         decoys: [],         // {idx,x,y,pulseT}
         oneways: [],        // {idx,x,y,ux,uy} (ux,uy = outward unit vector)
         traps: [],          // {idx,x,y,hp}
-        smokestacks: [],    // {idx,x,y,emitT} — smokestack cells (proj_smokestack)
+        smokestacks: [],    // {idx,x,y,emitT} — smokestack cells (smoke_stack)
         mortars: [],        // field mortars owned by this colony
         clouds: [],         // spore clouds (owner = this colony)
         labCells: [],       // vaulted-lab cell indices (myco_vault)
@@ -147,7 +147,7 @@
     if (kind === K_WATCH && !_techOn(col, 'fort_watchtower')) return false;
     if (kind === K_ONEWAY && !_techOn(col, 'fort_oneway')) return false;
     if (kind === K_DECOY && !_techOn(col, 'fort_decoy')) return false;
-    if (kind === K_SMOKESTACK && !_techOn(col, 'proj_smokestack')) return false;
+    if (kind === K_SMOKESTACK && !_techOn(col, 'smoke_stack')) return false;
     const cap = techCapForKind(col, kind);
     if (cap <= 0) return false;
     return countTechKind(col, kind) < cap;
@@ -161,7 +161,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Spore clouds (proj_smoke): temporary LOCAL circles breaking turret LOS for cloudLifeSec.
+  // Spore clouds (smoke_spore): temporary LOCAL circles breaking turret LOS for cloudLifeSec.
   // NOT user ink — ink is the persistent GPU fluid canvas. Lightweight per-cloud circle array.
   // ---------------------------------------------------------------------------
   function spawnSporeCloud(col, x, y, radiusOverride) {
@@ -3723,7 +3723,7 @@
     }
   }
 
-  // --- Smokestack (proj_smokestack): emits smoke into the ink grid ---
+  // --- Smokestack (smoke_stack): emits smoke into the ink grid ---
   // Reuses the same paintInkPx path as the user's smoke brush (paintStroke) —
   // zero shader work; ink is sampled by FIELD_FS and smokeAt already.
   // Emission rate + radius + gain are configurable in CFG.sim.structs.
@@ -3735,9 +3735,9 @@
     for (const col of S.colonies) {
       const ts = col._tech;
       if (!ts || ts.smokestacks.length === 0) continue;
-      // SMOKE slice 2: Chimney Overdrive (proj_smokeover) — upgrades the
+      // SMOKE slice 2: Chimney Overdrive (smoke_over) — upgrades the
       // colony's smokestack output: 2x emission rate, 1.6x gain, 1.4x radius.
-      const over = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smokeover'));
+      const over = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_over'));
       const iv = over ? emitInterval / Math.max(1, st.smokestackOverRateMult || 2.0) : emitInterval;
       const gn = over ? gain * (st.smokestackOverGainMult || 1.6) : gain;
       const er = over ? emitR * (st.smokestackOverRadiusMult || 1.4) : emitR;

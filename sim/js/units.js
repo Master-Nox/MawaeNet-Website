@@ -31,11 +31,11 @@
   function getWarriorShare(col) {
     const base = S.clampNum(S.CFG.sim.warriorShare, 0, 1);
     if (col && S.CFG.sim.tacticsEnabled && col.tactics) {
-      // SMOKE slice 2: Smoke Genes spawn bias (proj_smokegenes) — colonies with
+      // SMOKE slice 2: Smoke Genes spawn bias (smoke_genes) — colonies with
       // a genetic smoke preference (b.smokeAffinity, derived from the frozen
       // riskTolerance+aggression levers) spawn more smoke-tolerant warriors.
       let mult = col.tactics.biases.warriorShareMult;
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokegenes')) {
+      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'smoke_genes')) {
         const aff = col.tactics.biases.smokeAffinity || 0;
         mult *= 1 + (S.CFG.sim.smokeGeneAffinitySpawnBonus || 0.35) * aff;
       }
@@ -1766,7 +1766,7 @@
                   const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
                   const d2 = dx * dx + dy * dy;
                   if (d2 <= aRange2 && d2 < bestD2) {
-                    // SMOKE slice 2: Smoke-Search (proj_smokesearch) — archers of a
+                    // SMOKE slice 2: Smoke-Search (smoke_search) — archers of a
                     // colony with this node shoot enemies inside dense smoke;
                     // without it, smoke-occluded targets are skipped.
                     if (!col._smokeSearchActive &&
@@ -2152,7 +2152,7 @@
     const ax = ant.x, ay = ant.y;
     const carrying = ant.carrying;
     const isWorker = (ant.role !== 'soldier');
-    // Smoke-Sight (proj_smokesight): computed once per colony step and passed in
+    // Smoke-Sight (smoke_sight): computed once per colony step and passed in
     // via col._smokeSeeActive (set by stepColonyAnts) so ants detect food and
     // pheromones through smoke instead of having the signal suppressed.
     const colSmokeSee = !!col._smokeSeeActive;
@@ -2258,7 +2258,7 @@
       }
 
       const sm = S.smokeAt(sx, sy, ownerVal);
-      // Smoke-Sight (proj_smokesight): ants detect food & pheromones THROUGH smoke,
+      // Smoke-Sight (smoke_sight): ants detect food & pheromones THROUGH smoke,
       // so the smoke occlusion penalty on the antenna sample is skipped when the
       // tech is researched (food/pher signal is no longer suppressed by smoke).
       if (sm > thresh && !colSmokeSee) val -= (sm - thresh) * 45.0;
@@ -2662,24 +2662,24 @@
   function stepColonyAnts(col, dt, cols, rows, thresh, obsDist, obsStrength, warOn, engR) {
     const _tAnt0 = performance.now();
     const A = col.spec;
-    // SMOKE slice 1: Smoke-Trail Adaptation (proj_smoketrails) — per-colony bias
+    // SMOKE slice 1: Smoke-Trail Adaptation (smoke_trails) — per-colony bias
     // that lets ants navigate through smoke more easily. Implemented as a
     // tech-unlock flag (K_LEVERS is frozen at 9): raises the obstacle
     // threshold and lowers the repulsion strength used by the smoke steering
     // below. No genome lever involved.
-    const smokeNavTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smoketrails'));
-    const smokeSeeTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'proj_smokesight'));
+    const smokeNavTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_trails'));
+    const smokeSeeTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_sight'));
     col._smokeSeeActive = smokeSeeTech; // read by steerForagerAnt (Smoke-Sight)
     if (smokeNavTech) {
       thresh = thresh * (S.CFG.sim.smokeNavThresholdMult || 1.5);
       obsStrength = obsStrength * (S.CFG.sim.smokeNavStrengthMult || 0.55);
     }
-    // SMOKE slice 2: Smoke Genes movement preference (proj_smokegenes) — the
+    // SMOKE slice 2: Smoke Genes movement preference (smoke_genes) — the
     // colony's genetic smoke affinity (b.smokeAffinity from the frozen levers)
     // further relaxes the nav threshold and weakens repulsion, so smoke-preferring
     // colonies move/fight INSIDE smoke instead of around it.
     let smokeGeneActive = false;
-    if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokegenes')
+    if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'smoke_genes')
         && col.tactics && col.tactics.biases) {
       const aff = col.tactics.biases.smokeAffinity || 0;
       if (aff > 0) {
@@ -2693,7 +2693,7 @@
     } else {
       col._smokeGeneActive = false;
     }
-    col._smokeSearchActive = !!(typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_smokesearch'));
+    col._smokeSearchActive = !!(typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'smoke_search'));
     const foods = S.world.foods;
     const pherCur = col.pher;
     const pherExitCur = col.pherExit;

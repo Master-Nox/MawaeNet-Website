@@ -1574,7 +1574,7 @@
   }
   S.stepWarIntrusionAndContention = stepWarIntrusionAndContention;
 
-  // --- SMOKE slice 2: Smoke Blight (proj_smokeblight) ---
+  // --- SMOKE slice 2: Smoke Blight (smoke_blight) ---
   // Enemy ants standing in dense smoke take damage over time. Colony-symmetric
   // and cadenced: for every colony that researched the node, every non-allied
   // enemy ant gets ONE smokeAt check per cadence window. Density scales the
@@ -1599,7 +1599,7 @@
     if (nCol < 2) return;
     for (let ci = 0; ci < nCol; ci++) {
       const col = S.colonies[ci];
-      if (typeof S.isTechUnlocked !== 'function' || !S.isTechUnlocked(col, 'proj_smokeblight')) continue;
+      if (typeof S.isTechUnlocked !== 'function' || !S.isTechUnlocked(col, 'smoke_blight')) continue;
       for (let cj = 0; cj < nCol; cj++) {
         if (cj === ci) continue;
         const ecol = S.colonies[cj];
@@ -2622,7 +2622,7 @@
               let antNearOwnStruct = -1;
               let bestT = null, bestTCol = null, bestD2 = pStructLeashR2 + 1e-6;
               const retreating = ant.leashRetreatTimer > 0;
-              // SMOKE slice 2: Smoke-Search (proj_smokesearch) — soldiers of a
+              // SMOKE slice 2: Smoke-Search (smoke_search) — soldiers of a
               // colony with this node ignore smoke occlusion when acquiring
               // targets: enemies inside dense smoke are detected as normal.
               const smokeSearch = !!col._smokeSearchActive;

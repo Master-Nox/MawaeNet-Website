@@ -50,12 +50,12 @@
       obstacleThreshold: 0.62, // raw pattern density above which smoke acts as a wall
       obstacleSenseDist: 5,    // lookahead distance in sim cells for smoke walls
       obstacleStrength: 7.5,   // steering repulsion strength away from dense smoke
-      // Smoke-Trail Adaptation (proj_smoketrails): per-colony bias read in
+      // Smoke-Trail Adaptation (smoke_trails): per-colony bias read in
       // stepColonyAnts — higher threshold + weaker repulsion = navigate smoke easier
       smokeNavThresholdMult: 1.5,
       smokeNavStrengthMult: 0.55,
       // --- SMOKE slice 2 (read from CFG.sim.*) ---
-      // Smoke Blight (proj_smokeblight): enemy ants inside dense smoke lose HP.
+      // Smoke Blight (smoke_blight): enemy ants inside dense smoke lose HP.
       // Colony-symmetric: only enemies of colonies that researched the node are
       // checked (raw smoke density via smokeAt, no ownerVal wall exemption —
       // blight applies to any ant in dense foreign smoke, visible via pulse).
@@ -63,7 +63,7 @@
       smokeBlightDensityGain: 2.2, // multiplier on (density - threshold) for damage scaling
       smokeBlightCadence: 0.5,     // sim seconds between blight ticks (coarse cadence)
       smokeBlightPulseHold: 0.9,   // seconds a blighted ant keeps its visual pulse after last tick
-      // Smoke Genes (proj_smokegenes): genetic smoke preference. Rides the frozen
+      // Smoke Genes (smoke_genes): genetic smoke preference. Rides the frozen
       // 9-lever genome via col.tactics.biases.smokeAffinity (derived in genome.js
       // from the riskTolerance + aggression levers, no 10th lever). Spawn bias:
       // colonies with affinity > 0 spawn extra smoke-tolerant warriors; movement:
@@ -320,11 +320,10 @@
         fort_maze: 14, fort_oneway: 18, fort_decoy: 22,
         // PROJECTION
         proj_sappers: 10, proj_saboteur: 16, proj_mortar: 24, proj_breach: 26,
-        proj_pillage: 14, proj_smoke: 18,
-        // SMOKE feature-set slice 1 (proj branch)
-        proj_smokestack: 20, proj_smoketrails: 16, proj_smokesight: 18,
-        // SMOKE feature-set slice 2 (proj branch)
-        proj_smokeblight: 18, proj_smokegenes: 14, proj_smokeover: 16, proj_smokesearch: 20,
+        proj_pillage: 14,
+        // SMOKE (own branch)
+        smoke_spore: 18, smoke_stack: 20, smoke_trails: 16, smoke_sight: 18,
+        smoke_blight: 18, smoke_genes: 14, smoke_over: 16, smoke_search: 20,
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
@@ -457,11 +456,11 @@
         maxMortarsPerColony: 2,    // spec cap: 2/colony
         maxMortarsGlobal: 16,      // spec cap: 16 globally
         mortarDecayDelay: 20.0,    // sim seconds after the owner's raid ends before auto-decay
-        // Spore cloud (proj_smoke): temporary LOCAL cloud breaking turret LOS for 8s
+        // Spore cloud (smoke_spore): temporary LOCAL cloud breaking turret LOS for 8s
         cloudRadius: 4.5,          // sim cells per cloud
         cloudLifeSec: 8.0,         // spec: breaks turret LOS for 8s
         maxClouds: 8,              // per-colony active cloud cap
-        // Smokestack (proj_smokestack): structure kind 10 that emits smoke into the
+        // Smokestack (smoke_stack): structure kind 10 that emits smoke into the
         // ink grid (reuses paintStroke's paintInkPx path — zero shader work)
         smokestackCostFood: 30,    // food placement cost
         smokestackHp: 70,          // destructible HP (decays like other structures)
@@ -613,16 +612,15 @@
     { id: 'proj_mortar',     name: 'Acid Mortar',       branch: 'proj', depth: 3, prereq: ['proj_saboteur', 'brood_scout'] },
     { id: 'proj_breach',     name: 'Breach Charges',    branch: 'proj', depth: 4, prereq: ['proj_mortar'] },
     { id: 'proj_pillage',    name: 'Lab Siphon',        branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
-    { id: 'proj_smoke',      name: 'Spore Cloud',       branch: 'proj', depth: 3, prereq: ['proj_pillage'] },
-    // SMOKE feature-set slice 1 (proj branch — Spore Cloud already lives there)
-    { id: 'proj_smokestack', name: 'Smokestack',        branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
-    { id: 'proj_smoketrails', name: 'Smoke-Trail Adaptation', branch: 'proj', depth: 4, prereq: ['proj_smoke'] },
-    { id: 'proj_smokesight', name: 'Smoke-Sight',       branch: 'proj', depth: 5, prereq: ['proj_smoketrails'] },
-    // SMOKE feature-set slice 2 (proj branch)
-    { id: 'proj_smokeblight', name: 'Smoke Blight',      branch: 'proj', depth: 5, prereq: ['proj_smokestack'] },
-    { id: 'proj_smokegenes',  name: 'Smoke Genes',       branch: 'proj', depth: 5, prereq: ['proj_smoketrails'] },
-    { id: 'proj_smokeover',   name: 'Chimney Overdrive', branch: 'proj', depth: 5, prereq: ['proj_smokestack'] },
-    { id: 'proj_smokesearch', name: 'Smoke-Search',      branch: 'proj', depth: 6, prereq: ['proj_smokesight'] },
+    // SMOKE (own branch, re-rooted at depth 1; Spore Cloud is the branch root)
+    { id: 'smoke_spore',     name: 'Spore Cloud',       branch: 'smoke', depth: 1, prereq: [] },
+    { id: 'smoke_stack',     name: 'Smokestack',        branch: 'smoke', depth: 2, prereq: ['smoke_spore'] },
+    { id: 'smoke_trails',    name: 'Smoke-Trail Adaptation', branch: 'smoke', depth: 2, prereq: ['smoke_spore'] },
+    { id: 'smoke_sight',     name: 'Smoke-Sight',       branch: 'smoke', depth: 3, prereq: ['smoke_trails'] },
+    { id: 'smoke_blight',    name: 'Smoke Blight',      branch: 'smoke', depth: 3, prereq: ['smoke_stack'] },
+    { id: 'smoke_genes',     name: 'Smoke Genes',       branch: 'smoke', depth: 3, prereq: ['smoke_trails'] },
+    { id: 'smoke_over',      name: 'Chimney Overdrive', branch: 'smoke', depth: 3, prereq: ['smoke_stack'] },
+    { id: 'smoke_search',    name: 'Smoke-Search',      branch: 'smoke', depth: 4, prereq: ['smoke_sight'] },
     // BROOD
     { id: 'brood_scout',     name: 'Scout',             branch: 'brood', depth: 1, prereq: [] },
     { id: 'brood_leader',    name: 'Leader',            branch: 'brood', depth: 2, prereq: ['brood_scout'] },
@@ -649,7 +647,8 @@
     { key: 'fort',  label: 'Fortification' },
     { key: 'proj',  label: 'Projection' },
     { key: 'brood', label: 'Brood' },
-    { key: 'myco',  label: 'Mycology' }
+    { key: 'myco',  label: 'Mycology' },
+    { key: 'smoke', label: 'Smoke' }
   ];
   S.TECH_BRANCHES = TECH_BRANCHES;
 })();

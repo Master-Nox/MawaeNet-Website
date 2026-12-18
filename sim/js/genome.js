@@ -116,7 +116,7 @@
     b.expansionDriveMult = S.clampNum(0.55 + 1.00 * g[5], 0.55, 1.55);       // expansionDrive
     b.repairUrgencyMult = S.clampNum(0.50 + 1.10 * g[7], 0.50, 1.60);        // repairUrgency
     b.riskToleranceMult = S.clampNum(1.45 - 0.75 * g[8], 0.70, 1.45);        // riskTolerance (high = fight longer = lower retreat HP threshold)
-    // SMOKE slice 2: genetic smoke preference (proj_smokegenes). Rides the
+    // SMOKE slice 2: genetic smoke preference (smoke_genes). Rides the
     // frozen 9-lever genome — no 10th lever. Derived from riskTolerance (g[8]:
     // high = bold = smoke-tolerant) blended with aggression (g[0]): colonies
     // that fight hard AND don't retreat live in smoke and want to. Cached
