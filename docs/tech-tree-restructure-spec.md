@@ -25,6 +25,11 @@
   cost/short life, Carrier/Smoker/Minion/Shade = mid. A Kitchen dish can also EXTEND
   the eater's lifespan by a set amount (e.g. +X sim seconds added to remaining life) —
   a genuinely new dish effect type.
+- **Rule 1 exception (owner 2026-12-18):** unique structures that are strictly BETTER
+  than their counterparts and require research to unlock are allowed (e.g. Myco Vat
+  produces better food than normal farms; reinforced walls are better than plain walls).
+  This is NOT a flat stat buff on an existing structure — it's a new, superior structure
+  type gated behind research. Applies to Myco Vat specifically.
 - **AUTHORITATIVE SHAPE:** see "v4 LOCKED DECISIONS" below — it supersedes the v2/v3
   node tables earlier in this file (kept for history).
 
@@ -352,15 +357,18 @@ d4: resonance   [bldg]  Resonance Spires — build 2+ Hive Spires and they RESON
 d1: archer      [unit]  Archer — ranged acid (NOW GATED, was free)
 d2: mortar      [bldg]  Acid Mortar (RELOCATED)
     sapper      [unit]  Saboteur — structure-chewing raider (no projectiles)
-    breach      [bldg]  Breach Charges (moved down — weak-ish)
 d3: extraction  [bldg]  Extraction Point — NEW BUILDING: forward loot node; workers
                      collect from it (treated like a farm) so raiders don't carry
                      loot back themselves.
-    demo        [unit]  Demolisher — plants breach charges on structures
+    demo        [unit]  Demolisher — THE breach mechanism (folds in proj_breach):
+                     a dedicated unit that plants breach charges on enemy walls.
     pillage     [bldg]  Lab Siphon (moved down — weak-ish)
 d4: (open frontier)
 ```
 - Breach-Ramp CUT, Acid-Minefield CUT. Extraction Point = forward loot logistics.
+- **`proj_breach` node DROPPED** — folded into Demolisher (option C): the Demolisher
+  unit IS the breach mechanism, so the standalone `proj_breach` node is removed. Any
+  raider no longer places charges; only the Demolisher does.
 
 ### MYCO — forage / economy
 ```
@@ -373,7 +381,12 @@ d3: compost     [bldg]  Compost Hub — turns ENEMY KILLS into food (recycling)
     trade       [bldg]  Trade Alliance — PERMANENT colony alliance + food trade network
                      (both prosper). Generalizes existing boss-alliance system.
     traplab     [bldg]  Volatile Spores (moved down — weak-ish)
-    overclock   [bldg]  Myco Vat (moved down — weak-ish)
+    overclock   [bldg]  Myco Vat — a DISTINCT vat-farm type that produces BETTER food
+                     than normal farms. Owner exception to Rule 1: unique structures
+                     that are strictly better than their counterparts and require
+                     research to unlock are allowed (same logic as reinforced walls
+                     being better than plain walls). Not a flat stat buff on an
+                     existing structure — it's a new, superior farm type.
 d4: kitchen      [bldg]  Kitchen — COOKING & recipe system. Workers spend time cooking
                      ingredients (regular food, black/spider food, enemy-kill food) into
                      DISHES with distinct temporary effects (last until the eater's
@@ -384,6 +397,11 @@ d4: kitchen      [bldg]  Kitchen — COOKING & recipe system. Workers spend time
                      its parts). Workers cook (spend time performing the action).
 ```
 - Graft Hub CUT. Compost Hub (enemy kills→food) confirmed. Trade Alliance SCOPED IN.
+- **Trade Alliance scope (owner 2026-12-18): just resolve the ally issues.** Build the
+  permanent trade alliance on top of the existing boss-alliance system, and fix the
+  four ally leaks Neon found (alliance state hoisted out of `bossState`; `isSolidForAnt`
+  gates, `stepTrapField`, `stepFieldMortars` need `areColoniesAllied` checks). Do NOT
+  over-engineer alliance formation/diplomacy beyond what's needed.
 - Kitchen = the food-crafting endgame; cooking turns food from static resource into
   a crafting system. Temporary effects last until lifespan (not timed buffs).
 - **Lifespan dish effect:** a Kitchen dish can EXTEND the eater's lifespan by a set
