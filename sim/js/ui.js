@@ -1054,7 +1054,7 @@
     const cols = S.world.cols;
     const bk = S.world.blockKind;
     const bg = S.world.blockGrid;
-    const counts = { walls: 0, gates: 0, farms: 0, mortars: 0, labs: 0, turrets: 0, watchtowers: 0, decoys: 0, oneways: 0, traps: 0, tendrils: 0, hubs: 0 };
+    const counts = { walls: 0, gates: 0, farms: 0, mortars: 0, labs: 0, turrets: 0, watchtowers: 0, decoys: 0, oneways: 0, traps: 0, tendrils: 0, hubs: 0, smokestacks: 0, sporeEmitters: 0, hatcheries: 0 };
     const list = [];
     if (bk && bg && col.blockCells && col.blockCells.size) {
       for (const idx of col.blockCells) {
@@ -1070,6 +1070,9 @@
         else if (k === 7) { counts.watchtowers++; list.push({ kind: 'watchtower', label: 'Watchtower', x, y }); }
         else if (k === 8) { counts.oneways++; list.push({ kind: 'oneway', label: 'One-way gate', x, y }); }
         else if (k === 9) { counts.decoys++; list.push({ kind: 'decoy', label: 'Decoy', x, y }); }
+        else if (k === 10) { counts.smokestacks++; list.push({ kind: 'smokestack', label: 'Smokestack', x, y }); }
+        else if (k === 11) { counts.sporeEmitters++; list.push({ kind: 'sporeEmitter', label: 'Spore emitter', x, y }); }
+        else if (k === 12) { counts.hatcheries++; list.push({ kind: 'hatchery', label: 'Field hatchery', x, y }); }
         else { counts.tendrils++; list.push({ kind: 'tendril', label: 'Tendril', x, y }); }
       }
     }
@@ -1084,7 +1087,7 @@
       for (const lab of ts.labs) { counts.labs++; list.push({ kind: 'lab', label: lab.isVat ? 'Myco vat lab' : 'Lab', x: lab.x, y: lab.y }); }
     }
     // Stable order: walls/gates/farms first (the interesting ones), tendrils last.
-    const rank = { wall: 0, gate: 1, oneway: 1, farm: 2, mortar: 3, lab: 4, turret: 5, watchtower: 6, decoy: 7, trap: 8, hub: 9, tendril: 10 };
+    const rank = { wall: 0, gate: 1, oneway: 1, farm: 2, mortar: 3, lab: 4, turret: 5, watchtower: 6, decoy: 7, trap: 8, smokestack: 8.5, sporeEmitter: 8.6, hatchery: 8.7, hub: 9, tendril: 10 };
     list.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.x - b.x) || (a.y - b.y));
     // Group non-unique entries by kind (owner: dozens of wall/gate rows are
     // noise). Group rows cycle through their instances; unique kinds stay
@@ -1138,7 +1141,8 @@
     const chipDefs = [
       ['Walls', c.walls], ['Gates', c.gates], ['Farms', c.farms], ['Mortars', c.mortars],
       ['Labs', c.labs], ['Turrets', c.turrets], ['Watch', c.watchtowers], ['Decoys', c.decoys],
-      ['One-way', c.oneways], ['Traps', c.traps], ['Tendrils', c.tendrils], ['Hubs', c.hubs]
+      ['One-way', c.oneways], ['Traps', c.traps], ['Tendrils', c.tendrils], ['Hubs', c.hubs],
+      ['Smokestacks', c.smokestacks], ['Spore', c.sporeEmitters], ['Hatcheries', c.hatcheries]
     ];
     for (const [label, n] of chipDefs) {
       if (n > 0) chips.push(`<span class="bld-chip">${escapeHtml(label)} <b>${n}</b></span>`);
