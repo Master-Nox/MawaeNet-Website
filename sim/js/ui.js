@@ -624,6 +624,12 @@
     // structKey, cellX, cellY } — cellIdx indexes blockGrid/blockKind/blockHp,
     // farmId indexes world.farms, structKey identifies fieldMortars/lab entities.
     structSel: null,
+    // In-memory collapse state for the Brain / Tech panels. This is the single
+    // source of truth for the ~2 Hz live rebuild (refreshInspectorDom reads it),
+    // so a rebuild never clobbers a panel the user just opened. localStorage is
+    // only the persistence layer (survives reloads).
+    brainCollapsed: true,
+    techCollapsed: true,
     lastLbUiSim: -1,
     lastAntUiSim: -1,
     lastColUiSim: -1,
@@ -650,6 +656,10 @@
     tech: readCollapsedPref('tech')
   };
   S.inspectCollapsePrefs = collapsePrefs;
+  // Seed the in-memory inspector state from the persisted prefs (single source
+  // of truth for rebuilds is inspector.brainCollapsed / inspector.techCollapsed).
+  inspector.brainCollapsed = collapsePrefs.brain;
+  inspector.techCollapsed = collapsePrefs.tech;
 
   // Unit-list cycling: per-role index of the NEXT unit to center on.
   const unitCycle = { key: null, idx: -1 };
@@ -805,6 +815,24 @@
   // Building-list click (FEATURE 2): center the view on a building entity.
   function centerOnBuilding(kind, x, y) {
     centerOnSimPoint(x, y);
+  }
+
+  // Grouped building-row click: center on the NEXT instance of that kind
+  // (list order, wrapping) — mirrors the unit-row cycle.
+  const bldCycle = { kind: null, idx: -1 };
+  function cycleBuildingOfKind(col, kind) {
+    if (!col || !kind) return;
+    const b = buildBuildingSnapshot(col);
+    if (!b) return;
+    const items = b.groups.find((g) => g.kind === kind);
+    if (!items || items.items.length === 0) return;
+    if (bldCycle.kind !== kind) { bldCycle.kind = kind; bldCycle.idx = -1; }
+    const n = items.items.length;
+    for (let step = 1; step <= n; step++) {
+      bldCycle.idx = (bldCycle.idx + 1) % n;
+      const e = items.items[bldCycle.idx];
+      if (e) { centerOnSimPoint(e.x, e.y); return; }
+    }
   }
 
   function setInspectorOpen(open) {
@@ -985,7 +1013,17 @@
     // Stable order: walls/gates/farms first (the interesting ones), tendrils last.
     const rank = { wall: 0, gate: 1, oneway: 1, farm: 2, mortar: 3, lab: 4, turret: 5, watchtower: 6, decoy: 7, trap: 8, hub: 9, tendril: 10 };
     list.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.x - b.x) || (a.y - b.y));
-    return { counts, list };
+    // Group non-unique entries by kind (owner: dozens of wall/gate rows are
+    // noise). Group rows cycle through their instances; unique kinds stay
+    // single rows. Group order follows the first occurrence (rank order).
+    const groups = [];
+    const byKind = new Map();
+    for (const e of list) {
+      let g = byKind.get(e.kind);
+      if (!g) { g = { kind: e.kind, label: e.label, items: [] }; byKind.set(e.kind, g); groups.push(g); }
+      g.items.push(e);
+    }
+    return { counts, list, groups };
   }
 
   // Unit list (FEATURE 1): one row per unit type present in the colony. Hover
@@ -1033,12 +1071,21 @@
       if (n > 0) chips.push(`<span class="bld-chip">${escapeHtml(label)} <b>${n}</b></span>`);
     }
     let rows = '';
-    for (let i = 0; i < b.list.length; i++) {
-      const e = b.list[i];
-      rows += `<button type="button" class="bld-row" data-insp-act="center-building" data-bld-kind="${escapeHtml(e.kind)}" data-bld-x="${e.x.toFixed(2)}" data-bld-y="${e.y.toFixed(2)}" title="Center view on ${escapeHtml(e.label)}">
-        <span class="bld-row-name">${escapeHtml(e.label)}</span>
-        <span class="bld-row-pos">(${Math.round(e.x)}, ${Math.round(e.y)})</span>
-      </button>`;
+    for (let i = 0; i < b.groups.length; i++) {
+      const g = b.groups[i];
+      const n = g.items.length;
+      if (n === 1) {
+        const e = g.items[0];
+        rows += `<button type="button" class="bld-row" data-insp-act="center-building" data-bld-kind="${escapeHtml(e.kind)}" data-bld-x="${e.x.toFixed(2)}" data-bld-y="${e.y.toFixed(2)}" title="Center view on ${escapeHtml(e.label)}">
+          <span class="bld-row-name">${escapeHtml(e.label)}</span>
+          <span class="bld-row-pos">(${Math.round(e.x)}, ${Math.round(e.y)})</span>
+        </button>`;
+      } else {
+        rows += `<button type="button" class="bld-row" data-insp-act="cycle-building" data-bld-kind="${escapeHtml(g.kind)}" title="Click: center on next ${escapeHtml(g.label)}">
+          <span class="bld-row-name">${escapeHtml(g.label)} <span class="bld-row-count">&times;${n}</span></span>
+          <span class="bld-row-pos">cycle</span>
+        </button>`;
+      }
     }
     return `<div class="insp-sub" data-section="buildings">
       <div class="insp-sub-head">Buildings <span class="insp-badge">${b.list.length}</span></div>
@@ -1256,7 +1303,7 @@
   function buildTechTreeHtml(tech, colonyColor) {
     if (!tech) return '';
     const accent = escapeHtml(colonyColor || '#e3256b');
-    const collapsed = collapsePrefs.tech;
+    const collapsed = inspector.techCollapsed;
     const research = tech.researching
       ? `<div class="tech-research">
            <span class="tech-research-name">Researching: ${escapeHtml(tech.researching.name)}</span>
@@ -1390,7 +1437,7 @@
 
   function buildBrainPanelHtml(brain) {
     if (!brain) return '';
-    const collapsed = collapsePrefs.brain;
+    const collapsed = inspector.brainCollapsed;
     const leverHtml = brain.levers.map((l) => {
       const pct = Math.round(l.v * 100);
       const hue = Math.round(l.v * 120);
@@ -1833,7 +1880,6 @@
       const lifePct = S.clampNum((colSnap.health / Math.max(1, colSnap.healthMaxRef)) * 100, 0, 100).toFixed(1);
       const nestPct = S.clampNum((colSnap.nestHp / Math.max(1, colSnap.maxNestHp)) * 100, 0, 100).toFixed(1);
       const aggroPct = S.clampNum(colSnap.aggression * 100, 0, 100).toFixed(0);
-      const dist = colSnap.distribution;
       const st = colSnap.structures;
       const raidTxt = colSnap.raid.active
         ? `Raiding (${colSnap.raid.remaining}s)`
@@ -1858,26 +1904,11 @@
             <div class="insp-bar"><div class="insp-bar-fill aggro" style="width:${aggroPct}%"></div></div>
           </div>
           <div class="insp-grid">
-            <div class="insp-kv"><span class="k">Workers</span><span class="v">${dist.workers} (${dist.workerPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Soldiers</span><span class="v">${dist.soldiers} (${dist.soldierPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Guards</span><span class="v">${dist.guards} (${dist.guardPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Raiders</span><span class="v">${dist.raiders} (${dist.raiderPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Healers</span><span class="v">${dist.healers} (${dist.healerPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Archers</span><span class="v">${dist.archers} (${dist.archerPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Scouts</span><span class="v">${dist.scouts} (${dist.scoutPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Leaders</span><span class="v">${dist.leaders} (${dist.leaderPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Shieldgds</span><span class="v">${dist.shieldguards} (${dist.shieldguardPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Broodmthr</span><span class="v">${dist.broodmothers} (${dist.broodmotherPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Hatchery</span><span class="v">${dist.hatcheries} (${dist.hatcheryPct}%)</span></div>
-            <div class="insp-kv"><span class="k">Saboteurs</span><span class="v">${dist.saboteurs} (${dist.saboteurPct}%)</span></div>
             <div class="insp-kv"><span class="k">Guard sq</span><span class="v">${colSnap.guardSquadSize}</span></div>
             <div class="insp-kv"><span class="k">Food bank</span><span class="v">${colSnap.foodBank}</span></div>
             <div class="insp-kv"><span class="k">Rate</span><span class="v">${colSnap.deliveryRate}/s</span></div>
             <div class="insp-kv"><span class="k">Blocks</span><span class="v">${st.total}</span></div>
             <div class="insp-kv"><span class="k">Tendrils</span><span class="v">${st.tendrils}</span></div>
-            <div class="insp-kv"><span class="k">Walls</span><span class="v">${st.walls}</span></div>
-            <div class="insp-kv"><span class="k">Gates</span><span class="v">${st.gates}</span></div>
-            <div class="insp-kv"><span class="k">Hubs</span><span class="v">${st.hubs}</span></div>
             <div class="insp-kv"><span class="k">Max dist</span><span class="v">${st.maxNetworkDist}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Raid</span><span class="v">${raidTxt}</span></div>
             <div class="insp-kv" style="grid-column:1 / -1"><span class="k">Angry at</span><span class="v">${warHtml(colSnap.war.angryAt, colSnap.war.angryRemaining)}</span></div>
@@ -2316,21 +2347,28 @@
       } else if (act === 'toggle-collapse') {
         const key = btn.dataset.collapseKey;
         if (key === 'brain' || key === 'tech') {
-          collapsePrefs[key] = !collapsePrefs[key];
-          writeCollapsedPref(key, collapsePrefs[key]);
-          // In-place toggle: no innerHTML rebuild, so the element under the
-          // pointer survives (no detached-node click loss, no hover flicker).
-          const panel = btn.closest('.brain-panel, .tech-panel');
-          if (panel) {
-            const collapsed = collapsePrefs[key];
-            panel.classList.toggle('collapsed', collapsed);
-            btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-            const arrow = btn.querySelector('.brain-collapse-arrow, .tech-collapse-arrow');
-            if (arrow) arrow.textContent = collapsed ? '▸' : '▾';
-            const body = panel.querySelector('.brain-body, .tech-body');
-            if (body) body.style.display = collapsed ? 'none' : '';
-          } else {
+          const field = key === 'brain' ? 'brainCollapsed' : 'techCollapsed';
+          const wasCollapsed = inspector[field];
+          inspector[field] = !inspector[field];
+          writeCollapsedPref(key, inspector[field]);
+          // Expanding (wasCollapsed=true): the body was rendered as '' when
+          // collapsed, so there is no body node to reveal in place — force a
+          // full rebuild so the body is created. Collapsing (wasCollapsed=false):
+          // in-place class toggle is enough (body stays in the DOM, just hidden).
+          if (wasCollapsed) {
             refreshInspectorDom(true);
+          } else {
+            const panel = btn.closest('.brain-panel, .tech-panel');
+            if (panel) {
+              panel.classList.add('collapsed');
+              btn.setAttribute('aria-expanded', 'false');
+              const arrow = btn.querySelector('.brain-collapse-arrow, .tech-collapse-arrow');
+              if (arrow) arrow.textContent = '▸';
+              const body = panel.querySelector('.brain-body, .tech-body');
+              if (body) body.style.display = 'none';
+            } else {
+              refreshInspectorDom(true);
+            }
           }
         }
       } else if (act === 'cycle-unit') {
@@ -2340,6 +2378,9 @@
         const x = Number(btn.dataset.bldX);
         const y = Number(btn.dataset.bldY);
         if (Number.isFinite(x) && Number.isFinite(y)) centerOnBuilding(btn.dataset.bldKind, x, y);
+      } else if (act === 'cycle-building') {
+        const col = getSelectedColonyRef();
+        if (col) cycleBuildingOfKind(col, btn.dataset.bldKind);
       }
     });
   }
