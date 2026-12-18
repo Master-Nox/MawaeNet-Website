@@ -472,7 +472,10 @@
       vec3 veinCol = vec3(0.16, 0.30, 0.13) * (0.55 + 0.45 * core) * pulse;
       float lnAlpha = 0.34 * core * (0.55 + 0.45 * t);
       outLinear = mix(outLinear, veinCol, lnAlpha);
-      alpha = max(alpha, lnAlpha);
+      // Blit pass discards alpha < 0.5, so the vein must write a visible alpha
+      // to survive compositing. The color mix stays subtle; only the alpha
+      // floor is raised so the dithered vein is not discarded.
+      alpha = max(alpha, 0.52 * core);
     }
 
     // --- 1. Food blobs (dull green, lumpy, shrinking with remaining amount + wither)
