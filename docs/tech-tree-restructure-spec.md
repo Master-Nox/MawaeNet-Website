@@ -366,9 +366,18 @@ d3: compost     [bldg]  Compost Hub — turns ENEMY KILLS into food (recycling)
                      (both prosper). Generalizes existing boss-alliance system.
     traplab     [bldg]  Volatile Spores (moved down — weak-ish)
     overclock   [bldg]  Myco Vat (moved down — weak-ish)
-d4: (open frontier)
+d4: kitchen      [bldg]  Kitchen — COOKING & recipe system. Workers spend time cooking
+                     ingredients (regular food, black/spider food, enemy-kill food) into
+                     DISHES with distinct temporary effects (last until the eater's
+                     lifespan hits zero). Recipes are EMERGENT (any ingredient combo
+                     produces something); fall back to set recipes if we must. Examples:
+                     dead soldier + black spider food = "Pizza" (movement speed);
+                     regular + buffed myco food = "Feast" (more food than the sum of
+                     its parts). Workers cook (spend time performing the action).
 ```
 - Graft Hub CUT. Compost Hub (enemy kills→food) confirmed. Trade Alliance SCOPED IN.
+- Kitchen = the food-crafting endgame; cooking turns food from static resource into
+  a crafting system. Temporary effects last until lifespan (not timed buffs).
 
 ### BRAIN BEHAVIORS vs NODES (owner-confirmed 2026-12-18)
 
