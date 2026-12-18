@@ -35,6 +35,21 @@ changes.** Coordination happens through **local pheromones** only.
 - This preserves the pheromone design as the single coordination channel. Any feature
   that would require a colony-wide instant message is out of scope by design.
 
+## Rule 3 — Sim tests must run at maximum supported speed
+
+**Automated/headless sim tests must NOT run at regular speed (1.0x).** Use the
+sim speed system to compress test time.
+
+- The sim speed slider (`sim/js/config.js` `CFG.sim.simSpeed`, UI `slider-simSpeed`)
+  ranges 0–20x. **20x is the maximum supported** — do not exceed it.
+- Mechanism: frame `dt` is clamped to `[0.0005, 0.05]` (render.js), and
+  `stepSim` chunks any `scaledDt > 0.25` into ≤24 sub-chunks (main.js). At 20x
+  with a 50ms frame, `scaledDt = 1.0` → 4 chunks of 0.25. This is the ceiling.
+- For headless test harnesses: set `S.CFG.sim.simSpeed = 20` (or the highest
+  value the harness can sustain without frame-drop) before running.
+- Rationale: keeps test wall-clock time down; the sim is deterministic enough
+  that speed does not change outcomes, only compresses them.
+
 ## Provenance
 
 - Recorded 2026-12-17 from owner direction during the tech-tree verification pass.
