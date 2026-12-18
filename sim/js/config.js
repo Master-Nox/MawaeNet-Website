@@ -512,6 +512,7 @@
         scoutSenseMult: 2.2,           // vision/sense multiplier (long-vision recon)
         scoutIntelRadius: 40.0,        // sim cells: radius around scout that reveals enemy Lab/Turret intel
         scoutIntelInterval: 2.0,       // sim seconds between intel updates (coarse cadence)
+        scoutAvoidRadius: 7.0,         // sim cells: enemy this close → scout breaks contact at speed (non-combatant)
         // --- Leader (brood_leader): costly aura unit that draws enemy aggro ---
         leaderShare: 0.02,             // max fraction of colony ants designated leaders
         leaderFoodCost: 32,            // foodBank units to spawn one leader (~3.2x worker foodPerAnt)
@@ -520,11 +521,13 @@
         leaderAuraDmgMult: 1.30,       // attack bonus to auraed allies
         leaderAggroRadius: 14.0,       // sim cells: enemies inside this radius aggro onto the leader
         leaderAggroWindow: 8.0,        // sim seconds the leader keeps drawing enemy attention
+        leaderAvoidRadius: 9.0,        // sim cells: enemy this close → leader backs off (stands behind the line)
         // --- Shieldguard (brood_bodyguard): intercepts hits aimed at Leader/Broodmother ---
         guardShare: 0.03,              // max fraction of colony ants designated shieldguards
         guardFoodCost: 22,             // foodBank units to spawn one shieldguard
         guardProtectRadius: 11.0,      // sim cells: radius around protected VIP within which a shieldguard intercepts
         guardHpMult: 1.85,             // shieldguard max-HP multiplier (~59 HP tanky bodyguard)
+        guardThreatRadius: 10.0,       // sim cells: threat sense radius for shield positioning (stand between threat and VIP)
         // --- Broodmother (brood_broodmother): mobile supplementary egg layer ---
         broodmotherShare: 0.01,        // fraction of colony used to scale broodmother cap
         broodmotherMax: 3,             // absolute max broodmothers per colony (eggs are supplementary)
@@ -532,6 +535,7 @@
         broodmotherEggInterval: 5.5,   // sim seconds between egg conversions
         broodmotherEggFoodCost: 14,    // foodBank units consumed per egg (small field-spawn premium over foodPerAnt)
         broodmotherFrontLineR: 36.0,   // sim cells: max distance from colony home to count as "front line"
+        broodmotherStandOffRange: 10.0, // sim cells: enemy this close → broodmother keeps distance & spawns (mobile spawner, not melee)
         // --- Field Hatchery (brood_nursery): broodmother roots in during a raid ---
         hatcheryRootTime: 2.5,         // sim seconds for a broodmother to root into a hatchery
         hatcheryEggInterval: 2.8,      // sim seconds between eggs while rooted (reinforcement rate)
@@ -541,6 +545,7 @@
         saboteurFoodCost: 24,          // foodBank units to spawn one saboteur
         saboteurStructDmgMult: 4.5,    // structure damage multiplier (20.25 DPS vs enemy walls/gates/hubs)
         saboteurSenseR: 18.0,          // sim cells: saboteur acquires nearest enemy structure within this radius
+        saboteurAvoidRadius: 7.0,      // sim cells: enemy this close → saboteur withdraws (siege specialist, no open-field fights)
       }
     },
 

@@ -195,10 +195,90 @@
     return -1;
   }
 
+  // ==========================================================================
+  // Role-appropriate stand-off sensing (movement fixes, DESIGN-RULES Rule 2
+  // compliant: purely local war-hash reads — an ant senses what is near it,
+  // no colony-wide broadcast).
+  // ==========================================================================
+  // War-hash scan for the nearest enemy ant within radius r (O(1) range-mask
+  // bucket skip; same pattern as the healer flee scan / archer kite scan).
+  // Returns { x, y, d2 } or null. Any enemy ant counts (not just soldiers):
+  // melee damage is pooled per contact group, so ANY enemy in contact range
+  // means the group is under attack — the right danger signal for support
+  // roles deciding whether to hold distance.
+  function nearestEnemyAnt(col, ant, r) {
+    if (!S.warHead || !S.warGridW || !S.warGridH || S.colonies.length < 2) return null;
+    const r2 = r * r;
+    const invWarCell = 1 / S.WAR_CELL;
+    const gw = S.warGridW, gh = S.warGridH;
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    const myColIdx = col.index;
+    let cx = (ant.x * invWarCell) | 0;
+    if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+    let cy = (ant.y * invWarCell) | 0;
+    if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+    const colBit = myColIdx < 31 ? (1 << myColIdx) : 0;
+    const enemyMask = myColIdx < 31 ? ~colBit : -1;
+    const sc = Math.max(1, Math.ceil(r / S.WAR_CELL));
+    if (myColIdx < 31 && sc <= S.warRangeRad && (S.warBucketRangeMask[cy * gw + cx] & enemyMask) === 0) return null;
+    const x0 = Math.max(0, cx - sc), x1 = Math.min(gw - 1, cx + sc);
+    const y0 = Math.max(0, cy - sc), y1 = Math.min(gh - 1, cy + sc);
+    let best = null, bestD2 = r2;
+    for (let by = y0; by <= y1; by++) {
+      const rowOff = by * gw;
+      for (let bx = x0; bx <= x1; bx++) {
+        if (myColIdx < 31 && (S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
+        for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
+          if (S.warCol[j] === myColIdx) continue;
+          const ecol = S.colonies[S.warCol[j]];
+          if (ecol && S.areColoniesAllied(col, ecol)) continue;
+          const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) { bestD2 = d2; best = { x: S.warX[j], y: S.warY[j], d2 }; }
+        }
+      }
+    }
+    return best;
+  }
+  // Nearest live ally (any role) within radius r. Used by leaders/guards to
+  // anchor their position to the friendly mass.
+  function nearestAllyWithin(col, ant, r) {
+    const r2 = r * r;
+    const ants = col.ants;
+    let best = null, bestD2 = r2;
+    for (let i = 0; i < ants.length; i++) {
+      const a = ants[i];
+      if (a === ant || a._dead || a.hp <= 0) continue;
+      const dx = a.x - ant.x, dy = a.y - ant.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = a; }
+    }
+    return best;
+  }
+
   // --- Scout: fast, long-vision, non-combat recon; reveals enemy Lab/Turret intel ---
   function steerScoutAnt(col, ant, subDt, ctx) {
     const uc = unitCfg();
-    const senseMult = uc.scoutSenseMult || 2.2;
+    // Role-appropriate movement: scouts are fast recon, not fighters. When an
+    // enemy closes within the avoid radius the scout breaks contact at full
+    // speed instead of drifting through the fight (prolonged engagement is
+    // fatal for a non-combatant). Local war-hash sense only — Rule 2.
+    const avoidR = Math.max(2.0, uc.scoutAvoidRadius || 7.0);
+    const threat = ctx.warOn ? nearestEnemyAnt(col, ant, avoidR) : null;
+    if (threat) {
+      const fx = ant.x - threat.x, fy = ant.y - threat.y;
+      const fd = Math.hypot(fx, fy) || 0.01;
+      const ta = Math.atan2(fy, fx); // directly away from the threat
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(8.0 * subDt, 0, 0.95)
+             + (Math.random() - 0.5) * 0.3;
+      // Coarse intel update still runs while evading (recon value preserved).
+      ant.unitTimer = (ant.unitTimer || 0) + subDt;
+      if (ant.unitTimer >= (uc.scoutIntelInterval || 2.0)) {
+        ant.unitTimer = 0;
+        updateColonyIntel(col, ant, ctx);
+      }
+      return uc.scoutSpeedMult || 1.6; // flee at full recon speed
+    }
     // Long-vision wander: bias heading toward the most distant enemy colony home
     // (non-combat, so no fight code runs — pure recon drift).
     let bestTx = ctx.hx, bestTy = ctx.hy, bestD2 = -1;
@@ -224,21 +304,40 @@
 
   // --- Leader: costly aura unit that draws enemy aggro ---
   function steerLeaderAnt(col, ant, subDt, ctx) {
-    // Hold near the fight: drift toward the nearest enemy within aggro radius.
-    // ctx.aggroEnemies is refreshed each substep from col._aggroEnemies.
-    if (ctx.warOn && ctx.aggroEnemies && ctx.aggroEnemies.length > 0) {
-      let best = null, bestD2 = Infinity;
-      for (const ec of ctx.aggroEnemies) {
-        const dx = ec.home.x - ant.x, dy = ec.home.y - ant.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) { bestD2 = d2; best = ec; }
-      }
-      if (best) {
-        const ta = Math.atan2(best.home.y - ant.y, best.home.x - ant.x);
-        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(2.0 * subDt, 0, 1);
-      }
+    // Role-appropriate movement: a leader is an aura buffer — its value is the
+    // +move/+dmg bubble it projects onto nearby allies (aura radius ~10.5), so
+    // it must STAY where its allies are, not charge the front. It still draws
+    // enemy aggro locally (applyLeaderAura triggers aggro within aggro radius),
+    // which is the trade-off: stand behind the line, accept being targeted.
+    const uc = unitCfg();
+    const auraR = uc.leaderAuraRadius || 9.0;
+    const standOffR = Math.max(auraR, uc.leaderAvoidRadius || 9.0);
+    // 1. Back away from any enemy inside the stand-off radius (local sense).
+    const threat = ctx.warOn ? nearestEnemyAnt(col, ant, standOffR) : null;
+    if (threat) {
+      const fx = ant.x - threat.x, fy = ant.y - threat.y;
+      const fd = Math.hypot(fx, fy) || 0.01;
+      const ta = Math.atan2(fy, fx);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(5.0 * subDt, 0, 0.9);
+      return 0.85; // careful retreat, keep aura coverage
     }
-    return 1.0; // leader aura effects applied via S.applyLeaderAura elsewhere
+    // 2. Otherwise hold near the friendly mass: anchor to the nearest ally
+    //    (soldier-first bias so the aura covers the fighting line) or home.
+    //    Anchor drift is gentle — no front-line charging.
+    let ax = ctx.hx, ay = ctx.hy;
+    const anchorR = Math.max(auraR * 2.0, 18.0);
+    const ally = nearestAllyWithin(col, ant, anchorR);
+    if (ally) { ax = ally.x; ay = ally.y; }
+    const adx = ax - ant.x, ady = ay - ant.y;
+    const ad2 = adx * adx + ady * ady;
+    const holdR2 = Math.max(2.0, auraR * 0.5) ** 2; // stand roughly aura-radius/2 from the anchor
+    if (ad2 > holdR2) {
+      const ta = Math.atan2(ady, adx);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(2.5 * subDt, 0, 1);
+      return 1.0;
+    }
+    // Already at the anchor: slow loiter so the aura stays stacked on allies.
+    return 0.3;
   }
 
   // --- Shieldguard: bodyguard that intercepts hits aimed at Leader/Broodmother VIPs ---
@@ -256,6 +355,30 @@
         const ta = Math.atan2(dy, dx);
         ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(6.0 * subDt, 0, 1);
         return 1.35;
+      }
+      // Role-appropriate positioning: a bodyguard shields — it must stand
+      // BETWEEN its VIP and the nearest threat, not on the far side while the
+      // enemy reaches the VIP. Threat direction is read locally (Rule 2).
+      const threatR = Math.max(8.0, uc.guardThreatRadius || 10.0);
+      const threat = ctx.warOn ? nearestEnemyAnt(col, ant, threatR) : null;
+      if (threat && ctx.warOn) {
+        // Desired spot: on the VIP→threat line, ~1.6 cells from the VIP, on
+        // the threat side. If the guard is already roughly there, hold.
+        const tvx = threat.x - vip.x, tvy = threat.y - vip.y;
+        const tvd = Math.hypot(tvx, tvy) || 0.01;
+        const shieldX = vip.x + (tvx / tvd) * 1.6;
+        const shieldY = vip.y + (tvy / tvd) * 1.6;
+        const sdx = shieldX - ant.x, sdy = shieldY - ant.y;
+        const sd2 = sdx * sdx + sdy * sdy;
+        if (sd2 > 1.0) {
+          const ta = Math.atan2(sdy, sdx);
+          ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(10.0 * subDt, 0, 0.95);
+          return sd2 > 9.0 ? 1.25 : 0.9; // sprint to the shield position
+        }
+        // In position: face the threat (brute the intercept visually).
+        const ta = Math.atan2(tvy, tvx);
+        ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(6.0 * subDt, 0, 0.9);
+        return 0.4;
       }
       if (d2 > wantR2) {
         const ta = Math.atan2(dy, dx);
@@ -296,7 +419,33 @@
         return 0; // rooted: stay put
       }
     }
-    // Mobile front-line positioning: drift toward the nearest enemy nest/home.
+    // Role-appropriate movement (reported bug fix): broodmothers are MOBILE
+    // SPAWNERS, not frontline fighters. They bum-rushed enemy nests and died
+    // instantly. New behavior (archer keep-distance pattern as the base):
+    //   - enemy within stand-off radius  → back away and keep distance
+    //   - no enemy near                  → drift toward the fight front to
+    //     keep spawning where it matters, lay eggs on the normal cadence.
+    // All sensing is local (war hash / aggro list) — Rule 2 compliant.
+    const standOffR = Math.max(4.0, uc.broodmotherStandOffRange || 10.0);
+    const threat = ctx.warOn ? nearestEnemyAnt(col, ant, standOffR) : null;
+    if (threat) {
+      // Stand off: retreat directly away from the nearest enemy (archer kite).
+      const fx = ant.x - threat.x, fy = ant.y - threat.y;
+      const fd = Math.hypot(fx, fy) || 0.01;
+      const ta = Math.atan2(fy, fx);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(7.0 * subDt, 0, 0.95)
+             + (Math.random() - 0.5) * 0.25;
+      // Still lay eggs while evading if the timer is up — it's a spawner, not
+      // a runner; eggs cost food, so this keeps throughput without charging.
+      ant.eggTimer = (ant.eggTimer || 0) + subDt;
+      if (ant.eggTimer >= (uc.broodmotherEggInterval || 6.0) && !ant.rooted) {
+        ant.eggTimer = 0;
+        if (layBroodEgg(col, ant, ctx, false)) return 0.3; // slow while laying
+      }
+      return 1.0; // full speed retreat
+    }
+    // No enemy near: advance toward the front (nearest aggro enemy home) so
+    // spawned units land near the action, then lay eggs.
     if (ctx.warOn && ctx.aggroEnemies && ctx.aggroEnemies.length > 0) {
       let best = null, bestD2 = Infinity;
       for (const ec of ctx.aggroEnemies) {
@@ -323,6 +472,20 @@
   // --- Saboteur: structure-saboteur siege unit; ignores enemy ants ---
   function steerSaboteurAnt(col, ant, subDt, ctx) {
     const uc = unitCfg();
+    // Role-appropriate movement: a saboteur is a siege specialist with no
+    // combat capability — it must NOT get dragged into open-field fights with
+    // soldiers. It holds at a safe distance from any nearby enemy and only
+    // closes on its structure when the coast is clear (local sense, Rule 2).
+    const avoidR = Math.max(3.0, uc.saboteurAvoidRadius || 7.0);
+    const threat = ctx.warOn ? nearestEnemyAnt(col, ant, avoidR) : null;
+    if (threat) {
+      // Back away from the threat; do not chew while enemies are adjacent.
+      const fx = ant.x - threat.x, fy = ant.y - threat.y;
+      const fd = Math.hypot(fx, fy) || 0.01;
+      const ta = Math.atan2(fy, fx);
+      ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(6.0 * subDt, 0, 0.9);
+      return 0.9; // careful withdraw, resume siege when clear
+    }
     // Retarget structure on a coarse cadence.
     ant.unitTimer = (ant.unitTimer || 0) + subDt;
     if (ant.unitTimer >= 1.2 || ant.sabTargetIdx < 0) {
