@@ -78,12 +78,20 @@
   S.ditherProg = ditherProg;
   const overlayProg = S.buildProgram(gl, S.OVERLAY_FS, S.VS, [[0, 'aPos']], 'overlayProg');
   S.overlayProg = overlayProg;
+  const farmLinkProg = S.buildProgram(gl, S.FARM_LINK_FS, S.VS, [[0, 'aPos']], 'farmLinkProg');
+  S.farmLinkProg = farmLinkProg;
   const vfxProg = S.buildProgram(gl, S.VFX_FS, S.VS, [[0, 'aPos']], 'vfxProg');
   S.vfxProg = vfxProg;
   const antProg = S.buildProgram(gl, S.ANT_FS, S.ANT_VS, [[0, 'aCorner'], [1, 'aAnt']], 'antProg');
   S.antProg = antProg;
   const nestProg = S.buildProgram(gl, S.NEST_FS, S.VS, [[0, 'aPos']], 'nestProg');
   S.nestProg = nestProg;
+  const hoverProg = S.buildProgram(gl, S.HOVER_FS, S.VS, [[0, 'aPos']], 'hoverProg');
+  S.hoverProg = hoverProg;
+  const structProg = S.buildProgram(gl, S.STRUCT_FS, S.VS, [[0, 'aPos']], 'structProg');
+  S.structProg = structProg;
+  const sporeProg = S.buildProgram(gl, S.SPORE_FS, S.VS, [[0, 'aPos']], 'sporeProg');
+  S.sporeProg = sporeProg;
   const wallProg = S.buildProgram(gl, S.WALL_FS, S.VS, [[0, 'aPos']], 'wallProg');
   S.wallProg = wallProg;
   const spiderProg = S.buildProgram(gl, S.SPIDER_FS, S.VS, [[0, 'aPos']], 'spiderProg');
@@ -94,9 +102,13 @@
     ['fieldProg', fieldProg],
     ['ditherProg', ditherProg],
     ['overlayProg', overlayProg],
+    ['farmLinkProg', farmLinkProg],
     ['vfxProg', vfxProg],
     ['antProg', antProg],
     ['nestProg', nestProg],
+    ['hoverProg', hoverProg],
+    ['structProg', structProg],
+    ['sporeProg', sporeProg],
     ['wallProg', wallProg],
     ['spiderProg', spiderProg],
     ['blitProg', blitProg]

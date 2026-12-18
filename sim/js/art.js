@@ -8,8 +8,9 @@
   'use strict';
   const S = (window.SIM = window.SIM || {});
 
-  // Entity uniform array capacities (total STRUCT_FS fragment uniform vectors
-  // stay <= 190, safely under the GLES 3.0 minimum of 224 vec4s).
+  // Entity uniform array capacities: STRUCT_FS holds turrets/watchtowers/decoys/labs/mortars
+  // (<= 186 vec4s), SPORE_FS holds spore emitters/clouds (<= 96 vec4s), and FARM_LINK_FS
+  // holds farm-network veins (<= 103 vec4s) — all safely under the GLES 3.0 minimum of 224 vec4s.
   const MAX_TURRETS = 40;
   const MAX_WATCHTOWERS = 32;
   const MAX_DECOYS = 24;

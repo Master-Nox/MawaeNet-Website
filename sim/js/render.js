@@ -6,9 +6,6 @@
   'use strict';
   const S = window.SIM;
   if (!S || !S.glOk) return;
-  if (S.STRUCT_FS && !S.structProg) {
-    S.structProg = S.buildProgram(S.gl, S.STRUCT_FS, S.VS, [[0, 'aPos']], 'structProg');
-  }
   let antInstVboBytes = 0;
   let trails = [];
   let raidRingCount = 0;
@@ -151,7 +148,7 @@
         const role = a.role;
         const carrying = a.carrying;
         let w = carrying ? 2.0 : 0.0;
-        if (carrying && a.carrySeed !== null) {
+        if (a.carrySeed !== null) {
           if (a.carrySeed === 'black') w += 256.0;
           else if (a.carrySeed === 'normal') w += 128.0;
         }
@@ -780,20 +777,6 @@
       S.gl.uniform3fv(nu.uNestMeta, S.nestMetaData.subarray(0, nestCount * 3));
     }
     S.gl.uniform1i(nu.uHoverColony, S.getHoveredColonyIndex());
-    // Tech-hover highlight: pack up to 128 highlighted cells as (x,y) sim coords.
-    {
-      const ht = S._hoverTechCells;
-      const n = ht ? Math.min(ht.length, 128) : 0;
-      S.gl.uniform1i(nu.uHoverTechCount, n);
-      if (n > 0) {
-        for (let i = 0; i < n; i++) {
-          const idx = ht[i];
-          S._hoverTechData[i * 2] = (idx % S.world.cols) + 0.5;
-          S._hoverTechData[i * 2 + 1] = ((idx / S.world.cols) | 0) + 0.5;
-        }
-        S.gl.uniform2fv(nu.uHoverTechCells, S._hoverTechData.subarray(0, n * 2));
-      }
-    }
     S.gl.uniform1i(nu.uHubCount, hubCount);
     if (hubCount > 0) S.gl.uniform4fv(nu.uHubs, S.hubData.subarray(0, hubCount * 4));
     S.gl.uniform3fv(nu.uAntColors, S.antColorData);
@@ -810,8 +793,23 @@
     S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
     S._perf.glDrawCalls++;
 
+    // Pass 3b-0: farm-network veins (myco_farmnet), split out of OVERLAY_FS for mobile uniform budget
+    if (S.farmLinkProg && farmLinkCount > 0) {
+      S.gl.useProgram(S.farmLinkProg.program);
+      const flu = S.farmLinkProg.uniforms;
+      S.gl.uniform2f(flu.uResolution, S.size.w, S.size.h);
+      S.gl.uniform1f(flu.uCellDevice, 1.0);
+      S.gl.uniform1f(flu.uCellCss, S.size.cellCss);
+      S.gl.uniform3f(flu.uCam, cam.x, cam.y, cam.zoom);
+      S.gl.uniform1i(flu.uFarmLinkCount, farmLinkCount);
+      S.gl.uniform4fv(flu.uFarmLinks, S.farmLinkData.subarray(0, farmLinkCount * 4));
+      S.gl.uniform1f(flu.uTime, S.anim.time);
+      S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
+      S._perf.glDrawCalls++;
+    }
+
     // Pass 3b-1: spawners + farms + food overlay (quantized to dither grid) into overlayFbo
-    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0 || farmLinkCount > 0) {
+    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0) {
       S.gl.useProgram(S.overlayProg.program);
       const ou = S.overlayProg.uniforms;
       S.gl.uniform2f(ou.uResolution, S.size.w, S.size.h);
@@ -828,18 +826,14 @@
         S.gl.uniform4fv(ou.uFarms, S.farmData.subarray(0, farmCount * 4));
         S.gl.uniform4fv(ou.uFarmMeta, S.farmMetaData.subarray(0, farmCount * 4));
       }
-      if (ou.uFarmLinks !== undefined && ou.uFarmLinkCount !== undefined) {
-        S.gl.uniform1i(ou.uFarmLinkCount, farmLinkCount);
-        if (farmLinkCount > 0) S.gl.uniform4fv(ou.uFarmLinks, S.farmLinkData.subarray(0, farmLinkCount * 4));
-      }
       S.gl.uniform3fv(ou.uAntColors, S.antColorData);
       S.gl.uniform1f(ou.uTime, S.anim.time);
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;
     }
 
-    // Pass 3b-1b: distinct non-wall building entities (turrets, watchtowers, decoys, research labs, acid mortars, spore emitters + clouds)
-    if (S.structProg && (turretCount > 0 || watchtowerCount > 0 || decoyCount > 0 || labCount > 0 || mortarCount > 0 || sporeEmitterCount > 0 || sporeCloudCount > 0)) {
+    // Pass 3b-1b: distinct non-wall building entities (turrets, watchtowers, decoys, research labs, acid mortars)
+    if (S.structProg && (turretCount > 0 || watchtowerCount > 0 || decoyCount > 0 || labCount > 0 || mortarCount > 0)) {
       S.gl.useProgram(S.structProg.program);
       const stu = S.structProg.uniforms;
       S.gl.uniform2f(stu.uResolution, S.size.w, S.size.h);
@@ -858,12 +852,57 @@
       if (labCount > 0) S.gl.uniform4fv(stu.uLabs, S.labData.subarray(0, labCount * 4));
       S.gl.uniform1i(stu.uMortarCount, mortarCount);
       if (mortarCount > 0) S.gl.uniform4fv(stu.uMortars, S.mortarData.subarray(0, mortarCount * 4));
-      S.gl.uniform1i(stu.uSporeEmitterCount, sporeEmitterCount);
-      if (sporeEmitterCount > 0) S.gl.uniform4fv(stu.uSporeEmitters, S.sporeEmitterData.subarray(0, sporeEmitterCount * 4));
-      S.gl.uniform1i(stu.uSporeCloudCount, sporeCloudCount);
-      if (sporeCloudCount > 0) S.gl.uniform4fv(stu.uSporeClouds, S.sporeCloudData.subarray(0, sporeCloudCount * 4));
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;
+    }
+
+    // Pass 3b-1c: spore emitters + spore clouds (smoke_spore), split out of STRUCT_FS for mobile uniform budget
+    if (S.sporeProg && (sporeEmitterCount > 0 || sporeCloudCount > 0)) {
+      S.gl.useProgram(S.sporeProg.program);
+      const spu = S.sporeProg.uniforms;
+      S.gl.uniform2f(spu.uResolution, S.size.w, S.size.h);
+      S.gl.uniform1f(spu.uCellDevice, 1.0);
+      S.gl.uniform1f(spu.uCellCss, S.size.cellCss);
+      S.gl.uniform3f(spu.uCam, cam.x, cam.y, cam.zoom);
+      S.gl.uniform1f(spu.uTime, S.anim.time);
+      S.gl.uniform3fv(spu.uAntColors, S.antColorData);
+      S.gl.uniform1i(spu.uSporeEmitterCount, sporeEmitterCount);
+      if (sporeEmitterCount > 0) S.gl.uniform4fv(spu.uSporeEmitters, S.sporeEmitterData.subarray(0, sporeEmitterCount * 4));
+      S.gl.uniform1i(spu.uSporeCloudCount, sporeCloudCount);
+      if (sporeCloudCount > 0) S.gl.uniform4fv(spu.uSporeClouds, S.sporeCloudData.subarray(0, sporeCloudCount * 4));
+      S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
+      S._perf.glDrawCalls++;
+    }
+
+    // Pass 3b-1d: tech-hover highlight rings (drawn on top of structures; split out of NEST_FS for mobile uniform budget)
+    {
+      const ht = S._hoverTechCells;
+      const n = ht ? Math.min(ht.length, 128) : 0;
+      if (S.hoverProg && n > 0) {
+        const wCols = S.world.cols;
+        for (let i = 0; i < n; i++) {
+          const idx = ht[i];
+          S._hoverTechData[i * 2] = (idx % wCols) + 0.5;
+          S._hoverTechData[i * 2 + 1] = ((idx / wCols) | 0) + 0.5;
+        }
+        if ((n & 1) === 1) {
+          S._hoverTechData[n * 2] = 0;
+          S._hoverTechData[n * 2 + 1] = 0;
+        }
+        const vec4Count = (n + 1) >> 1;
+        S.gl.useProgram(S.hoverProg.program);
+        const hu = S.hoverProg.uniforms;
+        S.gl.uniform2f(hu.uResolution, S.size.w, S.size.h);
+        S.gl.uniform1f(hu.uCellDevice, 1.0);
+        S.gl.uniform1f(hu.uCellCss, S.size.cellCss);
+        S.gl.uniform3f(hu.uCam, cam.x, cam.y, cam.zoom);
+        S.gl.uniform1f(hu.uTime, S.anim.time);
+        S.gl.uniform1f(hu.uSimCellSize, S.world.cellSize);
+        S.gl.uniform1i(hu.uHoverTechCount, n);
+        S.gl.uniform4fv(hu.uHoverTechCells, S._hoverTechData.subarray(0, vec4Count * 4));
+        S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
+        S._perf.glDrawCalls++;
+      }
     }
 
     // Pass 3b-2: loose seeds + healer beams + acid projectiles/splats into overlayFbo

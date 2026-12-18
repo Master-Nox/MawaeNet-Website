@@ -267,8 +267,6 @@
   uniform vec4  uFarms[${S.MAX_FARMS}];  // xy = CSS px (y-down), zw = footprint width/height in CSS px
   uniform vec4  uFarmMeta[${S.MAX_FARMS}]; // x = typeBand*32 + colIdx + poolFrac(0..0.998) [band 0=normal, 1=vat, 2=black], y = hpFrac, z = productivity, w = seed
   uniform int   uFarmCount;
-  uniform vec4  uFarmLinks[${S.MAX_FARM_LINKS || 96}]; // farm-network link segments (myco_farmnet): xy = start CSS px, zw = end CSS px (dull green vein)
-  uniform int   uFarmLinkCount;
   uniform vec3  uAntColors[${S.MAX_COLONIES}]; // linear rgb per colony
   uniform float uTime;
   out vec4 outColor;
@@ -453,35 +451,6 @@
       }
     }
 
-    // --- 0c. Farm-network veins (myco_farmnet): dull green connection lines
-    // between a colony's linked farms (visual only — the balancing itself lives
-    // in structures.js stepFarmNetwork). Subtle, dithered, per-link alpha.
-    for (int i = 0; i < ${S.MAX_FARM_LINKS || 96}; i++) {
-      if (i >= uFarmLinkCount) break;
-      vec4 ln = uFarmLinks[i];
-      vec2 a = ln.xy, b = ln.zw;
-      vec2 ab = b - a;
-      float len2 = max(1e-4, dot(ab, ab));
-      float tt = clamp(dot(cellPos - a, ab) / len2, 0.0, 1.0);
-      vec2 cp = a + ab * tt;
-      float d2 = dot(cellPos - cp, cellPos - cp);
-      // cellPos is in CSS px and the overlay FBO is 1 fragment = 1 dither cell
-      // (uCellDevice = 1.0). A CSS-px half-width of 1.15 is ~0.19 of a 6 CSS px
-      // cell — the vein could never hit a sample. Scale the half-width so the
-      // vein spans at least ~1 dither cell (full width = 2 * halfW >= uCellCss).
-      float halfW = max(1.15, uCellCss * 0.55);
-      if (d2 > halfW * halfW) continue;
-      float pulse = 0.72 + 0.28 * sin(uTime * 1.6 + float(i) * 2.1);
-      float core = 1.0 - sqrt(d2) / halfW;
-      vec3 veinCol = vec3(0.16, 0.30, 0.13) * (0.55 + 0.45 * core) * pulse;
-      float lnAlpha = 0.34 * core * (0.55 + 0.45 * t);
-      outLinear = mix(outLinear, veinCol, lnAlpha);
-      // Blit pass discards alpha < 0.5, so the vein must write a visible alpha
-      // to survive compositing. The color mix stays subtle; only the alpha
-      // floor is raised so the dithered vein is not discarded.
-      alpha = max(alpha, 0.52 * core);
-    }
-
     // --- 1. Food blobs (dull green, lumpy, shrinking with remaining amount + wither)
     float bestFoodCov = 0.0;
     for (int i = 0; i < ${S.MAX_FOODS}; i++) {
@@ -517,6 +486,74 @@
     outColor = vec4(toSrgb(outLinear), alpha);
   }`;
   S.OVERLAY_FS = OVERLAY_FS;
+
+  // Pass 3b-0: farm-network veins (myco_farmnet) — split out of OVERLAY_FS so
+  // OVERLAY_FS stays well under the GLES 3.0 mobile uniform ceiling (224 vec4s).
+  const FARM_LINK_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+
+  uniform vec2  uResolution;           // CSS pixels
+  uniform float uCellDevice;           // dither cell size in device px
+  uniform float uCellCss;              // dither cell size in CSS px
+  uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
+  uniform vec4  uFarmLinks[${S.MAX_FARM_LINKS || 96}]; // xy = start CSS px, zw = end CSS px (dull green vein)
+  uniform int   uFarmLinkCount;
+  uniform float uTime;
+  out vec4 outColor;
+
+  float threshold(vec2 cell) {
+    ivec2 c = ivec2(mod(cell, 8.0));
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
+  }
+
+  vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
+    vec2 screenPosDown = vec2(
+      (cell.x + 0.5) * uCellCss,
+      uResolution.y - (cell.y + 0.5) * uCellCss
+    );
+    vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
+    float t = threshold(cell);
+
+    vec3 outLinear = vec3(0.0);
+    float alpha = 0.0;
+    float halfW = max(1.15, uCellCss * 0.55);
+    float halfW2 = halfW * halfW;
+
+    for (int i = 0; i < ${S.MAX_FARM_LINKS || 96}; i++) {
+      if (i >= uFarmLinkCount) break;
+      vec4 ln = uFarmLinks[i];
+      vec2 a = ln.xy, b = ln.zw;
+      vec2 ab = b - a;
+      float len2 = max(1e-4, dot(ab, ab));
+      float tt = clamp(dot(cellPos - a, ab) / len2, 0.0, 1.0);
+      vec2 cp = a + ab * tt;
+      float d2 = dot(cellPos - cp, cellPos - cp);
+      if (d2 > halfW2) continue;
+      float pulse = 0.72 + 0.28 * sin(uTime * 1.6 + float(i) * 2.1);
+      float core = 1.0 - sqrt(d2) / halfW;
+      vec3 veinCol = vec3(0.16, 0.30, 0.13) * (0.55 + 0.45 * core) * pulse;
+      float lnAlpha = 0.34 * core * (0.55 + 0.45 * t);
+      outLinear = mix(outLinear, veinCol, lnAlpha);
+      alpha = max(alpha, 0.52 * core);
+    }
+
+    if (alpha < 0.5) discard;
+    outColor = vec4(toSrgb(outLinear), alpha);
+  }`;
+  S.FARM_LINK_FS = FARM_LINK_FS;
 
   // Pass 3b-2: dither-grid-aligned loose seeds, healing beams, and acid projectiles/splats
   const VFX_FS = `#version 300 es
@@ -1139,8 +1176,6 @@
   uniform vec4  uNests[${S.MAX_COLONIES}]; // xy = CSS px (y-down), z = colonyIdx, w = population fraction
   uniform vec3  uNestMeta[${S.MAX_COLONIES}]; // x = aggro (0..1), y = allied (0/1), z = genome archetype idx (0..5, 6 = Balanced clamps to 5, -1 = none)
   uniform int   uHoverColony;            // hovered colony index in uNests (-1 = none)
-  uniform int   uHoverTechCount;         // tech-hover highlight: number of cells to pulse (0 = none)
-  uniform vec2  uHoverTechCells[128];    // sim coords (x,y) of highlighted tech-structure cells
   uniform int   uHubCount;
   uniform vec4  uHubs[${S.MAX_HUBS_UNIFORM}]; // xy = CSS px (y-down), z = colonyIdx, w = 1.0
   uniform vec3  uAntColors[${S.MAX_COLONIES}];
@@ -1495,28 +1530,66 @@
       }
     }
 
-    // 4. Tech-hover highlight: pulsing cyan ring drawn LAST so it sits on top
-    //    of structures (turrets/walls/traps) whose tech the user is hovering.
-    if (uHoverTechCount > 0) {
-      vec2 simPosH = vec2(cellPos.x, uResolution.y - cellPos.y) / max(uSimCellSize, 1.0);
-      for (int i = 0; i < 128; i++) {
-        if (i >= uHoverTechCount) break;
-        vec2 hc = uHoverTechCells[i];
-        vec2 d = simPosH - hc;
-        float dd = dot(d, d);
-        float pulseH = 0.6 + 0.4 * sin(uTime * 7.0);
-        float ringR = 1.10 + 0.12 * pulseH;
-        if (dd <= ringR * ringR && dd >= (ringR - 0.24) * (ringR - 0.24)) {
-          outLinear = mix(vec3(0.15, 0.85, 0.95), vec3(0.85, 0.98, 1.0), pulseH);
-          alpha = 1.0;
-        }
-      }
-    }
-
     if (alpha < 0.5) discard;
     outColor = vec4(toSrgb(outLinear), alpha);
   }`;
   S.NEST_FS = NEST_FS;
+
+  // Pass 3b-1d: tech-hover highlight rings — split out of NEST_FS (128 cells
+  // packed 2-per-vec4 into vec4[64]) so NEST_FS stays under the 224 vec4 GLES 3.0 floor.
+  const HOVER_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+
+  uniform vec2  uResolution;           // CSS pixels
+  uniform float uCellDevice;
+  uniform float uCellCss;
+  uniform vec3  uCam;                  // (cam.x, cam.y, cam.zoom)
+  uniform float uTime;
+  uniform float uSimCellSize;          // world.cellSize in CSS px
+  uniform int   uHoverTechCount;       // number of cells to pulse (0..128)
+  uniform vec4  uHoverTechCells[64];   // packed 2 cells per vec4: xy = cell 2*i, zw = cell 2*i+1
+  out vec4 outColor;
+
+  vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
+    vec2 screenPosDown = vec2(
+      (cell.x + 0.5) * uCellCss,
+      uResolution.y - (cell.y + 0.5) * uCellCss
+    );
+    vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
+    vec2 simPosH = vec2(cellPos.x, uResolution.y - cellPos.y) / max(uSimCellSize, 1.0);
+
+    float pulseH = 0.6 + 0.4 * sin(uTime * 7.0);
+    float ringR = 1.10 + 0.12 * pulseH;
+    float outer2 = ringR * ringR;
+    float inner2 = (ringR - 0.24) * (ringR - 0.24);
+
+    bool hit = false;
+    for (int i = 0; i < 64; i++) {
+      int baseIdx = i * 2;
+      if (baseIdx >= uHoverTechCount) break;
+      vec4 pair = uHoverTechCells[i];
+      vec2 d0 = simPosH - pair.xy;
+      float dd0 = dot(d0, d0);
+      if (dd0 <= outer2 && dd0 >= inner2) { hit = true; break; }
+      if (baseIdx + 1 < uHoverTechCount) {
+        vec2 d1 = simPosH - pair.zw;
+        float dd1 = dot(d1, d1);
+        if (dd1 <= outer2 && dd1 >= inner2) { hit = true; break; }
+      }
+    }
+
+    if (!hit) discard;
+    vec3 outLinear = mix(vec3(0.15, 0.85, 0.95), vec3(0.85, 0.98, 1.0), pulseH);
+    outColor = vec4(toSrgb(outLinear), 1.0);
+  }`;
+  S.HOVER_FS = HOVER_FS;
 
   // Pass 2b: solid user-drawn walls (neutral gray ridges, never drift)
   const WALL_FS = `#version 300 es
@@ -1856,10 +1929,6 @@
   uniform int   uLabCount;
   uniform vec4  uMortars[${S.MAX_MORTARS || 16}];       // xy=CSS px, z=colSlot(0..31) + hpFrac*0.99, w=chargeFrac
   uniform int   uMortarCount;
-  uniform vec4  uSporeEmitters[${S.MAX_SPORE_EMITTERS || 32}]; // xy=CSS px, z=colSlot(0..31|63) + hpFrac*0.99, w=emitFrac(0..1 charge progress)
-  uniform int   uSporeEmitterCount;
-  uniform vec4  uSporeClouds[${S.MAX_SPORE_CLOUDS || 24}];     // xy=CSS px, z=radiusCSS + lifeFrac*0.99, w=seedPhase
-  uniform int   uSporeCloudCount;
   out vec4 outColor;
 
   float threshold(vec2 cell) {
@@ -2205,7 +2274,58 @@
       }
     }
 
-    // 6. SPORE EMITTERS (smoke_spore) — squat pod with glowing spore-sac nozzle + charge pulse
+    if (alpha < 0.5) discard;
+    outColor = vec4(toSrgb(outLinear), alpha);
+  }`;
+  S.STRUCT_FS = STRUCT_FS;
+
+  // Pass 3b-1c: SPORE EMITTERS & SPORE CLOUDS (smoke_spore) — split out of
+  // STRUCT_FS so STRUCT_FS stays <= 186 vec4s (< 224 GLES 3.0 mobile ceiling).
+  const SPORE_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+
+  uniform vec2  uResolution;
+  uniform float uCellDevice;
+  uniform float uCellCss;
+  uniform vec3  uCam;
+  uniform float uTime;
+  uniform vec3  uAntColors[${S.MAX_COLONIES}];
+  uniform vec4  uSporeEmitters[${S.MAX_SPORE_EMITTERS || 32}]; // xy=CSS px, z=colSlot(0..31|63) + hpFrac*0.99, w=emitFrac(0..1 charge progress)
+  uniform int   uSporeEmitterCount;
+  uniform vec4  uSporeClouds[${S.MAX_SPORE_CLOUDS || 24}];     // xy=CSS px, z=radiusCSS + lifeFrac*0.99, w=seedPhase
+  uniform int   uSporeCloudCount;
+  out vec4 outColor;
+
+  float threshold(vec2 cell) {
+    ivec2 c = ivec2(mod(cell, 8.0));
+    int x = c.x & 7;
+    int y = c.y & 7;
+    int v = x ^ y;
+    int b = (((v & 1) << 5) | ((x & 1) << 4)
+           | ((v & 2) << 2) | ((x & 2) << 1)
+           | ((v & 4) >> 1) | ((x & 4) >> 2));
+    return float(b) / 64.0;
+  }
+
+  vec3 toSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy / uCellDevice);
+    vec2 screenPosDown = vec2(
+      (cell.x + 0.5) * uCellCss,
+      uResolution.y - (cell.y + 0.5) * uCellCss
+    );
+    vec2 cellPos = (screenPosDown - uResolution * 0.5) / uCam.z + uCam.xy;
+    float t = threshold(cell);
+
+    vec3 outLinear = vec3(0.0);
+    float alpha = 0.0;
+
+    // 1. SPORE EMITTERS (smoke_spore) — squat pod with glowing spore-sac nozzle + charge pulse
     for (int i = 0; i < ${S.MAX_SPORE_EMITTERS || 32}; i++) {
       if (i >= uSporeEmitterCount) break;
       vec4 se = uSporeEmitters[i];
@@ -2239,7 +2359,7 @@
       }
     }
 
-    // 7. SPORE CLOUDS (smoke_spore) — soft translucent puff; fades with remaining life.
+    // 2. SPORE CLOUDS (smoke_spore) — soft translucent puff; fades with remaining life.
     // Packed z = radiusCSS + lifeFrac*0.99, w = seedPhase (see render.js packOverlayUniforms).
     for (int i = 0; i < ${S.MAX_SPORE_CLOUDS || 24}; i++) {
       if (i >= uSporeCloudCount) break;
@@ -2255,14 +2375,14 @@
       float a = edge * (0.10 + 0.16 * life) * wisp;
       if (a < 0.03) continue;
       vec3 puffCol = mix(vec3(0.62, 0.78, 0.42), vec3(0.86, 0.94, 0.66), edge);
-      outLinear = mix(outLinear, puffCol, a);
+      outLinear = (alpha > 0.0) ? mix(outLinear, puffCol, a) : puffCol;
       alpha = max(alpha, a);
     }
 
-    if (alpha < 0.5) discard;
+    if (alpha < 0.02) discard;
     outColor = vec4(toSrgb(outLinear), alpha);
   }`;
-  S.STRUCT_FS = STRUCT_FS;
+  S.SPORE_FS = SPORE_FS;
 
   // Pass 3c: lightweight fullscreen blit for low-res dither-cell overlay FBO
   const BLIT_FS = `#version 300 es

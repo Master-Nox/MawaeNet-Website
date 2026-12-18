@@ -27,8 +27,10 @@
     ant: S.buildProgram(gl, S.ANT_FS, S.ANT_VS, [[0, 'aCorner'], [1, 'aAnt']], 'ant'),
     nest: S.buildProgram(gl, S.NEST_FS, S.VS, [[0, 'aPos']], 'nest'),
     overlay: S.buildProgram(gl, S.OVERLAY_FS, S.VS, [[0, 'aPos']], 'overlay'),
+    farmLink: S.buildProgram(gl, S.FARM_LINK_FS, S.VS, [[0, 'aPos']], 'farmLink'),
     vfx: S.buildProgram(gl, S.VFX_FS, S.VS, [[0, 'aPos']], 'vfx'),
     struct: S.buildProgram(gl, S.STRUCT_FS, S.VS, [[0, 'aPos']], 'struct'),
+    spore: S.buildProgram(gl, S.SPORE_FS, S.VS, [[0, 'aPos']], 'spore'),
     wall: S.buildProgram(gl, S.WALL_FS, S.VS, [[0, 'aPos']], 'wall')
   };
   for (const k of Object.keys(progs)) {
@@ -86,7 +88,6 @@
   }
 
   const TIME = 1.2; // frozen anim time for deterministic stills
-  const HOVER_CELLS = new Float32Array(256);
   const ZERO_HUBS = new Float32Array(S.MAX_HUBS_UNIFORM * 4);
 
   // ---- render target: mirrors sim field-pass geometry ----
@@ -130,7 +131,7 @@
     gl.uniform1f(u.uCellDevice, t.cellDev);
     gl.uniform1f(u.uCellCss, t.cellCss);
     gl.uniform1f(u.uTime, TIME);
-    gl.uniform3fv(u.uAntColors, colorData);
+    if (u.uAntColors) gl.uniform3fv(u.uAntColors, colorData);
     return u;
   }
   function camFor(t, span) {
@@ -154,7 +155,7 @@
     gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
     gl.uniform1f(u.uTime, TIME);
     gl.uniform1f(u.uAntOpacity, 1.0); // gallery cards always render ants at full opacity
-    gl.uniform3fv(u.uAntColors, colorData);
+    if (u.uAntColors) gl.uniform3fv(u.uAntColors, colorData);
     const data = new Float32Array([t.wCss / 2, t.hCss / 2, colIdx, wBits]);
     gl.bindBuffer(gl.ARRAY_BUFFER, antInstVbo);
     gl.bufferData(gl.ARRAY_BUFFER, 4 * 4, gl.STREAM_DRAW);
@@ -172,8 +173,6 @@
     gl.uniform4fv(u.uNests, new Float32Array(S.MAX_COLONIES * 4));
     gl.uniform3fv(u.uNestMeta, new Float32Array(S.MAX_COLONIES * 3));
     gl.uniform1i(u.uHoverColony, -1);
-    gl.uniform1i(u.uHoverTechCount, 0);
-    gl.uniform2fv(u.uHoverTechCells, HOVER_CELLS);
     gl.uniform1i(u.uHubCount, 0);
     gl.uniform4fv(u.uHubs, ZERO_HUBS);
     gl.activeTexture(gl.TEXTURE5);
@@ -254,10 +253,8 @@
     const spawners = new Float32Array(S.MAX_SPAWNERS * 4);
     const farms = new Float32Array(S.MAX_FARMS * 4);
     const farmMeta = new Float32Array(S.MAX_FARMS * 4);
-    const farmLinks = new Float32Array((S.MAX_FARM_LINKS || 96) * 4);
     let foodCount = 0, spawnerCount = 0, farmCount = 0;
-    const linkOut = { count: 0 };
-    setup.fill({ food, spawners, farms, farmMeta, farmLinks, setCounts: (f, s, fa) => { foodCount = f; spawnerCount = s; farmCount = fa; }, setLinkCount: (n) => { linkOut.count = n; } });
+    setup.fill({ food, spawners, farms, farmMeta, setCounts: (f, s, fa) => { foodCount = f; spawnerCount = s; farmCount = fa; } });
     gl.uniform4fv(u.uFoods, food);
     gl.uniform1i(u.uFoodCount, foodCount);
     gl.uniform3fv(u.uFoodColor, S.parseColor(S.CFG.sim.foodColor));
@@ -266,10 +263,20 @@
     gl.uniform4fv(u.uFarms, farms);
     gl.uniform4fv(u.uFarmMeta, farmMeta);
     gl.uniform1i(u.uFarmCount, farmCount);
-    if (u.uFarmLinks !== undefined && u.uFarmLinkCount !== undefined) {
-      gl.uniform4fv(u.uFarmLinks, farmLinks);
-      gl.uniform1i(u.uFarmLinkCount, linkOut.count);
-    }
+    gl.bindVertexArray(quadVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  function drawFarmLinks(p, t, setup) {
+    const cam = camFor(t, setup.span);
+    const u = baseUniforms(p, t);
+    gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
+    const farmLinks = new Float32Array((S.MAX_FARM_LINKS || 96) * 4);
+    let linkCount = 0;
+    setup.fill({ farmLinks, setLinkCount: (n) => { linkCount = n; } });
+    gl.uniform4fv(u.uFarmLinks, farmLinks);
+    gl.uniform1i(u.uFarmLinkCount, linkCount);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -305,46 +312,46 @@
       gl.uniform1i(u.uTurretCount, 1);
       gl.uniform1i(u.uWatchtowerCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
-      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'watchtower') {
       gl.uniform4f(u.uWatchtowers, cx, cy, z, 0.3);
       gl.uniform1i(u.uWatchtowerCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
-      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'decoy') {
       gl.uniform4f(u.uDecoys, cx, cy, z, 0.4);
       gl.uniform1i(u.uDecoyCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
-      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'lab') {
       gl.uniform4f(u.uLabs, cx, cy, z, 0.2);
       gl.uniform1i(u.uLabCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uMortarCount, 0);
-      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'mortar') {
       gl.uniform4f(u.uMortars, cx, cy, z, 0.6);
       gl.uniform1i(u.uMortarCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
-      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
-    } else if (kind === 'sporeEmitter') {
+    }
+    gl.bindVertexArray(quadVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
+  function drawSpore(p, t, kind, colIdx) {
+    const cam = camFor(t, 46);
+    const u = baseUniforms(p, t);
+    gl.uniform3f(u.uCam, cam.x, cam.y, cam.z);
+    const z = colIdx + 0.5;
+    const cx = t.wCss / 2, cy = t.hCss / 2;
+    if (kind === 'sporeEmitter') {
       gl.uniform4f(u.uSporeEmitters, cx, cy, z, 0.5);
       gl.uniform1i(u.uSporeEmitterCount, 1);
       gl.uniform1i(u.uSporeCloudCount, 0);
-      gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
-      gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
-      gl.uniform1i(u.uMortarCount, 0);
     } else if (kind === 'sporeCloud') {
-      // z = radiusCSS (packed with lifeFrac remainder); use ~40 CSS px radius, half life.
       gl.uniform4f(u.uSporeClouds, cx, cy, 40 + 0.5, 0.3);
       gl.uniform1i(u.uSporeCloudCount, 1);
       gl.uniform1i(u.uSporeEmitterCount, 0);
-      gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
-      gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
-      gl.uniform1i(u.uMortarCount, 0);
     }
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -403,7 +410,7 @@
     }
   }
 
-  const progFor = (tag) => tag === 'ANT_FS' ? 'ant' : tag === 'NEST_FS' ? 'nest' : tag === 'OVERLAY_FS' ? 'overlay' : tag === 'VFX_FS' ? 'vfx' : tag === 'STRUCT_FS' ? 'struct' : 'wall';
+  const progFor = (tag) => tag === 'ANT_FS' ? 'ant' : tag === 'NEST_FS' ? 'nest' : tag === 'OVERLAY_FS' ? 'overlay' : tag === 'FARM_LINK_FS' ? 'farmLink' : tag === 'VFX_FS' ? 'vfx' : tag === 'STRUCT_FS' ? 'struct' : tag === 'SPORE_FS' ? 'spore' : 'wall';
 
   const SCENES = {
     units: [
@@ -469,10 +476,10 @@
         draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'lab', 3) },
       { name: 'mortar', desc: 'Tripod acid siege mortar.', tag: 'STRUCT_FS',
         draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'mortar', 4) },
-      { name: 'spore emitter', desc: 'Spore-pod bunker: puffs a local LOS-breaking cloud when enemies are near.', tag: 'STRUCT_FS',
-        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'sporeEmitter', 0) },
-      { name: 'spore cloud', desc: 'Soft spore puff breaking turret line-of-sight locally.', tag: 'STRUCT_FS',
-        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'sporeCloud', 0) }
+      { name: 'spore emitter', desc: 'Spore-pod bunker: puffs a local LOS-breaking cloud when enemies are near.', tag: 'SPORE_FS',
+        draw: (tag, t) => drawSpore(progs[progFor(tag)], t, 'sporeEmitter', 0) },
+      { name: 'spore cloud', desc: 'Soft spore puff breaking turret line-of-sight locally.', tag: 'SPORE_FS',
+        draw: (tag, t) => drawSpore(progs[progFor(tag)], t, 'sporeCloud', 0) }
     ],
     farms: [
       { name: 'Spawner', desc: 'Root-ringed caldera + pulsing amber seed bud.', tag: 'OVERLAY_FS',
@@ -498,8 +505,8 @@
           o.farmMeta[0] = 32 + 1 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.85; o.farmMeta[3] = 0.4;
           o.setCounts(0, 0, 1);
         } }) },
-      { name: 'Farm-network vein', desc: 'Dull green link vein between a colony\'s networked farms (myco_farmnet).', tag: 'OVERLAY_FS',
-        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
+      { name: 'Farm-network vein', desc: 'Dull green link vein between a colony\'s networked farms (myco_farmnet).', tag: 'FARM_LINK_FS',
+        draw: (tag, t) => drawFarmLinks(progs[progFor(tag)], t, { span: 56, fill: (o) => {
           o.farmLinks[0] = t.wCss / 2 - 18; o.farmLinks[1] = t.hCss / 2;
           o.farmLinks[2] = t.wCss / 2 + 18; o.farmLinks[3] = t.hCss / 2;
           o.setLinkCount(1);
