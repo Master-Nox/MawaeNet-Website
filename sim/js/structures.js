@@ -1571,6 +1571,38 @@
     return false;
   }
 
+  // --- Strategy-driven tech-structure choice (genome levers g[0..8], see genome.js LEVER_KEYS):
+  //   0 aggression, 1 defenseInvestment, 2 unitMix, 3 trailTrust, 4 forageRange,
+  //   5 expansionDrive, 6 bossResponse, 7 repairUrgency, 8 riskTolerance (high = bold).
+  // Small pure lever->score functions with a base floor so no eligible kind is ever
+  // zero — mirrors the units.js TECH_ROLE_SCORE / pickTechSpawnRole pattern. Col-local
+  // reads only (genome), per DESIGN-RULES Rule 2.
+  const TECH_KIND_SCORE = {
+    // Turret: defensive core — defense investment + boss response.
+    turret: (g) => 0.15 + 0.55 * g[1] + 0.45 * g[6],
+    // Watchtower: early vision — trail trust + defense investment.
+    watch: (g) => 0.15 + 0.50 * g[3] + 0.50 * g[1],
+    // Trap: floor tile — defense investment + aggression.
+    trap: (g) => 0.15 + 0.55 * g[1] + 0.45 * g[0],
+    // Reinforced wall: stronger perimeter — defense investment + repair urgency.
+    reinf_wall: (g) => 0.15 + 0.55 * g[1] + 0.45 * g[7],
+    // One-way gate: outward-only escape — aggression + boldness (low riskTolerance).
+    oneway: (g) => 0.15 + 0.55 * g[0] + 0.45 * (1 - g[8]),
+    // Decoy beacon: pheromone lure — aggression + boldness.
+    decoy: (g) => 0.15 + 0.55 * g[0] + 0.45 * (1 - g[8]),
+    // Smokestack: smoke emitter — boldness + aggression.
+    smokestack: (g) => 0.15 + 0.55 * (1 - g[8]) + 0.45 * g[0],
+    // Spore emitter: local cloud capability — boldness + expansion drive.
+    spore_emitter: (g) => 0.15 + 0.55 * (1 - g[8]) + 0.45 * g[5],
+    // Field hatchery: broodmother rooting point — expansion drive + aggression.
+    hatchery: (g) => 0.15 + 0.55 * g[5] + 0.45 * g[0]
+  };
+  const TECH_KIND_BLOCK = {
+    turret: K_TURRET, watch: K_WATCH, trap: K_TRAP, reinf_wall: K_REINF_WALL,
+    oneway: K_ONEWAY, decoy: K_DECOY, smokestack: K_SMOKESTACK,
+    spore_emitter: K_SPORE_EMITTER, hatchery: K_HATCHERY
+  };
+
   // Need-based weighting for next structure kind (0=block, 1=wall, 2=gate, 4-9=tech structures).
   function chooseBuildKind(col) {
     const bk = S.world.blockKind;
@@ -1583,26 +1615,30 @@
       }
     }
 
-    // === HOOK workstream B: tech structures — gated, capped, opportunistic picks.
+    // === HOOK workstream B: tech structures — gated, capped, strategy-weighted picks.
     // Only when the core tech engine exists (S.isTechUnlocked) and the colony is established.
+    // Among eligible kinds, pick weighted-random by genome score (units.js pattern).
     if (S.isTechUnlocked && col.ants.length >= 60) {
-      const techRoll = Math.random();
-      // Turret: defensive core.
-      if (canBuildTechKind(col, K_TURRET) && techRoll < 0.08) return K_TURRET;
-      // Watchtower: early vision, cheap, place early.
-      if (canBuildTechKind(col, K_WATCH) && techRoll < 0.14) return K_WATCH;
-      // Traps: floor tiles on owned floor cells, cheap-ish.
-      if (canBuildTechKind(col, K_TRAP) && techRoll < 0.20) return K_TRAP;
-      // Reinforced wall: upgrade-tier wall when ring is incomplete (builds stronger perimeter).
-      if (canBuildTechKind(col, K_REINF_WALL) && techRoll < 0.26) return K_REINF_WALL;
-      // One-way gate + decoy: situational, rare.
-      if (canBuildTechKind(col, K_ONEWAY) && techRoll < 0.29) return K_ONEWAY;
-      if (canBuildTechKind(col, K_DECOY) && techRoll < 0.31) return K_DECOY;
-      if (canBuildTechKind(col, K_SMOKESTACK) && techRoll < 0.33) return K_SMOKESTACK;
-      // Spore emitter (smoke_spore): rarer — the cloud capability itself.
-      if (canBuildTechKind(col, K_SPORE_EMITTER) && techRoll < 0.345) return K_SPORE_EMITTER;
-      // Field hatchery (brood_nursery): rare — the broodmother rooting point.
-      if (canBuildTechKind(col, K_HATCHERY) && techRoll < 0.36) return K_HATCHERY;
+      const g = (col && col.genome) ? col.genome : null;
+      const gv = g || new Float32Array(S.K_LEVERS || 9).fill(0.5);
+      let total = 0;
+      const kinds = [];
+      const scores = [];
+      for (const name in TECH_KIND_SCORE) {
+        if (!canBuildTechKind(col, TECH_KIND_BLOCK[name])) continue;
+        const s = Math.max(0.01, TECH_KIND_SCORE[name](gv));
+        kinds.push(TECH_KIND_BLOCK[name]);
+        scores.push(s);
+        total += s;
+      }
+      if (kinds.length) {
+        let r = Math.random() * total;
+        for (let i = 0; i < kinds.length; i++) {
+          r -= scores[i];
+          if (r <= 0) return kinds[i];
+        }
+        return kinds[kinds.length - 1];
+      }
     }
     const hasGate = gateCount > 0;
     const maxGates = Math.max(1, S.CFG.sim.maxGatesPerColony || 4);
@@ -1656,14 +1692,39 @@
       }
     }
 
+    // --- Strategy-aware soft fallback probabilities (DESIGN-RULES Rule 2: col-local reads only).
+    // Reuses the cached genome biases computed above (genome.js recomputeColonyBiases):
+    // wallMult ~ g[1] defenseInvestment, repairMult ~ g[7] repairUrgency. Raw genome
+    // reads for aggression g[0] / expansionDrive g[5] carry no tacticsEnabled guard:
+    // they are read whenever col.genome exists, with neutral 0.5 defaults only when
+    // the genome is absent (the tacticsEnabled guard applies solely to the cached
+    // wallBuildMult/repairUrgencyMult reads above).
+    // Calibration: neutral genome (wallMult=repairMult=1.05, agg=expD=0.5) approximately
+    // reproduces the legacy baselines (0.35 ring/smoke, 0.15 default, 0.12 gate) — exact
+    // only when tactics are disabled; with tactics on and a 0.5 genome the values run
+    // ~5% above baseline (gateProb ≈ 0.126, wallCut ≈ 0.368). Turtles (high
+    // g[1]/g[7]) raise the wall cut, rushers (high g[0]/g[5]) lower it toward network.
+    const gB = (col && col.genome) ? col.genome : null;
+    const agg = gB ? gB[0] : 0.5;   // aggression
+    const expD = gB ? gB[5] : 0.5;  // expansionDrive
+    const defBias = 0.5 + 0.5 * wallMult;                 // ~1.0 neutral; turtles > 1
+    const repBias = 0.5 + 0.5 * repairMult;               // ~1.0 neutral; repair-urgent > 1
+    const rushPenalty = 0.4 * Math.max(0, agg + expD - 1); // 0 neutral; rushers > 0
+    // Gate probability: turtles seal more (scaled by defense investment), rushers less.
+    const gateProb = S.clampNum(0.12 * wallMult, 0.03, 0.6);
+    const baseCut = (ringIncomplete || smokePressure) ? 0.35 : 0.15; // legacy branch baselines
+    const wallCut = S.clampNum(baseCut * defBias * repBias * (1 - rushPenalty), 0.03, 0.6);
     const canFallbackGate = (!hasGate && col.ants.length >= 30 && col.blockCells.size >= 4 && (foodAng === null || ringOwnWalls === 0));
     const r = Math.random();
-    if (canFallbackGate && r < 0.12) return 2;
+    if (canFallbackGate && r < gateProb) return 2;
+    // Wall-vs-network split on an independent roll (the gate check above keeps its own
+    // roll, so gate and wall shares stay additive instead of competing on one r).
+    const r2 = Math.random();
     if (ringIncomplete) {
-      return (r < 0.35) ? 1 : 0;
+      return (r2 < wallCut) ? 1 : 0;
     }
-    if (smokePressure) return (r < 0.35) ? 1 : 0;
-    return (r < 0.15) ? 1 : 0;
+    if (smokePressure) return (r2 < wallCut) ? 1 : 0;
+    return (r2 < wallCut) ? 1 : 0;
   }
 
   function pickBlockPlacementCell(col, kind = 0, ringOnly = false) {
