@@ -356,6 +356,34 @@ myco_trade     [bldg]  Trade Alliance     depth 3 prereq: myco_vault — PERMANE
 - Graft Hub CUT ("Farm Network but worse"). Compost Hub (enemy kills→food) confirmed.
 - Trade Alliance SCOPED IN: generalize existing temporary boss-alliance into permanent + trade.
 
+### BRAIN BEHAVIORS vs NODES (owner-confirmed 2026-12-18)
+
+Some existing capabilities move from tech nodes to **genome-driven brain behaviors**
+(brain = identity; these are learned, not purchased). The rest stay as nodes.
+
+**BECOME BRAIN BEHAVIORS (cut as nodes, re-gated on genome levers):**
+- **Maze/baffle building** (was `fort_maze`) → `defenseInvestment` (g[1]). Peacetime
+  auto-baffles; gate-asymmetric (own ants pass gates freely = short internal paths,
+  enemies navigate long maze). High-defense colonies maze-ify, low-defense don't.
+- **Smoke behaviors** (`smoke_trails`, `smoke_sight`, `smoke_genes`, `smoke_search`) →
+  `smokeAffinity` (derived from riskTolerance g[8] + aggression g[0]). Smoke-tolerance
+  is a learned identity: colonies that lean bold/aggressive become smoke-adapted over
+  time. (smoke_blight had no live effect → CUT.)
+- **Boss Hunter** (`proj_bosshunter`) → `bossResponse` (g[6]). Boss-marking pheromone
+  beacon; boss-hunting is a learned identity, not purchased.
+
+**STAY AS NODES:**
+- `proj_pillage` (Lab Siphon — raiders steal research), `proj_breach` (Breach Charges)
+  → deeper Proj tiers.
+- `myco_overclock` (Myco Vat), `myco_traplab` (Volatile Spores), `myco_pherotrails`
+  (Pheromone Trails — forager route-marking) → Myco nodes.
+- Traps → Fort node (owner confirmed "should be a node").
+
+**CUT:**
+- `fort_oneway` (One-Way Gates), Shieldguard unit (`brood_bodyguard`, replaced by
+  Bulwark), `smoke_blight` (dead), `brood_nursery` (Field Hatchery).
+- Decoy Beacon (`fort_decoy`) — KEEP for later (not cut, just deferred).
+
 ### Build-naming feature — CONFIRMED, going for it.
 Threshold: when a colony's unlocked set spans ≥3 trees with ≥2 nodes each (a stable
 multi-tree build), NAME it (e.g. "Assassin-Turtle", "Swarm-Siege") and surface in inspect.
