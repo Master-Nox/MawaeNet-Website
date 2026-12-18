@@ -122,7 +122,7 @@
     // that fight hard AND don't retreat live in smoke and want to. Cached
     // 0..1; read by getWarriorShare (spawn bias) and stepColonyAnts
     // (movement preference: extra nav relaxation + smoke-seeking drift).
-    b.smokeAffinity = S.clampNum(0.5 * (1 - g[8]) + 0.5 * g[0], 0, 1);
+    b.smokeAffinity = S.clampNum(0.7 * g[8] + 0.3 * g[0], 0, 1); // bold (high g[8]) + aggression
   }
   // Discrete outcome hooks (reward sources): add a pulse to the current window's ΔF.
   function recordColonyOutcomePulse(col, reward, reason) {
@@ -592,7 +592,7 @@
     if (branch === 'fort') return g[1];
     if (branch === 'proj') return g[0];
     if (branch === 'brood') return g[5];
-    if (branch === 'smoke') return (1 - g[8]) * 0.5 + g[0] * 0.5; // smoke: bold (low riskTolerance) + aggression
+    if (branch === 'smoke') return g[8]; // smoke: bold (high riskTolerance = fights in smoke)
     return (g[4] + g[7]) * 0.5; // myco: forageRange / repairUrgency
   }
 
@@ -619,6 +619,19 @@
     if (pop >= 60 && surplus) {
       if (node.branch === 'proj') bonus += 0.3;
       if (node.branch === 'brood') bonus += 0.3;
+    }
+    // Local smoke pressure -> smoke branch. Sample smoke density at the nest
+    // and lab (strictly local, Rule 2). Colonies living in smoke get a research
+    // push toward smoke tech, mirroring the raid->fort / pop->proj patterns.
+    if (node.branch === 'smoke' && typeof S.smokeAt === 'function') {
+      const t = col.tech;
+      let maxSmoke = S.smokeAt(col.home.x, col.home.y);
+      if (t && t.labCell) {
+        const lx = (t.labCell % S.world.cols) + 0.5;
+        const ly = ((t.labCell / S.world.cols) | 0) + 0.5;
+        maxSmoke = Math.max(maxSmoke, S.smokeAt(lx, ly));
+      }
+      if (maxSmoke > 0.5 * (S.CFG.sim.obstacleThreshold || 0.35)) bonus += 0.35;
     }
     return bonus;
   }
