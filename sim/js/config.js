@@ -75,7 +75,7 @@
       brushRadiusCells: 3,     // compact brush radius (~5 ants across)
       inkAdvection: 6,         // how strongly the flow field drags drawn smoke
       foodPerAnt: 10,          // food units a delivery must cover to spawn one ant
-      maxAntsPerColony: Infinity, // uncapped population per colony (practically bounded by food economy)
+      maxAntsPerColony: 1500, // soft cap per colony; units beyond this are not spawned, pushing colonies toward infrastructure/research
       antLifeMean: 140,        // mean ant lifespan in sim seconds
       antLifeSpread: 0.45,     // ±45% uniform spread around antLifeMean
       colonyRespawnDelay: 12,  // sim seconds to wait before respawning a dead colony

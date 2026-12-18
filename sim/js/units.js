@@ -156,6 +156,10 @@
   S.packAntW = packAntW;
 
   function spawnTechUnit(col, role, x, y, turnBias) {
+    // Per-colony soft cap (DESIGN-RULES friendly: local check only, no colony-wide
+    // broadcast). At the cap, refuse the spawn — caller (pickSpawnRole → makeAnt)
+    // treats null as "no spawn".
+    if (col.ants.length >= (S.CFG.sim.maxAntsPerColony || 1500)) return null;
     const uc = unitCfg();
     let cost = 0;
     if (role === 'scout') cost = uc.scoutFoodCost || 8;
@@ -524,7 +528,7 @@
       const hdx = ant.x - ctx.hx, hdy = ant.y - ctx.hy;
       if (hdx * hdx + hdy * hdy > frontR * frontR) return false;
     }
-    if (col.ants.length >= (S.CFG.sim.maxAntsPerColony || 2000)) return false;
+    if (col.ants.length >= (S.CFG.sim.maxAntsPerColony || 1500)) return false;
     col.foodBank -= eggCost;
     col.spawned++;
     const role = isRooted ? 'soldier' : 'worker';
