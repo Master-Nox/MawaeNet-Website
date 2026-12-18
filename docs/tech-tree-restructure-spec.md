@@ -274,87 +274,101 @@ is a separate feature, tracked here, not part of the node-table implementation.
 The node tables above (v2/v3) are SUPERSEDED by the following locked decisions. This is
 the authoritative shape.
 
+### DEPTH-TIER GATING MODEL (owner-confirmed 2026-12-18)
+
+Replaces per-node prereq chains. **Rule: any dN node unlocks any d(N+1) node within the
+same tree.** No specific prereq links. Within a tier, all nodes are freely choosable.
+Power/rarity scales with depth: d1 = baseline, d2 = basic, d3 = medium, d4 = powerful/
+game-changing. Research cost scales with depth (d4 > d3 > d2 > d1) to reinforce rarity.
+This lets lower tiers expand naturally without full offshoot chains.
+
 ### FORT — turtle / defense
 ```
-fort_bulwark   [unit]  Bulwark            depth 1 — plugs wall holes + variable-size protection
-                       bubble (any protectee; size = Bulwark count; gap refills on death)
-fort_walls     [bldg]  Reinforced Walls   depth 2 prereq: bulwark   (RELOCATED)
-fort_tower     [bldg]  Watchtower         depth 2 prereq: bulwark   (RELOCATED)
-fort_turret    [bldg]  Turret             depth 3 prereq: fort_walls  — SHOOTING structure
-fort_carrier   [unit]  Carrier            depth 3 prereq: fort_tower  — NEW UNIT: carries &
-                       deploys a turret/structure on its back, walks it into position, retracts.
-                       Mobile siege/defense platform; pairs with the Bulwark bubble.
+d1: bulwark [unit]   Bulwark — plugs wall holes + variable-size protection bubble
+                     (any protectee; size = Bulwark count; gap refills on death)
+d2: walls   [bldg]   Reinforced Walls (RELOCATED)
+    tower   [bldg]   Watchtower (RELOCATED)
+    traps   [bldg]   Traps (moved down — weak)
+d3: turret  [bldg]   Turret — SHOOTING structure
+    decoy   [bldg]   Decoy Beacon (kept for later; weak-ish → d3)
+d4: carrier [unit]   Carrier — NEW UNIT: carries & deploys a turret/structure on its
+                     back, walks it into position, retracts. Mobile siege/defense
+                     platform; pairs with the Bulwark bubble. GAME-CHANGING.
 ```
-- Bulwark bubble: any protectee type (not just ranged); size 1..N Bulwarks ring the
-  protectee; large sizes form a concrete barrier enemies must chew through, gap refills.
-- Defender idea CUT (Healer already repairs units+structures). Colossus-as-wall CUT (not
-  new gameplay). Carrier (mobile structure platform) is the game-changing depth-3 unit.
+- Bulwark bubble: any protectee type; size 1..N Bulwarks ring the protectee; large
+  sizes form a concrete barrier enemies must chew through, gap refills.
+- Defender CUT (Healer already repairs). Colossus-as-wall CUT (not new gameplay).
 
 ### SMOKE — assassin / swarm
 ```
-smoke_wisp     [unit]  Wisp               depth 1 — cheap, fast, weak, short-range smoke-sight
-smoke_stack    [bldg]  Smokestack         depth 2 prereq: wisp     (Spore Emitter MERGED in)
-smoke_smoker   [unit]  Smoker             depth 2 prereq: wisp     — trades its own HP for smoke
-                       clouds (mobile smoke generation while raiding; own units see through it)
-smoke_minion   [unit]  Spore-Minion       depth 3 prereq: smoke_stack — fights inside clouds
-smoke_broodmother[unit] Broodmother       depth 3 prereq: smoke_smoker — RELOCATED; pumps out
-                       wisps + workers ONLY at a fast rate (no other units; distinct from Queen)
+d1: wisp        [unit]  Wisp — cheap, fast, weak, short-range smoke-sight
+d2: stack       [bldg]  Smokestack (Spore Emitter MERGED in)
+    smoker      [unit]  Smoker — trades its own HP for smoke clouds (mobile smoke
+                     generation while raiding; own units see through it)
+d3: minion      [unit]  Spore-Minion — fights inside clouds
+    broodmother [unit]  Broodmother (RELOCATED) — pumps out wisps + workers ONLY
+                     at a fast rate (no other units; distinct from Queen)
+d4: shade       [unit]  Shade — NEW UNIT: untargetable while inside smoke, can carry
+                     1-2 allied units invisibly. REVEALS ON ATTACK (your rule):
+                     once it strikes, it's visible (stealth isn't absolute).
+    blight      [bldg]  Blight — NEW BUILDING: structure-eroding cloud. Smoke
+                     currently damages ANTS only; Blight adds STRUCTURE erosion
+                     (dissolves walls/towers/turrets over time). Genuinely new.
 ```
-- Wisp is the cheap root (not Broodmother). Smokestack kept over Spore Emitter (merged).
-- Broodmother at depth 3, wisp+worker spawner only.
+- Wisp is the cheap root. Smokestack kept over Spore Emitter (merged).
+- Blight revives the dead smoke_blight node as a structure-erosion capability.
 
 ### BROOD — expansion / swarm
 ```
-brood_scout    [unit]  Scout              depth 1 — recon: gather+REPORT intel (raid locations,
-                       incoming attacks), fast + weak. BEHAVIOR FIX: stop drifting far away.
-brood_warcamp  [bldg]  War-Camp           depth 2 prereq: scout    — War-Drum: raider
-                       coordination beacon; units near it pick a SHARED target as a group
-                       (local pheromone "war-call", Rule 2), march coordinated.
-brood_leader   [unit]  Leader             depth 2 prereq: scout    — aura ACCEPTED as-is (tactical
-                       mind-game); ADD VISUAL for aura-affected units (auraBuff flag exists, not
-                       yet rendered — hook a glow/tint).
-brood_queen    [unit]  Queen              depth 3 prereq: brood_warcamp — 5x unit, spawns
-                       LEADERS + SOLDIERS on the battlefield, huge HP, slow, ONE at a time,
-                       large food cost, CONSUMES food to produce while fielded.
-brood_hivespire[bldg]  Hive-Spire         depth 3 prereq: brood_leader — wide-spread pheromone
-                       waves: relays/amplifies a local pheromone signal across a much larger
-                       radius (swarm grows its coordination reach; still pheromone-based, Rule 2).
+d1: scout       [unit]  Scout — recon: gather+REPORT intel (raid locations, incoming
+                     attacks), fast + weak. BEHAVIOR FIX: stop drifting far away.
+d2: warcamp     [bldg]  War-Camp — War-Drum: raider coordination beacon; units near
+                     it pick a SHARED target as a group (local pheromone, Rule 2).
+    leader      [unit]  Leader — aura ACCEPTED as-is (tactical mind-game); ADD VISUAL
+                     for aura-affected units (auraBuff flag exists, not rendered).
+d3: queen       [unit]  Queen — 5x unit, spawns LEADERS + SOLDIERS on the battlefield,
+                     huge HP, slow, ONE at a time, large food cost, CONSUMES food
+                     to produce while fielded.
+    hivespire   [bldg]  Hive-Spire — wide-spread pheromone waves: relays/amplifies a
+                     local pheromone signal across a much larger radius (Rule 2).
+d4: resonance   [bldg]  Resonance Spires — build 2+ Hive Spires and they RESONATE:
+                     each pair extends the other's pheromone range, forming a growing
+                     network. Faster, longer-range communication via buildings.
+                     (No alliances — Brood takes over by itself, not social.)
 ```
 - Scout behavior fix is mandatory (gather+report, not drift).
-- War-Camp = War-Drum (group target coordination). Hive-Spire = wide pheromone waves.
-- Nursery CUT (same as Broodmother but worse). Swarm-Ling CUT (competes with Wisp).
-- Leader aura kept but aura-affected units get a visual.
+- Resonance Spires = Option C (confirmed). Nexus/alliance CUT (Brood isn't social).
 
 ### PROJ — siege / raiding
 ```
-proj_archer    [unit]  Archer             depth 1 — ranged acid (NOW GATED, was free)
-proj_mortar    [bldg]  Acid Mortar        depth 2 prereq: archer   (RELOCATED)
-proj_sapper    [unit]  Saboteur           depth 2 prereq: archer   — structure-chewing raider
-                       (clarify desc: no projectiles, siege specialist)
-proj_extraction[bldg]  Extraction Point   depth 3 prereq: proj_mortar — NEW BUILDING: a forward
-                       loot node; workers collect from it (treated like a farm/enticing
-                       structure) so raiders don't carry loot back themselves.
-proj_demo      [unit]  Demolisher         depth 3 prereq: proj_sapper — plants breach charges
-                       on structures (interacts with existing breach-charge system).
+d1: archer      [unit]  Archer — ranged acid (NOW GATED, was free)
+d2: mortar      [bldg]  Acid Mortar (RELOCATED)
+    sapper      [unit]  Saboteur — structure-chewing raider (no projectiles)
+    breach      [bldg]  Breach Charges (moved down — weak-ish)
+d3: extraction  [bldg]  Extraction Point — NEW BUILDING: forward loot node; workers
+                     collect from it (treated like a farm) so raiders don't carry
+                     loot back themselves.
+    demo        [unit]  Demolisher — plants breach charges on structures
+    pillage     [bldg]  Lab Siphon (moved down — weak-ish)
+d4: (open frontier)
 ```
-- Breach-Ramp CUT ("going over a wall adds nothing when we already break walls").
-- Acid-Minefield CUT ("doesn't work for raiding").
-- Extraction Point = forward loot node workers collect from (raiding-value logistics).
+- Breach-Ramp CUT, Acid-Minefield CUT. Extraction Point = forward loot logistics.
 
 ### MYCO — forage / economy
 ```
-myco_farmer    [unit]  Farmer             depth 1 — ONLY unit that tends farms (untended wither).
-                       Anyone can plant seeds/farms; only Farmer makes them LAST. (Renamed from Tender.)
-myco_farmnet   [bldg]  Farm Network       depth 2 prereq: farmer   (RELOCATED)
-myco_vault     [bldg]  Hardened Vault Lab depth 2 prereq: farmer   (RELOCATED; Rule 1 cleanup later)
-myco_compost   [bldg]  Compost Hub        depth 3 prereq: myco_farmnet — turns ENEMY KILLS into
-                       food (recycling interaction).
-myco_trade     [bldg]  Trade Alliance     depth 3 prereq: myco_vault — PERMANENT colony alliance +
-                       food trade network (both prosper). Builds on existing boss-alliance system
-                       (spider.js areColoniesAllied / warAlliedMask) generalized to permanent+trade.
+d1: farmer      [unit]  Farmer — ONLY unit that tends farms (untended wither). Anyone
+                     can plant seeds/farms; only Farmer makes them LAST.
+d2: farmnet     [bldg]  Farm Network (RELOCATED)
+    vault       [bldg]  Hardened Vault Lab (RELOCATED; Rule 1 cleanup later)
+    pherotrails [bldg]  Pheromone Trails (moved down — weak-ish) — forager route-marking
+d3: compost     [bldg]  Compost Hub — turns ENEMY KILLS into food (recycling)
+    trade       [bldg]  Trade Alliance — PERMANENT colony alliance + food trade network
+                     (both prosper). Generalizes existing boss-alliance system.
+    traplab     [bldg]  Volatile Spores (moved down — weak-ish)
+    overclock   [bldg]  Myco Vat (moved down — weak-ish)
+d4: (open frontier)
 ```
-- Graft Hub CUT ("Farm Network but worse"). Compost Hub (enemy kills→food) confirmed.
-- Trade Alliance SCOPED IN: generalize existing temporary boss-alliance into permanent + trade.
+- Graft Hub CUT. Compost Hub (enemy kills→food) confirmed. Trade Alliance SCOPED IN.
 
 ### BRAIN BEHAVIORS vs NODES (owner-confirmed 2026-12-18)
 
