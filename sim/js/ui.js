@@ -1357,6 +1357,7 @@
     proj_mortar: 'Unlocks the acid mortar: a forward-deployed field structure that lobs high-arc acid shells over walls.',
     proj_breach: 'Breach charges: raiders place a charge that briefly opens an enemy wall/gate cell for shock entry, then it restores.',
     proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
+    proj_bosshunter: 'Boss Hunter: soldiers that find the boss or a mini-boss drop a pheromone beacon at the contact point, marking it so nearby allies converge on the fight.',
     smoke_spore: 'Spore Cloud: unlocks the spore emitter structure — a solid pod that puffs a temporary local cloud breaking turret line-of-sight whenever enemies are sensed near it.',
     smoke_stack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
     smoke_trails: 'Smoke-Trail Adaptation: the colony\'s ants learn to navigate through smoke — they treat dense smoke as a far weaker obstacle and push through it instead of veering away.',
@@ -1372,7 +1373,8 @@
     myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms — linked farms show a dull green connection vein.',
     myco_overclock: 'Myco vat: the colony grows distinct vat farms — a new farm type with its own bio-vat rendering (same output rates).',
     myco_vault: 'Hardened vault lab: the lab becomes a defended structure — raiders must break through to siphon it.',
-    myco_traplab: 'Volatile spores: the vaulted lab bursts, damaging raiders who hit a lab cell.'
+    myco_traplab: 'Volatile spores: the vaulted lab bursts, damaging raiders who hit a lab cell.',
+    myco_pherotrails: 'Pheromone Trails: foragers that sense food mark the approach with food-trail pheromone, building a visible route to every source they discover — trail-trusting colonies weave a stronger network.'
   };
 
   // Tech tree panel: 4 branches as a tree, nodes light up when unlocked,

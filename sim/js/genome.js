@@ -586,14 +586,18 @@
   function techBranchAffinity(col, branch) {
     if (!col || !col.genome) return 0.5;
     const g = col.genome;
-    // Existing levers only: defenseInvestment->fort, aggression->proj,
-    // expansionDrive->brood, forageRange/repairUrgency->myco,
+    // Existing levers only: defenseInvestment->fort, aggression+bossResponse->proj,
+    // expansionDrive->brood, forageRange/repairUrgency/trailTrust->myco,
     // riskTolerance/aggression->smoke (bold + aggressive = smoke-tolerant).
     if (branch === 'fort') return g[1];
-    if (branch === 'proj') return g[0];
+    // proj: aggression-led, with a bossResponse term — boss-fighters are
+    // offensive (slayer niche), so proj tech rewards colonies that hunt bosses.
+    if (branch === 'proj') return (g[0] + 0.3 * g[6]) / 1.3;
     if (branch === 'brood') return g[5];
     if (branch === 'smoke') return g[8]; // smoke: bold (high riskTolerance = fights in smoke)
-    return (g[4] + g[7]) * 0.5; // myco: forageRange / repairUrgency
+    // myco: forageRange / repairUrgency / trailTrust — trailTrust fits the
+    // foraging/network niche (swarm trails weave through farmed networks).
+    return (g[4] + g[7] + g[3]) / 3;
   }
 
   function techPressureBonus(col, node) {
@@ -632,6 +636,15 @@
         maxSmoke = Math.max(maxSmoke, S.smokeAt(lx, ly));
       }
       if (maxSmoke > 0.5 * (S.CFG.sim.obstacleThreshold || 0.35)) bonus += 0.35;
+    }
+    // Farming pressure -> myco branch. Colonies that farm heavily (many farms
+    // or a big food bank) get a research push toward myco tech, mirroring the
+    // raid->fort / pop+surplus->proj / smoke-density->smoke patterns. Farm
+    // count and foodBank are colony-local state (Rule 2).
+    if (node.branch === 'myco') {
+      const farmCount = (typeof S.countColonyFarmsAndPending === 'function')
+        ? S.countColonyFarmsAndPending(col) : 0;
+      if (farmCount >= 3 || col.foodBank > foodPerAnt * (pop + 6)) bonus += 0.3;
     }
     return bonus;
   }

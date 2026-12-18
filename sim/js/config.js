@@ -323,7 +323,7 @@
         fort_maze: 14, fort_oneway: 18, fort_decoy: 22,
         // PROJECTION
         proj_sappers: 10, proj_saboteur: 16, proj_mortar: 24, proj_breach: 26,
-        proj_pillage: 14,
+        proj_pillage: 14, proj_bosshunter: 20,
         // SMOKE (own branch)
         smoke_spore: 18, smoke_stack: 20, smoke_trails: 16, smoke_sight: 18,
         smoke_blight: 18, smoke_genes: 14, smoke_search: 20,
@@ -331,7 +331,7 @@
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
         myco_farmnet: 16, myco_overclock: 22,
-        myco_vault: 14, myco_traplab: 18
+        myco_vault: 14, myco_traplab: 18, myco_pherotrails: 18
       },
       // --- Raid intelligence (workstream D): two-stage targeting, defense reward, baffle mazes ---
       raidIntel: {
@@ -663,7 +663,12 @@
     { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: [] },
     { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 3, prereq: ['myco_farmnet'] },
     { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 1, prereq: [] },
-    { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 2, prereq: ['myco_vault'] }
+    { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 2, prereq: ['myco_vault'] },
+    // --- Niche-support nodes (strategy/research/niche fix pass) ---
+    // Swarm/trail niche: pheromone-marked food routes (capability, Rule 1).
+    { id: 'myco_pherotrails', name: 'Pheromone Trails', branch: 'myco', depth: 3, prereq: ['myco_farmnet'] },
+    // Siege/boss niche: boss-mark pheromone beacon (capability, Rule 1/2).
+    { id: 'proj_bosshunter',  name: 'Boss Hunter',      branch: 'proj', depth: 3, prereq: ['proj_saboteur'] }
   ];
   S.TECH_NODES = TECH_NODES;
   // Lookup maps (O(1) reads; rebuilt once at load).

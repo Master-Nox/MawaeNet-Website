@@ -1586,14 +1586,14 @@
     trap: (g) => 0.15 + 0.55 * g[1] + 0.45 * g[0],
     // Reinforced wall: stronger perimeter — defense investment + repair urgency.
     reinf_wall: (g) => 0.15 + 0.55 * g[1] + 0.45 * g[7],
-    // One-way gate: outward-only escape — aggression + boldness (low riskTolerance).
-    oneway: (g) => 0.15 + 0.55 * g[0] + 0.45 * (1 - g[8]),
-    // Decoy beacon: pheromone lure — aggression + boldness.
-    decoy: (g) => 0.15 + 0.55 * g[0] + 0.45 * (1 - g[8]),
-    // Smokestack: smoke emitter — boldness + aggression.
-    smokestack: (g) => 0.15 + 0.55 * (1 - g[8]) + 0.45 * g[0],
-    // Spore emitter: local cloud capability — boldness + expansion drive.
-    spore_emitter: (g) => 0.15 + 0.55 * (1 - g[8]) + 0.45 * g[5],
+    // One-way gate: outward-only escape — aggression + boldness (high riskTolerance = bold).
+    oneway: (g) => 0.15 + 0.55 * g[0] + 0.45 * g[8],
+    // Decoy beacon: pheromone lure — aggression + boldness (high riskTolerance = bold).
+    decoy: (g) => 0.15 + 0.55 * g[0] + 0.45 * g[8],
+    // Smokestack: smoke emitter — boldness + aggression (high riskTolerance = bold).
+    smokestack: (g) => 0.15 + 0.55 * g[8] + 0.45 * g[0],
+    // Spore emitter: local cloud capability — boldness + expansion drive (high riskTolerance = bold).
+    spore_emitter: (g) => 0.15 + 0.55 * g[8] + 0.45 * g[5],
     // Field hatchery: broodmother rooting point — expansion drive + aggression.
     hatchery: (g) => 0.15 + 0.55 * g[5] + 0.45 * g[0]
   };

@@ -812,8 +812,8 @@
   const TECH_ROLE_SCORE = {
     // Scout: trail-trusting scouts, NOT boosted by defense investment.
     scout: (g) => 0.25 + 0.55 * g[3] + 0.15 * (1 - g[1]),
-    // Saboteur: aggression + boss response + smoke-bolder colonies (low riskTolerance).
-    saboteur: (g) => 0.25 + 0.60 * g[0] + 0.30 * g[6] + 0.25 * (1 - g[8]),
+    // Saboteur: aggression + boss response + smoke-bolder colonies (high riskTolerance = bold).
+    saboteur: (g) => 0.25 + 0.60 * g[0] + 0.30 * g[6] + 0.25 * g[8],
     // Leader: defensive posture, moderate expansion drive.
     leader: (g) => 0.25 + 0.50 * g[1] + 0.20 * g[5],
     // Shieldguard: defense investment + repair urgency (bodyguard for the nest).
@@ -2889,6 +2889,9 @@
         }
       }
     }
+    // Pheromone-sensed food flag for this sub-step, consumed by the Pheromone
+    // Trails route-marking deposit below (myco_pherotrails).
+    ant._sawFood = !carrying && haveFoodSense;
     return (carrying || nearFood0 !== -1) ? 1 : 0;
   }
 
@@ -2975,6 +2978,14 @@
     // below. No genome lever involved.
     const smokeNavTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_trails'));
     const smokeSeeTech = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_sight'));
+    // NICHE: Pheromone Trails (myco_pherotrails) — foragers that sense food mark
+    // the route with food-trail pheromone (route-marking behaviour at the deposit
+    // site below). Capability, not a stat buff (Rule 1); local sensing only (Rule 2).
+    col._pheroTrailTech = !!(typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'myco_pherotrails'));
+    // NICHE: Boss Hunter (proj_bosshunter) — soldiers that find a boss/mini-boss
+    // leave a help-pheromone beacon marking it, so nearby allies converge on the
+    // fight via local pheromones only (Rule 2). Throttled per-ant below.
+    col._bossHunterTech = !!(typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_bosshunter'));
     col._smokeSeeActive = smokeSeeTech; // read by steerForagerAnt (Smoke-Sight)
     if (smokeNavTech) {
       thresh = thresh * (S.CFG.sim.smokeNavThresholdMult || 1.5);
@@ -3294,6 +3305,18 @@
             }
           }
         }
+        // Boss Hunter (proj_bosshunter): a soldier that locally senses a boss /
+        // mini-boss during a colony boss fight drops a help-pheromone beacon at
+        // the contact point, so nearby allies converge on the fight through the
+        // local pheromone channel only (Rule 2). Per-ant throttle: one pulse
+        // every ~4 s. A new capability (boss marking), not a stat buff (Rule 1).
+        if (localBossSense && col._bossHunterTech && isSoldier && !ant.building && !ant.carrying) {
+          const bhT = S.worldSimTime;
+          if (!ant._bossMarkT || bhT - ant._bossMarkT > 4.0) {
+            ant._bossMarkT = bhT;
+            if (typeof S.depositHelpPulse === 'function') S.depositHelpPulse(col, ant.x, ant.y, 120, 8.0);
+          }
+        }
         const nearOwnNest = ((ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy)) <= localRallyR2;
         const isTrailGuard = !!(ant.guardRole && isSoldier && !ant.building && !ant.carrying && !isRaider && !localBossSense && !(ant.helpTarget && ant.helpTimer > 0));
         const hasPersonalEngagement = !!(ant.combatTarget || (ant.helpTarget && ant.helpTimer > 0) || (ant.leashRetreatTimer > 0) || localBossSense);
@@ -3386,6 +3409,7 @@
           // Only evaluate smokeAt(ant.x, ant.y) for forager/unhandled ants that actually inspect dHere/inSmoke
           const dHere = S.smokeAt(ant.x, ant.y, ownerVal);
           if (dHere <= thresh) {
+            ant._sawFood = false; // cleared per-step; set by steerForagerAnt when food is sensed (Pheromone Trails)
             nearFoodFound = steerForagerAnt(
               col, ant, subDt, sqrtSubDt, A, hx, hy, cols, rows, ownerVal, thresh, obsDist, obsStrength,
               ringR, foodSenseR, foodSenseR2, invFoodSenseR, foodPreR2, homeSenseR2, invHomeSenseR,
@@ -3811,6 +3835,20 @@
             if (yi < retY0) retY0 = yi;
             if (yi > retY1) retY1 = yi;
           }
+          // Pheromone Trails (myco_pherotrails): a forager that just sensed food
+          // (steerForagerAnt sets ant._sawFood) marks the approach cell with
+          // food-trail pheromone, building a visible route to the source for the
+          // whole colony. New behaviour, not a stat buff (Rule 1); local sensing
+          // only (Rule 2). The flag is cleared here so it fires once per detection.
+          if (col._pheroTrailTech && pherCur && depositAmt > 1e-6 && !ant.carrying && !ant.building && ant._sawFood) {
+            const nv = pherCur[gi] + depositAmt * 0.5;
+            pherCur[gi] = nv < 255 ? nv : 255;
+            if (xi < retX0) retX0 = xi;
+            if (xi > retX1) retX1 = xi;
+            if (yi < retY0) retY0 = yi;
+            if (yi > retY1) retY1 = yi;
+          }
+          ant._sawFood = false;
         }
       }
 
