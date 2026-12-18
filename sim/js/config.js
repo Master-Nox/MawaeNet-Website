@@ -327,7 +327,7 @@
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
-        myco_spores: 12, myco_farmnet: 16, myco_overclock: 22,
+        myco_farmnet: 16, myco_overclock: 22,
         myco_vault: 14, myco_traplab: 18
       },
       // --- Raid intelligence (workstream D): two-stage targeting, defense reward, baffle mazes ---
@@ -427,7 +427,6 @@
         turretHp: 130,             // destroyable HP
         turretRange: 12.0,         // sim cells firing range
         turretDamagePerShot: 13.0, // acid burst per shot (~11.8 DPS; 3 shots per 32-HP ant)
-        sporeTurretDmgMult: 1.4,   // myco_spores (Cultivated Spores): bio-acid ammo +40% turret dmg
         turretCooldown: 1.1,       // sim seconds between shots
         turretTickInterval: 0.35,  // coarse tick (0.25-0.5s per spec)
         maxTurretsPerColony: 3,    // cap active turrets per colony (strong, still breachable)
@@ -595,9 +594,11 @@
   // ---------------------------------------------------------------- tech tree
   // === TECH NODE REGISTRY — docs/tech-tree-spec.md §0, THE CONTRACT ===
   // Stable string IDs; prereqs are ALL-must-be-unlocked. Exactly 2 cross-edges:
-  //   fort_turret needs myco_spores (bio-acid ammo), proj_mortar needs brood_scout
+  //   fort_turret needs fort_traps, proj_mortar needs brood_scout
   //   (forward spotters outrange walls). No stat-boost nodes — each node unlocks
   //   a tangible capability (built by the parallel structure/unit workstreams).
+  //   CARDINAL RULE: tech nodes must NOT grant straight stat buffs. They grant
+  //   tangible capabilities only.
   // depth is only used for split inheritance ("drop the deepest node"), so it is
   // derived from the longest prereq chain below; keep it in sync if the table changes.
   const TECH_NODES = [
@@ -605,7 +606,7 @@
     { id: 'fort_watchtower', name: 'Watchtower',        branch: 'fort', depth: 1, prereq: [] },
     { id: 'fort_reinforced', name: 'Reinforced Walls',  branch: 'fort', depth: 2, prereq: ['fort_watchtower'] },
     { id: 'fort_traps',      name: 'Traps',             branch: 'fort', depth: 3, prereq: ['fort_reinforced'] },
-    { id: 'fort_turret',     name: 'Turret',            branch: 'fort', depth: 4, prereq: ['fort_traps', 'myco_spores'] },
+    { id: 'fort_turret',     name: 'Turret',            branch: 'fort', depth: 4, prereq: ['fort_traps'] },
     { id: 'fort_maze',       name: 'Maze Walls',        branch: 'fort', depth: 2, prereq: ['fort_watchtower'] },
     { id: 'fort_oneway',     name: 'One-Way Gates',     branch: 'fort', depth: 3, prereq: ['fort_maze'] },
     { id: 'fort_decoy',      name: 'Decoy Beacon',      branch: 'fort', depth: 4, prereq: ['fort_oneway'] },
@@ -633,9 +634,8 @@
     // MYCO
     // NOTE: the Research Lab is NOT a tree node — it is a DEFAULT building,
     // unlocked and auto-placed from colony start (genome.js initTechState /
-    // placeResearchLab). The Mycology branch roots at myco_spores instead.
-    { id: 'myco_spores',     name: 'Cultivated Spores', branch: 'myco', depth: 1, prereq: [] },
-    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: ['myco_spores'] },
+    // placeResearchLab). The Mycology branch roots at myco_vault.
+    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: [] },
     { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 3, prereq: ['myco_farmnet'] },
     { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 1, prereq: [] },
     { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 2, prereq: ['myco_vault'] }

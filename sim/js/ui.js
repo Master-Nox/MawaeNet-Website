@@ -1359,7 +1359,6 @@
     brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
     brood_broodmother: 'Unlocks the Broodmother: a mobile spawn point that lays eggs on the move (supplementary, not a replacement for the nest).',
     brood_nursery: 'Field hatchery: broodmothers can root near a hatchery to reinforce a raid position.',
-    myco_spores: 'Cultivated spores: unlocks the turret prerequisite chain and spore-based defenses.',
     myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms.',
     myco_overclock: 'Myco vat: overclocks farm output while the lab is vaulted.',
     myco_vault: 'Hardened vault lab: the lab becomes a defended structure — raiders must break through to siphon it.',
