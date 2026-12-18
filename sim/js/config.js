@@ -318,6 +318,7 @@
       techLabDist: 6,              // sim cells from home for the auto-placed research lab at colony start
       techLabMaxRetries: 8,        // outward search steps before giving up on a lab placement
       techChoiceNoise: 0.06,       // small random jitter added to AI tech-choice scores (tie-break diversity)
+      techDepthWeight: 0.12,       // AI tech-choice depth nudge: DEPTH_WEIGHT * (node.depth / MAX_DEPTH); tie-breaker toward deeper chain nodes (affinity/pressure stay dominant)
       techCost: {
         // FORTIFICATION
         fort_watchtower: 10, fort_reinforced: 14, fort_traps: 18, fort_turret: 24,
@@ -662,7 +663,7 @@
     // NOTE: the Research Lab is NOT a tree node — it is a DEFAULT building,
     // unlocked and auto-placed from colony start (genome.js initTechState /
     // placeResearchLab). The Mycology branch roots at myco_vault.
-    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: [] },
+    { id: 'myco_farmnet',    name: 'Farm Network',      branch: 'myco', depth: 2, prereq: ['myco_vault'] },
     { id: 'myco_overclock',  name: 'Myco Vat',          branch: 'myco', depth: 3, prereq: ['myco_farmnet'] },
     { id: 'myco_vault',      name: 'Hardened Vault Lab', branch: 'myco', depth: 1, prereq: [] },
     { id: 'myco_traplab',    name: 'Volatile Spores',   branch: 'myco', depth: 2, prereq: ['myco_vault'] },

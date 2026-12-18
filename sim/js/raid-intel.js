@@ -3253,7 +3253,7 @@
             // Spread deployment: deterministic jitter per colony so multiple raiders
             // don't stack mortars on the exact same cell.
             const jit = (col.index * 2.3) % 1;
-            deployMortar(col,
+            S.deployMortar(col,
               oi + (jit - 0.5) * 4.0,
               oj + ((col.index * 1.7) % 1 - 0.5) * 4.0);
           }

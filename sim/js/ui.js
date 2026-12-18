@@ -634,7 +634,10 @@
   .tech-branch { border-left: 2px solid rgba(227, 37, 107, 0.4); padding-left: 6px; }
   .tech-branch-head { font-size: 8px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.72; margin-bottom: 2px; }
   .tech-node { display: flex; justify-content: space-between; gap: 6px; font-size: 9px; padding: 1px 4px; border-radius: 2px; margin-left: 4px; position: relative; }
-  .tech-node::before { content: ''; position: absolute; left: -6px; top: 50%; width: 5px; height: 1px; background: rgba(227, 37, 107, 0.35); }
+  /* Tree nesting: .tech-kids indents children under their parent and draws the
+     vertical trunk; each child gets a horizontal connector from the trunk. */
+  .tech-kids { margin-left: 12px; padding-left: 7px; border-left: 1px solid rgba(227, 37, 107, 0.35); }
+  .tech-kids > .tech-node::before { content: ''; position: absolute; left: -11px; top: 50%; width: 10px; height: 1px; background: rgba(227, 37, 107, 0.35); }
   .tech-node.locked { opacity: 0.42; }
   .tech-node.available { background: rgba(255, 217, 229, 0.06); }
   .tech-node.unlocked { background: rgba(82, 224, 124, 0.14); color: #9df5b8; }
@@ -1377,13 +1380,15 @@
     myco_pherotrails: 'Pheromone Trails: foragers that sense food mark the approach with food-trail pheromone, building a visible route to every source they discover — trail-trusting colonies weave a stronger network.'
   };
 
-  // Tech tree panel: 4 branches as a tree, nodes light up when unlocked,
-  // current research shows a progress bar. Gated: only rendered from the
-  // colony inspector (no hot-path cost).
-  // Tech tree panel: branches ordered by prereq depth so the unlock chain is
-  // visible ("1. Watchtower → 2. Reinforced Walls → …"), with depth badges and
-  // prereq names in the tooltip. Nodes whose prereqs are not met are greyed
-  // (they are never researchable). Collapsible via the header (FEATURE 3).
+  // Tech tree panel: 5 branches, each rendered as an actual TREE — nodes are
+  // grouped under their prereq parent (a node with prereq [X] is a child of X;
+  // no resolvable same-branch prereq = root), indented by parent-chain depth
+  // with CSS connector lines so forks (fort_watchtower → reinforced/maze,
+  // proj_saboteur → mortar/bosshunter, two myco roots) are visually visible.
+  // Siblings sort by (config depth, id). Nodes light up when unlocked; current
+  // research shows a progress bar. Nodes whose prereqs are not met are greyed
+  // (never researchable). Gated: only rendered from the colony inspector (no
+  // hot-path cost). Collapsible via the header (FEATURE 3).
   function buildTechTreeHtml(tech, colonyColor) {
     if (!tech) return '';
     const accent = escapeHtml(colonyColor || '#e3256b');
@@ -1398,23 +1403,77 @@
     let branchesHtml = '';
     for (let bi = 0; bi < S.TECH_BRANCHES.length; bi++) {
       const br = S.TECH_BRANCHES[bi];
-      // Order the branch by (depth, id) so prereqs come first. The snapshot
-      // nodes carry no depth field, so read it from the config node.
+      // Collect the branch's snapshot nodes. The snapshot carries no depth
+      // field, so depth/sort always come from the config node.
       const branchNodes = [];
+      const inBranch = {};
       for (let ni = 0; ni < tech.nodes.length; ni++) {
         const n = tech.nodes[ni];
-        if (n.branch === br.key) branchNodes.push(n);
+        if (n.branch === br.key) { branchNodes.push(n); inBranch[n.id] = true; }
       }
-      branchNodes.sort((a, b) => {
-        const na = S.TECH_BY_ID[a.id], nb = S.TECH_BY_ID[b.id];
-        const da = (na && na.depth) | 0, db = (nb && nb.depth) | 0;
-        return (da - db) || (a.id < b.id ? -1 : 1);
-      });
-      let rows = '';
+      // Parent map: a node is a CHILD of its first prereq that resolves inside
+      // this branch; if none resolve in-branch (or the "prereq" is itself), it
+      // is a root. Defensive against cycles: nodes unreachable from any root
+      // (e.g. a prereq loop) are re-rooted so nothing is lost.
+      const parentOf = {};
       for (let xi = 0; xi < branchNodes.length; xi++) {
         const n = branchNodes[xi];
         const raw = S.TECH_BY_ID[n.id];
-        const depth = (raw && raw.depth | 0) || (xi + 1);
+        let pid = null;
+        if (raw && raw.prereq) {
+          for (let pi = 0; pi < raw.prereq.length; pi++) {
+            if (raw.prereq[pi] !== n.id && inBranch[raw.prereq[pi]]) { pid = raw.prereq[pi]; break; }
+          }
+        }
+        parentOf[n.id] = pid;
+      }
+      const kidsOf = {};
+      const roots = [];
+      for (let xi = 0; xi < branchNodes.length; xi++) {
+        const n = branchNodes[xi];
+        const pid = parentOf[n.id];
+        if (pid) (kidsOf[pid] = kidsOf[pid] || []).push(n);
+        else roots.push(n);
+      }
+      // Defensive cycle guard: DFS the child forest; any back edge (node whose
+      // parent is still on the stack) is cut — the node becomes a root and its
+      // edge is removed from kidsOf — so every node renders exactly once.
+      const state = {}; // 0 unvisited, 1 on stack (gray), 2 done (black)
+      const dfs = (n) => {
+        state[n.id] = 1;
+        const kids = kidsOf[n.id];
+        if (kids) {
+          for (let ki = kids.length - 1; ki >= 0; ki--) {
+            const c = kids[ki];
+            if (state[c.id] === 1) {
+              // back edge: cut it, make the child a root
+              kids.splice(ki, 1);
+              parentOf[c.id] = null;
+              roots.push(c);
+            } else if (!state[c.id]) {
+              dfs(c);
+            }
+          }
+        }
+        state[n.id] = 2;
+      };
+      for (let xi = roots.length - 1; xi >= 0; xi--) {
+        if (!state[roots[xi].id]) dfs(roots[xi]);
+      }
+      // Sibling order within each tree level: (config depth, id) — same
+      // comparator as the old flat list.
+      const byDepth = (a, b) => {
+        const na = S.TECH_BY_ID[a.id], nb = S.TECH_BY_ID[b.id];
+        const da = (na && na.depth) | 0, db = (nb && nb.depth) | 0;
+        return (da - db) || (a.id < b.id ? -1 : 1);
+      };
+      roots.sort(byDepth);
+      for (const kidKey in kidsOf) kidsOf[kidKey].sort(byDepth);
+      // Render one node row, then recursively nest its children in a
+      // .tech-kids container (CSS indents + draws the parent→child connector).
+      const renderNode = (n, level) => {
+        const raw = S.TECH_BY_ID[n.id];
+        const depth = (raw && raw.depth | 0) || (level + 1);
         let cls = 'tech-node locked';
         let badge = '—';
         if (tech.researching && tech.researching.id === n.id) {
@@ -1437,12 +1496,21 @@
           }
           if (missing.length) prereqTxt = ' — needs ' + missing.join(' + ');
         }
-        rows += `<div class="${cls} tech-node-click" data-tech-id="${escapeHtml(n.id)}" title="${escapeHtml(n.name + prereqTxt)}">
+        let html = `<div class="${cls} tech-node-l${level} tech-node-click" data-tech-id="${escapeHtml(n.id)}" title="${escapeHtml(n.name + prereqTxt)}">
           <span class="tech-node-depth">${depth}.</span>
           <span class="tech-node-name">${escapeHtml(n.name)}</span>
           <span class="tech-node-state">${badge}</span>
         </div>`;
-      }
+        const kids = kidsOf[n.id];
+        if (kids && kids.length) {
+          let kidsHtml = '';
+          for (let ki = 0; ki < kids.length; ki++) kidsHtml += renderNode(kids[ki], level + 1);
+          html += `<div class="tech-kids">${kidsHtml}</div>`;
+        }
+        return html;
+      };
+      let rows = '';
+      for (let xi = 0; xi < roots.length; xi++) rows += renderNode(roots[xi], 0);
       branchesHtml += `<div class="tech-branch">
         <div class="tech-branch-head">${escapeHtml(br.label)}</div>
         ${rows}

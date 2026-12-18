@@ -643,6 +643,26 @@
     return bonus;
   }
 
+  // Depth-completion drive: gentle nudge toward deeper nodes so a colony with
+  // high branch affinity commits to one chain instead of ping-ponging between
+  // same-depth siblings (e.g. fort Maze vs Reinforced, both depth 2). Weight is
+  // a config knob (S.CFG.sim.techDepthWeight, default 0.12); the term spans
+  // ~0..DEPTH_WEIGHT, so branch affinity (0-1) and pressure (up to ~0.4) still
+  // dominate — depth is a tie-breaker, not the driver. MAX_DEPTH is derived from
+  // the deepest declared node, so it tracks TECH_NODES automatically.
+  function techDepthBonus(node) {
+    if (!node) return 0;
+    const w = Number(S.CFG.sim.techDepthWeight);
+    const weight = Number.isFinite(w) ? w : 0.12;
+    if (weight <= 0) return 0;
+    let maxDepth = 1;
+    for (let i = 0; i < S.TECH_NODES.length; i++) {
+      const d = S.TECH_NODES[i].depth | 0;
+      if (d > maxDepth) maxDepth = d;
+    }
+    return weight * ((node.depth | 0) / maxDepth);
+  }
+
   function pickTechChoice(col) {
     const t = ensureTechState(col);
     if (!t) return null;
@@ -665,6 +685,7 @@
       const score = techBranchAffinity(col, n.branch)
         + techPressureBonus(col, n)
         + prereqBonus
+        + techDepthBonus(n)
         + Math.random() * (S.CFG.sim.techChoiceNoise ?? 0.06);
       if (score > bestScore) { bestScore = score; bestId = n.id; }
     }
