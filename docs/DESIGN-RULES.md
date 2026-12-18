@@ -50,8 +50,32 @@ sim speed system to compress test time.
 - Rationale: keeps test wall-clock time down; the sim is deterministic enough
   that speed does not change outcomes, only compresses them.
 
+## Rule 4 — Shader uniform budget must stay under mobile GLES ceiling
+
+**Every fragment shader must declare fewer than 224 unpacked vec4 uniforms
+and fewer than 896 scalar components.** This is the OpenGL ES 3.0 / WebGL2
+guaranteed minimum; mobile GPUs (Adreno, Mali) commonly cap at 256 vec4s.
+
+- Violation example (fixed 2026-12-18): `NEST_FS` grew to 301 unpacked vec4s
+  after `uHoverTechCells[128]` was added; `OVERLAY_FS` reached 266 vec4s from
+  `uFarmLinks[96]`; `STRUCT_FS` hit 244 vec4s from `uSporeEmitters[32]` +
+  `uSporeClouds[24]`. All three exceeded the mobile ceiling, causing Firefox
+  for Android to fall back to the 2D smoke renderer.
+- Fix pattern: split oversized uniform arrays into dedicated shader passes
+  (e.g., `HOVER_FS`, `FARM_LINK_FS`, `SPORE_FS`) so each pass stays under budget.
+- Audit checklist for any new feature that adds uniforms:
+  1. Count unpacked vec4s (1 per array element, not packed) and scalar components.
+  2. Compare against 224 vec4s / 896 components. If over, split the pass.
+  3. Verify with `node --check` and headless WebGL2 test (`noGl: false`, all programs linked).
+- Rationale: desktop GPUs have 1,024–4,096 vec4s; mobile has 224–256. A shader
+  that works on desktop can silently break on mobile. The uniform-budget audit
+  in `MOBILE-RENDER-FIX.md` is the reference for the counting method.
+
 ## Provenance
 
 - Recorded 2026-12-17 from owner direction during the tech-tree verification pass.
 - `myco_spores` removal: commit `46ef08c` (structures.js turret-buff revert,
   config.js node/prereq/cost removal, ui.js description removal).
+- Rule 4 recorded 2026-12-18 after mobile uniform-budget regression (commits
+  `0986db4`, `2ed3a92`, `57ce5f7` added uniforms that pushed three shaders over
+  the mobile ceiling; fixed by splitting into HOVER/FARM_LINK/SPORE passes).
