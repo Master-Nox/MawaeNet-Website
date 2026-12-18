@@ -17,6 +17,14 @@
   capabilities each (depth 3) → open deeper tiers (future content).
 - **Migration:** existing units/buildings are RELOCATED into the tree that fits their
   strategy, not deleted. Archer becomes gated (was free). Soldier/worker stay free.
+- **Lifespan as an identity lever (owner note 2026-12-18):** beyond attack damage/HP,
+  every new unit can have a UNIQUE LIFESPAN. Rarer/powerful units should live LONGER
+  to make the food investment worthwhile. The existing system already does cost-
+  proportional lifespan scaling (`lifeMult = clamp(cost/foodPerAnt, 1, unitLifeCostMultMax=2.5)`),
+  so assign food costs that reflect rarity: Queen = high cost/long life, Wisp = low
+  cost/short life, Carrier/Smoker/Minion/Shade = mid. A Kitchen dish can also EXTEND
+  the eater's lifespan by a set amount (e.g. +X sim seconds added to remaining life) —
+  a genuinely new dish effect type.
 - **AUTHORITATIVE SHAPE:** see "v4 LOCKED DECISIONS" below — it supersedes the v2/v3
   node tables earlier in this file (kept for history).
 
@@ -378,6 +386,9 @@ d4: kitchen      [bldg]  Kitchen — COOKING & recipe system. Workers spend time
 - Graft Hub CUT. Compost Hub (enemy kills→food) confirmed. Trade Alliance SCOPED IN.
 - Kitchen = the food-crafting endgame; cooking turns food from static resource into
   a crafting system. Temporary effects last until lifespan (not timed buffs).
+- **Lifespan dish effect:** a Kitchen dish can EXTEND the eater's lifespan by a set
+  amount (+X sim seconds to remaining life) — a new dish effect type that makes the
+  cooking system meaningful for unit longevity, not just combat stats.
 
 ### BRAIN BEHAVIORS vs NODES (owner-confirmed 2026-12-18)
 
