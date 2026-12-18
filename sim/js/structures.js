@@ -883,6 +883,161 @@
   }
   S.getColonyWallRing = getColonyWallRing;
 
+  // ---- Farm enclosure perimeter (territory defense) ----
+  // The home wall ring only covers radius wallRingRadius (~11); farms picked at radius up to 13
+  // (farms.js pickFarmPlacementCell) sit outside it, undefended. This computes a 1-cell-thick
+  // rectangular enclosure ring just OUTSIDE each farm's footprint — O(perimeter) per farm, never
+  // a world scan. For the default 4x3 farm with a fractional center the floor/ceil footprint spans
+  // 5x4 cells, so the ring is 22 cells (not ~18). Cells shared with the main home ring are dropped
+  // (no double enclosure); farmEnclosureInBounds keeps only farms inside wallMaxDist of home
+  // (wallMaxDist=28 already exceeds the farm placement radius, so this is just a guard).
+  function getFarmEnclosureRing(farm) {
+    if (!farm || !S.world.blockGrid) return [];
+    const cols = S.world.cols, rows = S.world.rows;
+    const w = farm.w | 0, h = farm.h | 0;
+    if (w <= 0 || h <= 0) return [];
+    // Cell range covered by the footprint: [cx-w/2, cx+w/2) x [cy-h/2, cy+h/2).
+    const cx = farm.x, cy = farm.y;
+    const x0 = Math.floor(cx - w / 2), x1 = Math.ceil(cx + w / 2) - 1;
+    const y0 = Math.floor(cy - h / 2), y1 = Math.ceil(cy + h / 2) - 1;
+    const ring = [];
+    const seen = new Set();
+    const add = (nx, ny) => {
+      if (nx < 1 || nx >= cols - 1 || ny < 1 || ny >= rows - 1) return;
+      const idx = ny * cols + nx;
+      if (seen.has(idx)) return;
+      seen.add(idx);
+      ring.push({ x: nx, y: ny, idx });
+    };
+    for (let nx = x0 - 1; nx <= x1 + 1; nx++) { add(nx, y0 - 1); add(nx, y1 + 1); }
+    for (let ny = y0; ny <= y1; ny++) { add(x0 - 1, ny); add(x1 + 1, ny); }
+    return ring;
+  }
+  S.getFarmEnclosureRing = getFarmEnclosureRing;
+
+  // Distance guard for enclosure placement: enclosures only make sense while the farm stays
+  // inside the wall-build radius (wallMaxDist from home). Farms placed at radius ~13 pass easily.
+  function farmEnclosureInBounds(col, farm) {
+    const maxR = Math.max(S.CFG.sim.wallMaxDist || 28, (S.CFG.sim.wallRingRadius || 11) + 1.5);
+    const d = Math.hypot(farm.x - col.home.x, farm.y - col.home.y);
+    return d <= maxR;
+  }
+
+  // True if this farm is exposed enough to deserve its own enclosure: the plot or its
+  // enclosure ring reaches the home ring or beyond. Farms fully inside the home ring are
+  // already protected by it and are skipped (no double enclosure).
+  function farmNeedsEnclosure(col, farm) {
+    const ringR = S.CFG.sim.wallRingRadius || 11;
+    const dHome = Math.hypot(farm.x - col.home.x, farm.y - col.home.y);
+    return dHome > ringR - (Math.max(farm.w, farm.h) / 2 + 1.0);
+  }
+
+  // Pick a wall cell (kind 1, fortifyType 'farm') on the enclosure ring of an exposed farm.
+  // O(farms * perimeter) ~ 22 cells per farm (4x3); never scans the world. Cells already on the
+  // main home ring are skipped (no double enclosure). Prefers contiguous growth next to
+  // existing owned enclosure walls.
+  function pickFarmWallCell(col, busyA = -1, busyW = -1) {
+    if (S.CFG.sim.farmWallEnabled === false) return null;
+    if (!S.world.blockGrid || !S.world.blockKind) return null;
+    const cols = S.world.cols, rows = S.world.rows;
+    const bg = S.world.blockGrid, bk = S.world.blockKind;
+    const ownerVal = col.index + 1;
+    const inkThresh = S.CFG.sim.blockDamageInkThreshold;
+    const farms = (col._ownedFarms && col._ownedFarms.length) ? col._ownedFarms : S.world.farms;
+    if (!farms || farms.length === 0) return null;
+    const mainRing = getColonyWallRing(col);
+    const mainRingSet = new Set();
+    for (let i = 0; i < mainRing.length; i++) mainRingSet.add(mainRing[i].idx);
+    let best = null, bestScore = Infinity;
+    for (let fi = 0; fi < farms.length; fi++) {
+      const fm = farms[fi];
+      if (fm.ownerColId !== col.id) continue;
+      if (!farmNeedsEnclosure(col, fm)) continue;
+      if (!farmEnclosureInBounds(col, fm)) continue;
+      const ring = getFarmEnclosureRing(fm);
+      const dHome = Math.hypot(fm.x - col.home.x, fm.y - col.home.y);
+      for (let i = 0; i < ring.length; i++) {
+        const c = ring[i];
+        if (mainRingSet.has(c.idx)) continue;   // already on the home ring — no double enclosure
+        if (bg[c.idx] === ownerVal) continue;   // already owned (wall/gate/tendril)
+        if (c.idx === busyA || c.idx === busyW) continue;
+        // Do not re-wall a cell reserved for a pending gate (same pattern as the main ring path)
+        if (col.pendingGateTarget && c.x === col.pendingGateTarget.x && c.y === col.pendingGateTarget.y) continue;
+        if (!canPlaceBlock(col, c.x, c.y, 1)) continue;
+        const [iu, iv] = S.simToInkUv(c.x + 0.5, c.y + 0.5);
+        if (S.sampleInkUv(iu, iv) > inkThresh) continue;
+        // Prefer contiguous growth: count owned wall/gate neighbors on this ring
+        let adjOwn = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = c.y + dy;
+          if (ny < 0 || ny >= rows) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = c.x + dx;
+            if (nx < 0 || nx >= cols) continue;
+            const nIdx = ny * cols + nx;
+            if (bg[nIdx] === ownerVal && (bk[nIdx] === 1 || bk[nIdx] === 2)) adjOwn++;
+          }
+        }
+        const sc = -adjOwn * 2.0 + dHome * 0.02 + Math.random() * 0.3;
+        if (sc < bestScore) {
+          bestScore = sc;
+          best = { x: c.x, y: c.y, kind: 1, fortifyType: 'farm', farmId: fm.id };
+        }
+      }
+    }
+    return best;
+  }
+  S.pickFarmWallCell = pickFarmWallCell;
+
+  // Pick a gate cell (kind 2, fortifyType 'farm') for an enclosed farm cluster: once a farm's
+  // enclosure ring has >= 4 owned wall cells and no gate yet, convert the wall cell facing the
+  // colony home into a gate (isWallToGate path in placeBlockCell). Gates are color-restricted
+  // (foreign ants blocked, own ants pass) so tending workers still reach the farm.
+  function pickFarmGateCell(col, busyA = -1, busyW = -1) {
+    if (S.CFG.sim.farmWallEnabled === false) return null;
+    if (!S.world.blockGrid || !S.world.blockKind) return null;
+    const cols = S.world.cols;
+    const bg = S.world.blockGrid, bk = S.world.blockKind;
+    const ownerVal = col.index + 1;
+    const minWalls = 4;
+    const farms = (col._ownedFarms && col._ownedFarms.length) ? col._ownedFarms : S.world.farms;
+    if (!farms || farms.length === 0) return null;
+    for (let fi = 0; fi < farms.length; fi++) {
+      const fm = farms[fi];
+      if (fm.ownerColId !== col.id) continue;
+      if (!farmNeedsEnclosure(col, fm)) continue;
+      if (!farmEnclosureInBounds(col, fm)) continue;
+      const ring = getFarmEnclosureRing(fm);
+      const wallCells = [];
+      let hasGate = false;
+      for (let i = 0; i < ring.length; i++) {
+        const c = ring[i];
+        if (bg[c.idx] === ownerVal && bk[c.idx] === 1) wallCells.push(c);
+        else if (bg[c.idx] === ownerVal && bk[c.idx] === 2) hasGate = true;
+      }
+      if (hasGate || wallCells.length < minWalls) continue;
+      // Gate facing the colony home: rank wall cells by bearing from the farm center
+      const fAng = Math.atan2(col.home.y - fm.y, col.home.x - fm.x);
+      wallCells.sort((a, b) => {
+        const da = Math.abs(S.wrapAngle(Math.atan2(a.y + 0.5 - fm.y, a.x + 0.5 - fm.x) - fAng));
+        const db = Math.abs(S.wrapAngle(Math.atan2(b.y + 0.5 - fm.y, b.x + 0.5 - fm.x) - fAng));
+        return da - db;
+      });
+      for (let i = 0; i < wallCells.length; i++) {
+        const c = wallCells[i];
+        if (c.idx === busyA || c.idx === busyW) continue;
+        if (!canPlaceBlock(col, c.x, c.y, 2)) continue;
+        // Same ink guard as pickFarmWallCell: don't convert a wall under dense drawn ink
+        const [iu, iv] = S.simToInkUv(c.x + 0.5, c.y + 0.5);
+        if (S.sampleInkUv(iu, iv) > S.CFG.sim.blockDamageInkThreshold) continue;
+        return { x: c.x, y: c.y, kind: 2, fortifyType: 'farm', farmId: fm.id };
+      }
+    }
+    return null;
+  }
+  S.pickFarmGateCell = pickFarmGateCell;
+
   // Summary of a colony's perimeter wall ring: total cells, owned walls/gates on ring,
   // open placeable cells (not under dense drawn ink), and coverage fraction [0..1].
   function getWallRingStats(col) {
@@ -1005,6 +1160,8 @@
       branchWallsBuilt: col.branchWallsBuilt || 0,
       threatWallsBuilt: col.threatWallsBuilt || 0,
       chokepointWallsBuilt: col.chokepointWallsBuilt || 0,
+      farmWallsBuilt: col.farmWallsBuilt || 0,
+      farmGatesBuilt: col.farmGatesBuilt || 0,
       ampleFood: isAmpleFoodForFortify(col, false)
     };
   }
@@ -1372,7 +1529,11 @@
     const maxDist = (kind === 1 || kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER || kind === K_HATCHERY)
       ? Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5, (S.CFG.sim.networkMaxDist || 65) + 6)
       : (kind === 2 || kind === K_ONEWAY)
-          ? Math.max(S.CFG.sim.blockMaxDist, S.CFG.sim.wallRingRadius + 1.5)
+          ? (isWallToGate
+              // Own-wall→gate conversions inherit the WALL distance limit so farm-enclosure
+              // gates beyond blockMaxDist (14) can convert perimeter walls at radius ~13-16.
+              ? Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5)
+              : Math.max(S.CFG.sim.blockMaxDist, S.CFG.sim.wallRingRadius + 1.5))
           : Math.max(S.CFG.sim.networkMaxDist || 65, S.CFG.sim.blockMaxDist);
     if (distHome > maxDist) return false;
     if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
@@ -1873,6 +2034,11 @@
         }
       }
       if (best || ringOnly) return best;
+
+      // 1a. Farm enclosure: wall the perimeter of exposed farms outside the home ring
+      // (territory defense). O(farms * ~22 perimeter cells); null when no farm is exposed.
+      const farmCell = S.pickFarmWallCell(col, busyA, busyW);
+      if (farmCell) return farmCell;
 
       // 1b. Ample-food branch & satellite-hub fortifications before random detached outposts
       if (isAmpleFoodForFortify(col, false)) {
@@ -3041,6 +3207,10 @@
             else if (ant.building.fortifyType === 'branch') col.branchWallsBuilt = (col.branchWallsBuilt || 0) + 1;
             else if (ant.building.fortifyType === 'threat') col.threatWallsBuilt = (col.threatWallsBuilt || 0) + 1;
             else if (ant.building.fortifyType === 'chokepoint') col.chokepointWallsBuilt = (col.chokepointWallsBuilt || 0) + 1;
+            else if (ant.building.fortifyType === 'farm') {
+              if (bKind === 2) col.farmGatesBuilt = (col.farmGatesBuilt || 0) + 1;
+              else col.farmWallsBuilt = (col.farmWallsBuilt || 0) + 1;
+            }
             if (bKind === 0 || bKind === 3) advanceTendrilTip(col, ant.building);
             if (bKind === 2 && col.pendingGateTarget && col.pendingGateTarget.x === bx && col.pendingGateTarget.y === by) {
               col.pendingGateTarget = null;
@@ -3211,13 +3381,33 @@
         // ring is still <80% complete the wall track stays ring-only; once the
         // ring is ~complete, fall through to the fortification/outpost scorers
         // (pickBlockPlacementCell ringOnly=false) so walls can extend past r=11.
-        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
+        // Farm enclosures are exempted from the ring-only lock so exposed farms
+        // (beyond the home ring) get defended even while the ring is incomplete.
+        if (!ringCell) {
+          ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
+          if (!ringCell && S.CFG.sim.farmWallEnabled !== false && getWallRingStats(col).coverage >= 0.72) {
+            const farmCell = S.pickFarmWallCell(col, busyA, -1);
+            if (farmCell) ringCell = farmCell;
+          }
+        }
         if (isAmpleFoodForFortify(col, antsDeclining)) {
           const ringSt = getWallRingStats(col);
           if (!ringCell || (ringSt.coverage >= 0.72 && Math.random() < 0.55)) {
             const fortCell = pickFortificationWallCell(col, busyA, -1) || pickContextualWallCell(col, busyA, -1, false);
             if (fortCell) ringCell = fortCell;
           }
+        }
+        // Farm enclosure override: exposed farms outside the home ring get defended before
+        // distant fortification work (territory defense priority). Gated on ring coverage
+        // (same pattern as the ample-food override above) so the wall builder keeps finishing
+        // the home ring while it is still incomplete — farm walls would otherwise starve ring
+        // completion (single 3.2s builder slot). Farm enclosures still work once the ring is
+        // mostly done.
+        if (S.CFG.sim.farmWallEnabled !== false && col.ants.length >= 60 && getWallRingStats(col).coverage >= 0.72) {
+          const farmGate = pickFarmGateCell(col, busyA, -1);
+          const farmWall = farmGate ? null : S.pickFarmWallCell(col, busyA, -1);
+          const farmCell = farmGate || farmWall;
+          if (farmCell) ringCell = farmCell;
         }
         if (ringCell) {
           ant.building = ringCell;
@@ -3342,13 +3532,33 @@
         // ring is still <80% complete the wall track stays ring-only; once the
         // ring is ~complete, fall through to the fortification/outpost scorers
         // (pickBlockPlacementCell ringOnly=false) so walls can extend past r=11.
-        if (!ringCell) ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
+        // Farm enclosures are exempted from the ring-only lock so exposed farms
+        // (beyond the home ring) get defended even while the ring is incomplete.
+        if (!ringCell) {
+          ringCell = pickBlockPlacementCell(col, 1, getWallRingStats(col).coverage < 0.80);
+          if (!ringCell && S.CFG.sim.farmWallEnabled !== false && getWallRingStats(col).coverage >= 0.72) {
+            const farmCell = S.pickFarmWallCell(col, busyA, -1);
+            if (farmCell) ringCell = farmCell;
+          }
+        }
         if (isAmpleFoodForFortify(col, antsDeclining)) {
           const ringSt = getWallRingStats(col);
           if (!ringCell || (ringSt.coverage >= 0.72 && Math.random() < 0.55)) {
             const fortCell = pickFortificationWallCell(col, busyA, -1) || pickContextualWallCell(col, busyA, -1, false);
             if (fortCell) ringCell = fortCell;
           }
+        }
+        // Farm enclosure override: exposed farms outside the home ring get defended before
+        // distant fortification work (territory defense priority). Gated on ring coverage
+        // (same pattern as the ample-food override above) so the wall builder keeps finishing
+        // the home ring while it is still incomplete — farm walls would otherwise starve ring
+        // completion (single 3.2s builder slot). Farm enclosures still work once the ring is
+        // mostly done.
+        if (S.CFG.sim.farmWallEnabled !== false && col.ants.length >= 60 && getWallRingStats(col).coverage >= 0.72) {
+          const farmGate = pickFarmGateCell(col, busyA, -1);
+          const farmWall = farmGate ? null : S.pickFarmWallCell(col, busyA, -1);
+          const farmCell = farmGate || farmWall;
+          if (farmCell) ringCell = farmCell;
         }
         if (ringCell) {
           const tx = ringCell.x + 0.5, ty = ringCell.y + 0.5;

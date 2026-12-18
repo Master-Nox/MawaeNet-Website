@@ -499,6 +499,8 @@
       _structCoarseCount: -1,
       threatWallsBuilt: 0,
       chokepointWallsBuilt: 0,
+      farmWallsBuilt: 0,
+      farmGatesBuilt: 0,
       foodBank: Math.max(0, S.CFG.sim.starterFoodBank !== undefined ? S.CFG.sim.starterFoodBank : 20), // initial bank so fresh colonies establish before raiding
       deliveries: 0, // total food units delivered since founding
       spawned: 0,    // ants born since founding (display only)

@@ -99,6 +99,7 @@
       blockBuildCooldown: 3.4, // sim seconds between tendril/hub/gate placements per colony
       wallBuildCooldown: 3.2,  // sim seconds between perimeter wall placements per colony
       wallRingRadius: 11,      // default perimeter wall circle radius in sim cells around colony home
+      farmWallEnabled: true,   // extend the defensive perimeter with a walled enclosure around exposed farms (capability only; gates keep farms tending)
       maxGatesPerColony: 999,  // cap removed; balance via gate food cost (16/built)
       blockMaxDist: 14,        // legacy max build radius in sim cells from colony home (gates/compat)
       networkMaxDist: 60,      // max slime-mold network reach in sim cells from colony home
