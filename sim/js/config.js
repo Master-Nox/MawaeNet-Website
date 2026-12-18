@@ -323,7 +323,7 @@
         proj_pillage: 14,
         // SMOKE (own branch)
         smoke_spore: 18, smoke_stack: 20, smoke_trails: 16, smoke_sight: 18,
-        smoke_blight: 18, smoke_genes: 14, smoke_over: 16, smoke_search: 20,
+        smoke_blight: 18, smoke_genes: 14, smoke_search: 20,
         // BROOD
         brood_scout: 10, brood_leader: 16, brood_bodyguard: 20, brood_broodmother: 18, brood_nursery: 22,
         // MYCO (myco_lab is a default building, not a tree node — no cost entry)
@@ -477,10 +477,17 @@
         smokestackEmitGain: 0.35,      // ink density added per dab (scaled by CFG.drawSmokeGain)
         smokestackEmitRadiusCells: 2.5, // emission dab radius in sim cells
         maxSmokestacksPerColony: 3,
-        // --- SMOKE slice 2 (Chimney Overdrive multipliers; read from structs) ---
-        smokestackOverRateMult: 2.0,
-        smokestackOverGainMult: 1.6,
-        smokestackOverRadiusMult: 1.4,
+        // Field Hatchery (brood_nursery): structure kind 12 that broodmothers
+        // root in during raids to reinforce the raid position with eggs.
+        hatcheryCostFood: 30,
+        hatcheryHp: 95,
+        maxHatcheriesPerColony: 3,
+        // --- Breach Charges (proj_breach): a raider places a charge on an enemy
+        // wall/gate cell; the cell turns non-solid for breachWindowSec, then restores. ---
+        breachWindowSec: 4.0,       // sim seconds the breached cell stays passable
+        breachCostFood: 12,         // foodBank units spent per charge placed
+        breachRadius: 1.5,          // sim cells: charge placement/acquire radius around the wall cell
+        breachCooldown: 6.0,        // sim seconds between charges per raider
         // Farm network (myco_farmnet): connected farms share storage & route food
         farmnetBalanceRate: 0.35,  // fraction of surplus pool moved per second between connected farms
         farmnetLinkRadius: 26.0,   // sim cells: farms within this distance of a colony hub are "connected"
@@ -630,7 +637,6 @@
     { id: 'smoke_sight',     name: 'Smoke-Sight',       branch: 'smoke', depth: 3, prereq: ['smoke_trails'] },
     { id: 'smoke_blight',    name: 'Smoke Blight',      branch: 'smoke', depth: 3, prereq: ['smoke_stack'] },
     { id: 'smoke_genes',     name: 'Smoke Genes',       branch: 'smoke', depth: 3, prereq: ['smoke_trails'] },
-    { id: 'smoke_over',      name: 'Chimney Overdrive', branch: 'smoke', depth: 3, prereq: ['smoke_stack'] },
     { id: 'smoke_search',    name: 'Smoke-Search',      branch: 'smoke', depth: 4, prereq: ['smoke_sight'] },
     // BROOD
     { id: 'brood_scout',     name: 'Scout',             branch: 'brood', depth: 1, prereq: [] },

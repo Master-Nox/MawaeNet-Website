@@ -1341,10 +1341,10 @@
     fort_maze: 'Enables baffle-maze wall placement: the colony weaves confusing wall mazes to slow raiders.',
     fort_oneway: 'Unlocks one-way gates: passage only for the colony\'s own ants, sealed to enemies.',
     fort_decoy: 'Unlocks decoy beacons: fake targets that draw enemy aggro away from the real nest.',
-    proj_sappers: 'Field engineering: workers tunnel through enemy walls faster when the cost-benefit says so.',
+    proj_sappers: 'Field engineering: workers can tunnel through enemy walls when the cost-benefit says so — tunneling is gated on this node.',
     proj_saboteur: 'Unlocks the Saboteur unit: a siege specialist that ignores enemy ants and chews structures at 4x damage.',
     proj_mortar: 'Unlocks the acid mortar: a forward-deployed field structure that lobs high-arc acid shells over walls.',
-    proj_breach: 'Breach charges: raiders can blow open a wall segment for a short window.',
+    proj_breach: 'Breach charges: raiders place a charge that briefly opens an enemy wall/gate cell for shock entry, then it restores.',
     proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
     smoke_spore: 'Spore Cloud: unlocks the spore emitter structure — a solid pod that puffs a temporary local cloud breaking turret line-of-sight whenever enemies are sensed near it.',
     smoke_stack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
@@ -1352,15 +1352,14 @@
     smoke_sight: 'Smoke-Sight: ants detect food and pheromone trails through smoke — the smoke no longer suppresses their antenna sensing of both.',
     smoke_blight: 'Smoke Blight: enemy ants caught in dense smoke take damage over time — the smoke becomes a weapon against intruders, while your own ants are immune (blighted ants pulse a warning tint).',
     smoke_genes: 'Smoke Genes: the colony\'s genome leans into smoke — it spawns more smoke-tolerant warriors and its ants move and fight inside smoke instead of around it.',
-    smoke_over: 'Chimney Overdrive: upgrades every smokestack — 2x emission rate, 1.6x ink gain, 1.4x radius, with a visible overdrive ripple on each dab.',
     smoke_search: 'Smoke-Search: depth-6 upgrade to Smoke-Sight — soldiers and archers detect and shoot enemy ants through smoke occlusion.',
     brood_scout: 'Unlocks the Scout unit: wide-sense intel ant that reveals enemy structures and food to the colony.',
     brood_leader: 'Unlocks the Leader unit: a costly aura unit that buffs nearby allies but draws higher aggro.',
     brood_bodyguard: 'Unlocks the Shieldguard unit: a tanky guard with 1.45x HP that protects the nest.',
     brood_broodmother: 'Unlocks the Broodmother: a mobile spawn point that lays eggs on the move (supplementary, not a replacement for the nest).',
-    brood_nursery: 'Field hatchery: broodmothers can root near a hatchery to reinforce a raid position.',
-    myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms.',
-    myco_overclock: 'Myco vat: overclocks farm output while the lab is vaulted.',
+    brood_nursery: 'Field hatchery: unlocks the hatchery structure — broodmothers root in during a raid to reinforce the raid position with eggs.',
+    myco_farmnet: 'Farm network: connected farms share storage, so a colony\'s food pool balances across its farms — linked farms show a dull green connection vein.',
+    myco_overclock: 'Myco vat: the colony grows distinct vat farms — a new farm type with its own bio-vat rendering (same output rates).',
     myco_vault: 'Hardened vault lab: the lab becomes a defended structure — raiders must break through to siphon it.',
     myco_traplab: 'Volatile spores: the vaulted lab bursts, damaging raiders who hit a lab cell.'
   };
@@ -1630,7 +1629,8 @@
   // Human labels for blockGrid cell kinds (structures.js K_* table).
   const BLOCK_KIND_LABELS = {
     0: 'Tendril', 1: 'Wall', 2: 'Gate', 3: 'Hub', 4: 'Reinforced wall',
-    5: 'Trap', 6: 'Turret', 7: 'Watchtower', 8: 'One-way gate', 9: 'Decoy'
+    5: 'Trap', 6: 'Turret', 7: 'Watchtower', 8: 'One-way gate', 9: 'Decoy',
+    10: 'Smokestack', 11: 'Spore emitter', 12: 'Field hatchery'
   };
 
   function findColonyById(id) {
@@ -2468,7 +2468,6 @@
   let panStartX = 0, panStartY = 0;
   let panStartCamX = 0, panStartCamY = 0;
   let panIsInspectClick = false;
-  let spaceHeld = false;
   // Two-finger pinch-zoom (touch). activePointers tracks in-flight touch/mouse
   // pointers so a second finger can upgrade a pan into a pinch.
   const activePointers = new Map();
@@ -2482,7 +2481,9 @@
   window.addEventListener('keydown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     if (e.code === 'Space') {
-      spaceHeld = true;
+      // Universal pause shortcut. Space no longer acts as a pan modifier:
+      // middle-drag still pans, and left-drag pans in inspect mode.
+      if (!e.repeat) togglePause();
       e.preventDefault();
     } else if (e.key === '+' || e.key === '=') {
       inspector.following = false;
@@ -2511,9 +2512,6 @@
     } else if (e.key === 'Escape' && (inspector.antId !== null || inspector.colonyId !== null || inspector.view === 'structure')) {
       clearInspectorSelection();
     }
-  });
-  window.addEventListener('keyup', (e) => {
-    if (e.code === 'Space') spaceHeld = false;
   });
 
   window.addEventListener('wheel', (e) => {
@@ -2612,11 +2610,11 @@
     // Middle-drag or Space+left-drag pans regardless of active tool
     const isMiddle = (e.pointerType === 'mouse' && e.button === 1);
     const isLeft = (e.pointerType !== 'mouse' || e.button === 0);
-    if (isMiddle || (isLeft && (spaceHeld || S.activeTool === 'inspect'))) {
+    if (isMiddle || (isLeft && S.activeTool === 'inspect')) {
       if (isMiddle) e.preventDefault();
       panning = true;
       panMoved = false;
-      panIsInspectClick = (!isMiddle && !spaceHeld && S.activeTool === 'inspect');
+      panIsInspectClick = (!isMiddle && S.activeTool === 'inspect');
       panStartX = S.pointer.x;
       panStartY = S.pointer.y;
       panStartCamX = S.cam.x;

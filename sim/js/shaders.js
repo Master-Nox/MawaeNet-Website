@@ -265,8 +265,10 @@
   uniform vec4  uSpawners[${S.MAX_SPAWNERS}]; // xy = CSS px (y-down), z = hasFood (0..1), w = seed
   uniform int   uSpawnerCount;
   uniform vec4  uFarms[${S.MAX_FARMS}];  // xy = CSS px (y-down), zw = footprint width/height in CSS px
-  uniform vec4  uFarmMeta[${S.MAX_FARMS}]; // x = isBlack*64 + colIdx + poolFrac(0..0.998), y = hpFrac, z = productivity, w = seed
+  uniform vec4  uFarmMeta[${S.MAX_FARMS}]; // x = typeBand*32 + colIdx + poolFrac(0..0.998) [band 0=normal, 1=vat, 2=black], y = hpFrac, z = productivity, w = seed
   uniform int   uFarmCount;
+  uniform vec4  uFarmLinks[${S.MAX_FARM_LINKS || 96}]; // farm-network link segments (myco_farmnet): xy = start CSS px, zw = end CSS px (dull green vein)
+  uniform int   uFarmLinkCount;
   uniform vec3  uAntColors[${S.MAX_COLONIES}]; // linear rgb per colony
   uniform float uTime;
   out vec4 outColor;
@@ -343,7 +345,8 @@
       vec2 dp = cellPos - fm.xy;
       float metaXInt = floor(meta.x);
       bool isBlack = (metaXInt >= 63.5);
-      int fColIdx = clamp(int(metaXInt - (isBlack ? 64.0 : 0.0) + 0.5), 0, ${S.MAX_COLONIES - 1});
+      bool isVat = (metaXInt >= 31.5 && metaXInt < 63.5); // myco_overclock vat-farm band (32..62)
+      int fColIdx = clamp(int(mod(metaXInt, 32.0) + 0.5), 0, ${S.MAX_COLONIES - 1});
       float poolFrac = fract(meta.x);
       float hpFrac = clamp(meta.y, 0.0, 1.0);
       float prod = clamp(meta.z, 0.0, 1.0);
@@ -398,6 +401,37 @@
               outLinear = mix(vec3(0.24, 0.19, 0.11), vec3(0.38, 0.30, 0.17), step(0.5, t)) * (0.55 + 0.45 * hpFrac);
               alpha = 1.0;
             }
+          } else if (isVat) {
+            // MYCO VAT farm (myco_overclock): enclosed bio-vat plot — glass-teal
+            // nutrient columns with floating spore bubbles. A distinct farm TYPE
+            // (visual variant); output rates are identical to a normal farm.
+            float slosh = 0.5 + 0.5 * sin(uTime * 2.8 + dp.x * 0.6 + fSeed);
+            if (isCornerPost) {
+              // Glowing teal corner vent caps
+              outLinear = mix(vec3(0.10, 0.72, 0.66), ownerCol, 0.20) * (0.80 + 0.20 * slosh);
+              alpha = 1.0;
+            } else if (isBorder) {
+              // Glass-teal vat rim with faint internal glow
+              if (minEdge >= 0.0 || t < 0.45) {
+                outLinear = mix(vec3(0.05, 0.20, 0.22), vec3(0.10, 0.44, 0.44), step(0.5, t)) * (0.60 + 0.40 * hpFrac);
+                alpha = 1.0;
+              }
+            } else {
+              // Vertical nutrient columns + rising bubble dots
+              float colBand = sin(dp.x * 1.55 + fSeed);
+              float bub = cos(dp.y * 1.35 - uTime * 2.2 + floor((dp.x + half2.x) * 0.5) * 2.3 + fSeed);
+              vec3 brothDark = vec3(0.03, 0.10, 0.11);
+              vec3 brothMid  = vec3(0.07, 0.24, 0.24);
+              if (colBand > 0.25) {
+                outLinear = mix(brothMid, vec3(0.16, 0.62, 0.58), prod * 0.7 + 0.3 * slosh);
+              } else if (bub > 0.72) {
+                outLinear = vec3(0.55, 0.95, 0.88) * (0.5 + 0.5 * prod);
+              } else {
+                outLinear = mix(brothDark, brothMid, step(0.45, colBand * 0.5 + 0.5) * (0.4 + 0.6 * prod));
+              }
+              outLinear *= (0.52 + 0.48 * hpFrac);
+              alpha = 1.0;
+            }
           } else {
             // Clear alternating tilled soil furrows + sprouting lush green crop tufts
             float furrowBand = sin(dp.y * 1.25 + fSeed);
@@ -417,6 +451,28 @@
           }
         }
       }
+    }
+
+    // --- 0c. Farm-network veins (myco_farmnet): dull green connection lines
+    // between a colony's linked farms (visual only — the balancing itself lives
+    // in structures.js stepFarmNetwork). Subtle, dithered, per-link alpha.
+    for (int i = 0; i < ${S.MAX_FARM_LINKS || 96}; i++) {
+      if (i >= uFarmLinkCount) break;
+      vec4 ln = uFarmLinks[i];
+      vec2 a = ln.xy, b = ln.zw;
+      vec2 ab = b - a;
+      float len2 = max(1e-4, dot(ab, ab));
+      float tt = clamp(dot(cellPos - a, ab) / len2, 0.0, 1.0);
+      vec2 cp = a + ab * tt;
+      float d2 = dot(cellPos - cp, cellPos - cp);
+      float halfW = 1.15;
+      if (d2 > halfW * halfW) continue;
+      float pulse = 0.72 + 0.28 * sin(uTime * 1.6 + float(i) * 2.1);
+      float core = 1.0 - sqrt(d2) / halfW;
+      vec3 veinCol = vec3(0.16, 0.30, 0.13) * (0.55 + 0.45 * core) * pulse;
+      float lnAlpha = 0.34 * core * (0.55 + 0.45 * t);
+      outLinear = mix(outLinear, veinCol, lnAlpha);
+      alpha = max(alpha, lnAlpha);
     }
 
     // --- 1. Food blobs (dull green, lumpy, shrinking with remaining amount + wither)
@@ -1210,6 +1266,27 @@
           float r = length(localUv - 0.5);
           outLinear = (r < 0.30) ? (col * 1.15 + vec3(0.06)) : (col * 0.52);
           alpha = 1.0;
+        } else if (kind == 12) {
+          // Field hatchery (brood_nursery): chitin brood chamber — warm colony-tinted
+          // walls around a pulsing egg-sac core with soft brood-glow ribs.
+          vec2 cUv = abs(localUv - 0.5);
+          float r = length(cUv);
+          float pulse = 0.78 + 0.22 * sin(uTime * 3.2 + float(simCell.x + simCell.y));
+          if (r < 0.20) {
+            // Pulsing egg-sac core (warm colony-tinted glow)
+            outLinear = mix(col * 1.05, vec3(0.95, 0.88, 0.62), 0.35) * pulse;
+            alpha = 1.0;
+          } else if (r < 0.34) {
+            // Brood-glow rib ring
+            outLinear = mix(col * 0.55, vec3(0.80, 0.72, 0.40), 0.25) * (0.6 + 0.4 * pulse);
+            alpha = 1.0;
+          } else {
+            // Chitin chamber wall with vertical ribbing
+            float rib = step(0.5, fract(localUv.x * 5.0));
+            outLinear = mix(vec3(0.20, 0.16, 0.10), mix(vec3(0.34, 0.27, 0.16), col * 0.6, 0.4), rib * 0.5 + 0.25)
+                      * (0.7 + 0.3 * t);
+            alpha = 1.0;
+          }
         } else if (kind == 5) {
           // Trap tile (fort_traps): sunken acid-spike hazard pit with 4 diagonal metallic caltrop barbs + venomous green pool
           vec2 cUv = abs(localUv - 0.5);

@@ -614,6 +614,31 @@
   }
   S.raidObjectiveSteer = raidObjectiveSteer;
 
+  // (a2) DECOY LURE (fort_decoy): per-ant LOCAL pull. A raider inside the
+  //     victim's decoyLureRadius of an enemy decoy beacon steers toward it.
+  //     This is local pheromone/lure steering (DESIGN-RULES Rule 2: no
+  //     colony-wide broadcast — each raider decides from its own position),
+  //     and it respects the decoy's existing pheromone deposit untouched.
+  //     Returns {x,y} lure goal, or null when no decoy is in range.
+  function raidDecoyLure(ant, raidTargetCol) {
+    if (!riEnabled() || !ant || ant._dead || !raidTargetCol || raidTargetCol._dead) return null;
+    const ts = raidTargetCol._tech;
+    if (!ts || !ts.decoys || ts.decoys.length === 0) return null;
+    const st = (S.CFG && S.CFG.sim && S.CFG.sim.structs) || {};
+    const lureR = Math.max(2, st.decoyLureRadius !== undefined ? st.decoyLureRadius : 26);
+    const lureR2 = lureR * lureR;
+    let best = null, bestD2 = Infinity;
+    for (let i = 0; i < ts.decoys.length; i++) {
+      const d = ts.decoys[i];
+      const dx = d.x - ant.x, dy = d.y - ant.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= lureR2 && d2 < bestD2) { bestD2 = d2; best = d; }
+    }
+    if (!best) return null;
+    return { x: best.x, y: best.y };
+  }
+  S.raidDecoyLure = raidDecoyLure;
+
   // (b) WALL-HUG TANGENT SLIDE (spec §5 + Phase 2.1): when a raider is blocked
   //     by an enemy wall, probe left/right along the wall for a gap/corridor
   //     within sight for up to wallHugMaxTime. Phase 2.1: the slide is now

@@ -276,11 +276,49 @@
       S.farmData[fo + 1] = viewH - fm.y * cellSize;
       S.farmData[fo + 2] = (fm.w || 3) * cellSize;
       S.farmData[fo + 3] = (fm.h || 3) * cellSize;
-      S.farmMetaData[fo]     = (fm.isBlack ? 64.0 : 0.0) + fColIdx + poolFrac;
+      // Type band in the high bits: 0 = normal, 1 = vat farm (myco_overclock),
+      // 2 = black farm. Shader decodes colIdx = mod(x, 32).
+      S.farmMetaData[fo]     = (fm.isBlack ? 64.0 : (fm.isVat ? 32.0 : 0.0)) + fColIdx + poolFrac;
       S.farmMetaData[fo + 1] = S.clampNum(fm.hp / Math.max(1, fm.maxHp), 0, 1);
       S.farmMetaData[fo + 2] = S.clampNum(fm.productivity, 0, 1);
       S.farmMetaData[fo + 3] = fm.seed;
       farmCount++;
+    }
+
+    // Farm-network veins (myco_farmnet): dull green connection segments between
+    // linked farms of the same colony (nearest-partner links, mirroring
+    // structures.js stepFarmNetwork). Visual only; capped uniform array.
+    let farmLinkCount = 0;
+    if (S.farmLinkData && S.isTechUnlocked && S.CFG.sim.structs) {
+      const linkR2 = S.CFG.sim.structs.farmnetLinkRadius * S.CFG.sim.structs.farmnetLinkRadius;
+      const farms = S.world.farms;
+      const linkSeen = new Set();
+      for (let i = 0; i < farms.length && farmLinkCount < S.MAX_FARM_LINKS; i++) {
+        const f = farms[i];
+        if (f.hp <= 0) continue;
+        if (!S.isTechUnlocked(S.findLivingColonyById(f.ownerColId), 'myco_farmnet')) continue;
+        let bestPartner = null, bestD2 = Infinity;
+        for (let j = 0; j < farms.length; j++) {
+          if (i === j) continue;
+          const g = farms[j];
+          if (g.hp <= 0 || g.ownerColId !== f.ownerColId) continue;
+          const dx = f.x - g.x, dy = f.y - g.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= linkR2 && d2 < bestD2) { bestD2 = d2; bestPartner = g; }
+        }
+        if (!bestPartner) continue;
+        const a = f.id < bestPartner.id ? f : bestPartner;
+        const b = f.id < bestPartner.id ? bestPartner : f;
+        const key = a.id * 100000 + b.id;
+        if (linkSeen.has(key)) continue;
+        linkSeen.add(key);
+        const lo = farmLinkCount << 2;
+        S.farmLinkData[lo]     = a.x * cellSize;
+        S.farmLinkData[lo + 1] = viewH - a.y * cellSize;
+        S.farmLinkData[lo + 2] = b.x * cellSize;
+        S.farmLinkData[lo + 3] = viewH - b.y * cellSize;
+        farmLinkCount++;
+      }
     }
 
     let seedCount = 0;
@@ -500,7 +538,8 @@
 
     return {
       antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
-      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount,
+      farmLinkCount
     };
   }
 
@@ -643,7 +682,8 @@
     const _tOv0 = performance.now();
     const {
       antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
-      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount,
+      farmLinkCount
     } = packOverlayUniforms();
     S._perf.overlayPackMs += performance.now() - _tOv0;
 
@@ -748,7 +788,7 @@
     S._perf.glDrawCalls++;
 
     // Pass 3b-1: spawners + farms + food overlay (quantized to dither grid) into overlayFbo
-    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0) {
+    if (foodCount > 0 || spawnerCount > 0 || farmCount > 0 || farmLinkCount > 0) {
       S.gl.useProgram(S.overlayProg.program);
       const ou = S.overlayProg.uniforms;
       S.gl.uniform2f(ou.uResolution, S.size.w, S.size.h);
@@ -763,6 +803,10 @@
       S.gl.uniform4fv(ou.uFarms, S.farmData);
       S.gl.uniform4fv(ou.uFarmMeta, S.farmMetaData);
       S.gl.uniform1i(ou.uFarmCount, farmCount);
+      if (ou.uFarmLinks !== undefined && ou.uFarmLinkCount !== undefined) {
+        S.gl.uniform4fv(ou.uFarmLinks, S.farmLinkData);
+        S.gl.uniform1i(ou.uFarmLinkCount, farmLinkCount);
+      }
       S.gl.uniform3fv(ou.uAntColors, S.antColorData);
       S.gl.uniform1f(ou.uTime, S.anim.time);
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);

@@ -17,6 +17,7 @@
   const MAX_MORTARS = 16;
   const MAX_SPORE_EMITTERS = 32;
   const MAX_SPORE_CLOUDS = 24;
+  const MAX_FARM_LINKS = 96; // farm-network vein segments (myco_farmnet), packed in render.js
 
   S.MAX_TURRETS = MAX_TURRETS;
   S.MAX_WATCHTOWERS = MAX_WATCHTOWERS;
@@ -25,6 +26,7 @@
   S.MAX_MORTARS = MAX_MORTARS;
   S.MAX_SPORE_EMITTERS = MAX_SPORE_EMITTERS;
   S.MAX_SPORE_CLOUDS = MAX_SPORE_CLOUDS;
+  S.MAX_FARM_LINKS = MAX_FARM_LINKS;
 
   // Pre-allocated uniform buffers packed each frame by render.js
   S.turretData = new Float32Array(MAX_TURRETS * 4);
@@ -34,6 +36,7 @@
   S.mortarData = new Float32Array(MAX_MORTARS * 4);
   S.sporeEmitterData = new Float32Array(MAX_SPORE_EMITTERS * 4);
   S.sporeCloudData = new Float32Array(MAX_SPORE_CLOUDS * 4);
+  S.farmLinkData = new Float32Array(MAX_FARM_LINKS * 4);
 
   // Shared art constants referenced by shaders.js, render.js, and structures.js
   S.ART = {

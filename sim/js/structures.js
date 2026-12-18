@@ -17,10 +17,12 @@
   //   8 = one-way gate (fort_oneway): like a gate but foreign ants pass OUTWARD only
   //   9 = decoy beacon cell (fort_decoy): own-colony solid + pheromone lure
   //   10 = smokestack (smoke_stack): own-colony solid + emits smoke into the ink grid
+  //   11 = spore emitter (smoke_spore): own-colony solid + spawns local spore clouds
+  //   12 = field hatchery (brood_nursery): own-colony solid + broodmother rooting point
   const K_WALL = 1, K_GATE = 2, K_HUB = 3;
-  const K_REINF_WALL = 4, K_TRAP = 5, K_TURRET = 6, K_WATCH = 7, K_ONEWAY = 8, K_DECOY = 9, K_SMOKESTACK = 10, K_SPORE_EMITTER = 11;
+  const K_REINF_WALL = 4, K_TRAP = 5, K_TURRET = 6, K_WATCH = 7, K_ONEWAY = 8, K_DECOY = 9, K_SMOKESTACK = 10, K_SPORE_EMITTER = 11, K_HATCHERY = 12;
   const _techOn = (col, node) => !!(col && S.isTechUnlocked && S.isTechUnlocked(col, node));
-  function isWallKind(k) { return k === K_WALL || k === K_REINF_WALL || k === K_TURRET || k === K_WATCH || k === K_DECOY || k === K_SMOKESTACK || k === K_SPORE_EMITTER; }
+  function isWallKind(k) { return k === K_WALL || k === K_REINF_WALL || k === K_TURRET || k === K_WATCH || k === K_DECOY || k === K_SMOKESTACK || k === K_SPORE_EMITTER || k === K_HATCHERY; }
   function isGateKind(k) { return k === K_GATE || k === K_ONEWAY; }
   function isSolidStructKind(k) { return isWallKind(k) || isGateKind(k); }
 
@@ -37,6 +39,7 @@
     if (kind === K_DECOY) return st.decoyCostFood;
     if (kind === K_SMOKESTACK) return st.smokestackCostFood;
     if (kind === K_SPORE_EMITTER) return st.sporeEmitterCostFood;
+    if (kind === K_HATCHERY) return st.hatcheryCostFood;
     return S.CFG.sim.blockCostFood;
   }
   S.structureCost = structureCost;
@@ -51,6 +54,7 @@
     if (kind === K_DECOY) return Math.max(1, st.decoyHp);
     if (kind === K_SMOKESTACK) return Math.max(1, st.smokestackHp);
     if (kind === K_SPORE_EMITTER) return Math.max(1, st.sporeEmitterHp);
+    if (kind === K_HATCHERY) return Math.max(1, st.hatcheryHp);
     return -1; // fall through to existing per-kind HP logic
   }
   S.structureHpForKind = structureHpForKind;
@@ -96,6 +100,7 @@
         traps: [],          // {idx,x,y,hp}
         smokestacks: [],    // {idx,x,y,emitT} — smokestack cells (smoke_stack)
         sporeEmitters: [],  // {idx,x,y,emitT} — spore emitter cells (smoke_spore)
+        hatcheries: [],     // {idx,x,y} — field hatchery cells (brood_nursery)
         mortars: [],        // field mortars owned by this colony
         clouds: [],         // spore clouds (owner = this colony)
         labCells: [],       // vaulted-lab cell indices (myco_vault)
@@ -140,6 +145,7 @@
     if (kind === K_DECOY) return st.maxDecoysPerColony;
     if (kind === K_SMOKESTACK) return st.maxSmokestacksPerColony;
     if (kind === K_SPORE_EMITTER) return st.maxSporeEmittersPerColony;
+    if (kind === K_HATCHERY) return st.maxHatcheriesPerColony;
     return 0;
   }
 
@@ -154,6 +160,7 @@
     if (kind === K_DECOY && !_techOn(col, 'fort_decoy')) return false;
     if (kind === K_SMOKESTACK && !_techOn(col, 'smoke_stack')) return false;
     if (kind === K_SPORE_EMITTER && !_techOn(col, 'smoke_spore')) return false;
+    if (kind === K_HATCHERY && !_techOn(col, 'brood_nursery')) return false;
     const cap = techCapForKind(col, kind);
     if (cap <= 0) return false;
     return countTechKind(col, kind) < cap;
@@ -243,9 +250,9 @@
         for (const idx of S.colonies[ci].blockCells) {
           const k = bk[idx];
           // HOOK workstream B: wall-like tech kinds (4,6,7,9) join kinds 1/2 in the coarse solid grid.
-          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9 && k !== 10 && k !== 11) continue;
+          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9 && k !== 10 && k !== 11 && k !== 12) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
-          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) {
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) {
             if (bx < _antWallMinX) _antWallMinX = bx;
             if (bx > _antWallMaxX) _antWallMaxX = bx;
             if (by < _antWallMinY) _antWallMinY = by;
@@ -264,9 +271,9 @@
       if (S.world.neutralCells && S.world.neutralCells.size > 0) {
         for (const idx of S.world.neutralCells) {
           const k = bk[idx];
-          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9 && k !== 10 && k !== 11) continue;
+          if (k !== 1 && k !== 2 && k !== 4 && k !== 6 && k !== 7 && k !== 8 && k !== 9 && k !== 10 && k !== 11 && k !== 12) continue;
           const bx = idx % cols, by = (idx / cols) | 0;
-          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) {
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) {
             if (bx < _antWallMinX) _antWallMinX = bx;
             if (bx > _antWallMaxX) _antWallMaxX = bx;
             if (by < _antWallMinY) _antWallMinY = by;
@@ -320,10 +327,14 @@
       if (xi >= 0 && yi >= 0 && xi < S.world.cols && yi < S.world.rows) {
         const idx = yi * S.world.cols + xi;
         const kind = S.world.blockKind[idx];
+        // proj_breach (Breach Charges): a live breach charge suppresses this
+        // wall/gate cell's solidity for its window (shock entry), then restores.
+        if (_breachCells.length > 0 && (kind === 1 || kind === 2 || kind === 4 || kind === 8)
+            && breachOpenAt(idx, S.windowSimTime())) return false;
         // HOOK workstream B: tech structures. Walls-like kinds (1,4,6,7,9) block all ants;
         // gates (2) block foreign ants; one-way gates (8) block foreign INBOUND ants only
         // (friendlies pass both ways, enemies are trapped inside — outward escape stays open).
-        if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11) return true;
+        if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11 || kind === 12) return true;
         // One-way gate (8): same solidity as a normal gate for foreign ants (they cannot enter OR
         // exit — friendlies pass both ways, so friendlies exit freely and enemies get trapped).
         if ((kind === 2 || kind === 8) && ownerVal > 0 && S.world.blockGrid[idx] !== ownerVal) return true;
@@ -356,7 +367,7 @@
     const cols = S.world.cols, rows = S.world.rows;
     const bg = S.world.blockGrid, bk = S.world.blockKind;
     // HOOK workstream B: wall-like tech kinds (1/4/6/7/9) count as walls for smoke shielding.
-    const isW = (k) => k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11;
+    const isW = (k) => k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12;
     if (x > 0) {
       const i = y * cols + (x - 1);
       if (bg[i] === ownerVal && isW(bk[i])) return true;
@@ -404,14 +415,14 @@
       for (const col of S.colonies) {
         for (const idx of col.blockCells) {
           const k = bk[idx];
-          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) w++;
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) w++;
           else if (k === 2 || k === 8) g++;
         }
       }
       if (S.world.neutralCells && S.world.neutralCells.size > 0) {
         for (const idx of S.world.neutralCells) {
           const k = bk[idx];
-          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) w++;
+          if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) w++;
           else if (k === 2 || k === 8) g++;
         }
       }
@@ -1270,7 +1281,7 @@
       return true;
     }
     // Wall-like tech kinds (4,6,7,9,10,11) follow wall rules (exempt from adjacency, wall maxDist).
-    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER) {
+    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER || kind === K_HATCHERY) {
       if (curOwner !== 0 && !(curOwner === ownerVal && S.world.blockKind[idx] === K_WALL)) return false;
       if (curOwner === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
       const maxDist = Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5, (S.CFG.sim.networkMaxDist || 65) + 6);
@@ -1300,7 +1311,7 @@
     );
     if (curOwner !== 0 && !isWallToGate && !isWallToTendril) return false;
     if (curOwner === 0 && (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2)) return false;
-    const maxDist = (kind === 1 || kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER)
+    const maxDist = (kind === 1 || kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER || kind === K_HATCHERY)
       ? Math.max(S.CFG.sim.wallMaxDist, S.CFG.sim.wallRingRadius + 1.5, (S.CFG.sim.networkMaxDist || 65) + 6)
       : (kind === 2 || kind === K_ONEWAY)
           ? Math.max(S.CFG.sim.blockMaxDist, S.CFG.sim.wallRingRadius + 1.5)
@@ -1329,7 +1340,7 @@
     const idx = y * cols + x;
     const ownerVal = col.index + 1;
     // HOOK workstream B: accept the tech kinds through the same placement path.
-    const k = (kind === 1 || kind === 2 || kind === 3 || kind === 4 || kind === 5 || kind === 6 || kind === 7 || kind === 8 || kind === 9 || kind === 10 || kind === 11) ? kind : 0;
+    const k = (kind === 1 || kind === 2 || kind === 3 || kind === 4 || kind === 5 || kind === 6 || kind === 7 || kind === 8 || kind === 9 || kind === 10 || kind === 11 || kind === 12) ? kind : 0;
     const isWallToGate = (k === 2 && S.world.blockGrid[idx] === ownerVal && S.world.blockKind[idx] === 1);
     const isWallToTendril = (k === 0 && S.world.blockGrid[idx] === ownerVal && S.world.blockKind[idx] === 1);
     // HOOK workstream B: trap (5) is a FLOOR OVERLAY — it replaces an owned tendril/hub cell
@@ -1366,7 +1377,7 @@
     // HOOK workstream B: trap overlay keeps the cell walkable (no antWallCount/gate increment).
     if (k === K_TRAP) {
       S._solidCoarseDirty = true;
-    } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) {
+    } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) {
       S.antWallCount++;
       S.wallFlowDirty = true;
       S._solidCoarseDirty = true;
@@ -1377,7 +1388,7 @@
       if (col.gateDeficit > 0) col.gateDeficit--;
     }
     // HOOK workstream B: register the placed tech structure in the colony registry.
-    if (k === 4 || k === 5 || k === 6 || k === 7 || k === 8 || k === 9 || k === K_SMOKESTACK || k === K_SPORE_EMITTER) {
+    if (k === 4 || k === 5 || k === 6 || k === 7 || k === 8 || k === 9 || k === K_SMOKESTACK || k === K_SPORE_EMITTER || k === K_HATCHERY) {
       const ts = getTechState(col);
       if (ts) {
         if (k === 4) ts.counters.reinf++;
@@ -1393,6 +1404,7 @@
         else if (k === 9) ts.decoys.push({ idx, x: x + 0.5, y: y + 0.5, pulseT: 0 });
         else if (k === K_SMOKESTACK) ts.smokestacks.push({ idx, x: x + 0.5, y: y + 0.5, emitT: Math.random() * (S.CFG.sim.structs.smokestackEmitInterval || 0.5) });
         else if (k === K_SPORE_EMITTER) ts.sporeEmitters.push({ idx, x: x + 0.5, y: y + 0.5, emitT: Math.random() * (S.CFG.sim.structs.sporeEmitterEmitInterval || 2.0) });
+        else if (k === K_HATCHERY) ts.hatcheries.push({ idx, x: x + 0.5, y: y + 0.5 });
       }
     }
     if (isWallToGate || isWallToTendril) S._solidCoarseDirty = true;
@@ -1419,13 +1431,14 @@
     const demKind = S.world.blockKind[idx];
     col.health = Math.max(0, col.health - S.world.blockHp[idx]);
     col.blockCells.delete(idx);
-    if (col._tech && (demKind === K_TURRET || demKind === K_WATCH || demKind === K_DECOY || demKind === K_SMOKESTACK || demKind === K_SPORE_EMITTER)) {
+    if (col._tech && (demKind === K_TURRET || demKind === K_WATCH || demKind === K_DECOY || demKind === K_SMOKESTACK || demKind === K_SPORE_EMITTER || demKind === K_HATCHERY)) {
       const ts = col._tech;
       for (let ti = ts.turrets.length - 1; ti >= 0; ti--) if (ts.turrets[ti].idx === idx) ts.turrets.splice(ti, 1);
       for (let ti = ts.watchtowers.length - 1; ti >= 0; ti--) if (ts.watchtowers[ti].idx === idx) ts.watchtowers.splice(ti, 1);
       for (let ti = ts.decoys.length - 1; ti >= 0; ti--) if (ts.decoys[ti].idx === idx) ts.decoys.splice(ti, 1);
       for (let ti = ts.smokestacks.length - 1; ti >= 0; ti--) if (ts.smokestacks[ti].idx === idx) ts.smokestacks.splice(ti, 1);
       for (let ti = ts.sporeEmitters.length - 1; ti >= 0; ti--) if (ts.sporeEmitters[ti].idx === idx) ts.sporeEmitters.splice(ti, 1);
+      for (let ti = ts.hatcheries.length - 1; ti >= 0; ti--) if (ts.hatcheries[ti].idx === idx) ts.hatcheries.splice(ti, 1);
     }
     S.world.blockGrid[idx] = 0;
     S.world.blockKind[idx] = 0;
@@ -1588,6 +1601,8 @@
       if (canBuildTechKind(col, K_SMOKESTACK) && techRoll < 0.33) return K_SMOKESTACK;
       // Spore emitter (smoke_spore): rarer — the cloud capability itself.
       if (canBuildTechKind(col, K_SPORE_EMITTER) && techRoll < 0.345) return K_SPORE_EMITTER;
+      // Field hatchery (brood_nursery): rare — the broodmother rooting point.
+      if (canBuildTechKind(col, K_HATCHERY) && techRoll < 0.36) return K_HATCHERY;
     }
     const hasGate = gateCount > 0;
     const maxGates = Math.max(1, S.CFG.sim.maxGatesPerColony || 4);
@@ -1877,7 +1892,7 @@
 
     // === HOOK workstream B: tech structure placement.
     // Wall-like tech kinds (4/6/7/9/10): score open ring cells (prefer gaps + own-adjacency), else detached near home.
-    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER) {
+    if (kind === K_REINF_WALL || kind === K_TURRET || kind === K_WATCH || kind === K_DECOY || kind === K_SMOKESTACK || kind === K_SPORE_EMITTER || kind === K_HATCHERY) {
       const ring = getColonyWallRing(col);
       for (let i = 0; i < ring.length; i++) {
         const c = ring[i];
@@ -1998,14 +2013,14 @@
     let removedWall = false;
     for (const idx of col.blockCells) {
       const k = S.world.blockKind[idx];
-      if (preserveNeutral && (k === 1 || k === 2 || k === 4 || k === 6 || k === 7 || k === 8 || k === 9 || k === 10 || k === 11)) {
+      if (preserveNeutral && (k === 1 || k === 2 || k === 4 || k === 6 || k === 7 || k === 8 || k === 9 || k === 10 || k === 11 || k === 12)) {
         // Colony death: walls (kind 1/4/6/7/9/10) and gates (kind 2/8) remain as neutral/abandoned
         // structures (owner 0). Tendrils (kind 0), hubs (kind 3) and traps (kind 5) are cleared.
         S.world.blockGrid[idx] = 0;
         if (S.world.neutralCells) S.world.neutralCells.add(idx);
         continue;
       }
-      if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) { S.antWallCount = Math.max(0, S.antWallCount - 1); removedWall = true; }
+      if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) { S.antWallCount = Math.max(0, S.antWallCount - 1); removedWall = true; }
       else if (k === 2 || k === 8) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
       S.world.blockGrid[idx] = 0;
       S.world.blockKind[idx] = 0;
@@ -2019,6 +2034,7 @@
       ts.oneways.length = 0; ts.decoys.length = 0; ts.labCells.length = 0;
       ts.smokestacks.length = 0;
       ts.sporeEmitters.length = 0;
+      ts.hatcheries.length = 0;
       if (ts.labs) ts.labs.length = 0;
       if (col.tech) col.tech.labCell = null;
       // Field mortars owned by this colony decay with it.
@@ -2289,7 +2305,7 @@
           newCol.blockCells.add(idx);
           const ck = bk[idx];
           if (ck === 3) compHubCount++;
-          else if (nts && (ck === K_TRAP || ck === K_TURRET || ck === K_WATCH || ck === K_ONEWAY || ck === K_DECOY || ck === K_SMOKESTACK || ck === K_SPORE_EMITTER)) {
+          else if (nts && (ck === K_TRAP || ck === K_TURRET || ck === K_WATCH || ck === K_ONEWAY || ck === K_DECOY || ck === K_SMOKESTACK || ck === K_SPORE_EMITTER || ck === K_HATCHERY)) {
             const cx2 = (idx % cols) + 0.5, cy2 = ((idx / cols) | 0) + 0.5;
             if (ck === K_TRAP) nts.traps.push({ idx, x: cx2, y: cy2, hp: S.world.blockHp[idx] || 25 });
             else if (ck === K_TURRET) nts.turrets.push({ idx, x: cx2, y: cy2, cd: 0, scanT: Math.random() * 0.35, targetIdx: -1, aimAngle: Math.atan2(cy2 - newCol.home.y, cx2 - newCol.home.x) });
@@ -2297,6 +2313,7 @@
             else if (ck === K_DECOY) nts.decoys.push({ idx, x: cx2, y: cy2, pulseT: 0 });
             else if (ck === K_SMOKESTACK) nts.smokestacks.push({ idx, x: cx2, y: cy2, emitT: 0 });
             else if (ck === K_SPORE_EMITTER) nts.sporeEmitters.push({ idx, x: cx2, y: cy2, emitT: 0 });
+            else if (ck === K_HATCHERY) nts.hatcheries.push({ idx, x: cx2, y: cy2 });
             else if (ck === K_ONEWAY) {
               const ox = cx2 - newCol.home.x, oy = cy2 - newCol.home.y;
               const od = Math.hypot(ox, oy) || 1;
@@ -3573,6 +3590,73 @@
     stepFieldMortars(dt, cols, rows);
     stepFarmNetwork(dt);
     stepLabDefenses(dt, cols, rows);
+    stepBreachCharges(dt, cols, rows);
+  }
+
+  // --- Breach Charges (proj_breach): timed shock entry ---
+  // A raider of a colony with proj_breach places a charge on an ENEMY wall/gate
+  // cell near it. The breached cell becomes non-solid for breachWindowSec, then
+  // restores (kind + owner + HP untouched; only solidity is suppressed while a
+  // live breach covers the cell). Triggered world effect (capability), not a
+  // stat multiplier. Per-raider local decision — no colony-wide communication.
+  const _breachCells = []; // {idx, until}
+  function breachOpenAt(idx, now) {
+    for (let i = 0; i < _breachCells.length; i++) {
+      const b = _breachCells[i];
+      if (b.idx === idx && b.until > now) return true;
+    }
+    return false;
+  }
+  S.breachOpenAt = breachOpenAt;
+
+  function stepBreachCharges(dt, cols, rows) {
+    const st = S.CFG.sim.structs;
+    const now = S.windowSimTime();
+    const windowSec = Math.max(0.5, st.breachWindowSec !== undefined ? st.breachWindowSec : 4.0);
+    const cost = Math.max(0, st.breachCostFood !== undefined ? st.breachCostFood : 12);
+    const senseR = Math.max(1, st.breachRadius !== undefined ? st.breachRadius : 1.5);
+    const senseR2 = senseR * senseR;
+    const cooldown = Math.max(1, st.breachCooldown !== undefined ? st.breachCooldown : 6.0);
+    // Expire dead entries (cheap: list stays tiny).
+    for (let i = _breachCells.length - 1; i >= 0; i--) {
+      if (_breachCells[i].until <= now) _breachCells.splice(i, 1);
+    }
+    const bk = S.world.blockKind, bg = S.world.blockGrid;
+    if (!bk || !bg) return;
+    for (const col of S.colonies) {
+      if (!S.isTechUnlocked(col, 'proj_breach')) continue; // tech gate: only breach-charge colonies
+      if ((col.foodBank || 0) < cost) continue;
+      const ants = col.ants;
+      for (let ai = 0; ai < ants.length; ai++) {
+        const a = ants[ai];
+        if (a._dead || a.hp <= 0 || !a.raiding) continue;
+        if (a._breachCd !== undefined && now - a._breachCd < cooldown) continue;
+        // Find the nearest ENEMY wall/gate cell within sense radius (local sense only).
+        let hitIdx = -1, bestD2 = Infinity;
+        for (const ec of S.colonies) {
+          if (ec.id === col.id) continue;
+          if (S.areColoniesAllied && S.areColoniesAllied(col, ec)) continue;
+          const eOwner = ec.index + 1;
+          for (const idx of ec.blockCells) {
+            const k = bk[idx];
+            if (k !== 1 && k !== 2 && k !== 4 && k !== 8) continue; // wall/reinf/gate/oneway only
+            if (bg[idx] !== eOwner) continue;
+            if (breachOpenAt(idx, now)) continue; // already open: no point re-charging
+            const cx = (idx % cols) + 0.5, cy = ((idx / cols) | 0) + 0.5;
+            const dx = cx - a.x, dy = cy - a.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= senseR2 && d2 < bestD2) { bestD2 = d2; hitIdx = idx; }
+          }
+        }
+        if (hitIdx < 0) continue;
+        // Place the charge: spend food, mark the cell open for windowSec.
+        col.foodBank -= cost;
+        a._breachCd = now;
+        _breachCells.push({ idx: hitIdx, until: now + windowSec });
+        S._solidCoarseDirty = true;
+        S.wake();
+      }
+    }
   }
 
   // HOOK workstream B + Art Pass: sync per-colony research lab entities (ts.labs) for
@@ -3740,6 +3824,8 @@
   // Reuses the same paintInkPx path as the user's smoke brush (paintStroke) —
   // zero shader work; ink is sampled by FIELD_FS and smokeAt already.
   // Emission rate + radius + gain are configurable in CFG.sim.structs.
+  // (The removed "Chimney Overdrive" stat multipliers were cut as a Rule-1
+  //  violation — smokestacks always run at base values now.)
   function stepSmokestacks(dt) {
     const st = S.CFG.sim.structs;
     const emitInterval = Math.max(0.05, st.smokestackEmitInterval || 0.5);
@@ -3748,27 +3834,17 @@
     for (const col of S.colonies) {
       const ts = col._tech;
       if (!ts || ts.smokestacks.length === 0) continue;
-      // SMOKE slice 2: Chimney Overdrive (smoke_over) — upgrades the
-      // colony's smokestack output: 2x emission rate, 1.6x gain, 1.4x radius.
-      const over = !!(S.isTechUnlocked && S.isTechUnlocked(col, 'smoke_over'));
-      const iv = over ? emitInterval / Math.max(1, st.smokestackOverRateMult || 2.0) : emitInterval;
-      const gn = over ? gain * (st.smokestackOverGainMult || 1.6) : gain;
-      const er = over ? emitR * (st.smokestackOverRadiusMult || 1.4) : emitR;
       for (const s of ts.smokestacks) {
         s.emitT = (s.emitT || 0) - dt;
         if (s.emitT > 0) continue;
-        s.emitT = iv;
+        s.emitT = emitInterval;
         if (!S.paintInkPx) continue;
         const px = s.x * S.world.cellSize;
         const py = S.size.h - s.y * S.world.cellSize;
-        S.paintInkPx(px, py, er, gn * S.CFG.drawSmokeGain);
+        S.paintInkPx(px, py, emitR, gain * S.CFG.drawSmokeGain);
         S.hasInk = true;
         S.inkDirty = true;
         S.wake();
-        if (over) {
-          // Visual: overdrive stacks emit a visible warp ripple on each dab.
-          if (typeof S.spawnRipple === 'function') S.spawnRipple(s.x, s.y, 1.3);
-        }
       }
     }
   }
@@ -4157,7 +4233,7 @@
           const kind = bk[idx];
           let loss = structDmgMap ? (structDmgMap.get(idx) || 0) : 0;
           // HOOK workstream B: wall-like tech kinds decay like walls; traps decay slowly; others unchanged.
-          if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11) loss += wallDecay * dt;
+          if (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11 || kind === 12) loss += wallDecay * dt;
           else if (kind === 2 || kind === 8) loss += gateDecay * dt;
           else if (kind === 5) loss += wallDecay * 0.5 * dt;
 
@@ -4175,7 +4251,7 @@
             S.world.blockSmokeTime[idx] = st;
             if (st > smokeDelay) {
               const onRing = Math.abs(Math.sqrt((bx - col.home.x) * (bx - col.home.x) + (by - col.home.y) * (by - col.home.y)) - S.CFG.sim.wallRingRadius) <= 1.5;
-              const shielded = (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11)
+              const shielded = (kind === 1 || kind === 4 || kind === 6 || kind === 7 || kind === 9 || kind === 10 || kind === 11 || kind === 12)
                 ? (countAdjacentSameColonyRingWalls(bx, by, ownerVal) >= (onRing ? 1 : 2))
                 : hasAdjacentSameColonyWall(bx, by, ownerVal);
               loss += hpDecay * (shielded ? wallShield : 1.0) * dt;
@@ -4209,7 +4285,7 @@
             const k = bk[idx];
             if (k === 0 || k === 3) {
               structureBlockDied = true;
-            } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) {
+            } else if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) {
               S.antWallCount = Math.max(0, S.antWallCount - 1);
               col.wallDeficit = Math.min(3, (col.wallDeficit || 0) + 1);
               wallDied = true;
@@ -4229,6 +4305,7 @@
               for (let ti = ts.decoys.length - 1; ti >= 0; ti--) if (ts.decoys[ti].idx === idx) ts.decoys.splice(ti, 1);
               for (let ti = ts.smokestacks.length - 1; ti >= 0; ti--) if (ts.smokestacks[ti].idx === idx) ts.smokestacks.splice(ti, 1);
               for (let ti = ts.sporeEmitters.length - 1; ti >= 0; ti--) if (ts.sporeEmitters[ti].idx === idx) ts.sporeEmitters.splice(ti, 1);
+              for (let ti = ts.hatcheries.length - 1; ti >= 0; ti--) if (ts.hatcheries[ti].idx === idx) ts.hatcheries.splice(ti, 1);
               if (ts.labs) for (let ti = ts.labs.length - 1; ti >= 0; ti--) if (ts.labs[ti].idx === idx) ts.labs.splice(ti, 1);
             }
             if (col.tech && col.tech.labCell === idx) col.tech.labCell = null;
@@ -4296,7 +4373,7 @@
             S.world.neutralCells.delete(idx);
             if (S.world.blockGrid[idx] === 0) {
               const k = bk[idx];
-              if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11) { S.antWallCount = Math.max(0, S.antWallCount - 1); neutralWallDied = true; }
+              if (k === 1 || k === 4 || k === 6 || k === 7 || k === 9 || k === 10 || k === 11 || k === 12) { S.antWallCount = Math.max(0, S.antWallCount - 1); neutralWallDied = true; }
               else if (k === 2 || k === 8) { S.antGateCount = Math.max(0, S.antGateCount - 1); }
               bk[idx] = 0;
               S.world.blockHp[idx] = 0;

@@ -58,7 +58,7 @@
   S._hoverTechCells = [];
   const TECH_KIND_BY_ID = {
     fort_reinforced: 4, fort_traps: 5, fort_turret: 6, fort_watchtower: 7,
-    fort_oneway: 8, fort_decoy: 9
+    fort_oneway: 8, fort_decoy: 9, brood_nursery: 12
   };
   function setHoverTech(techId) {
     S._hoverTechId = techId || null;

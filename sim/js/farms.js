@@ -223,6 +223,14 @@
   }
   S.pickFarmPlacementCell = pickFarmPlacementCell;
 
+  // myco_overclock (Myco Vat): colonies with the node grow a DISTINCT vat-farm
+  // variant (isVat) — a new farm TYPE with its own render, not a stat buff.
+  // Farm output rates are unchanged (DESIGN-RULES Rule 1: capability only).
+  function _colonyWantsVatFarm(col) {
+    return !!(col && S.isTechUnlocked && S.isTechUnlocked(col, 'myco_overclock'));
+  }
+  S.colonyWantsVatFarm = _colonyWantsVatFarm;
+
   function plantFarm(col, x, y, isBlack = false) {
     if (!col || S.world.farms.length >= S.MAX_FARMS) return null;
     const cols = S.world.cols, rows = S.world.rows;
@@ -230,6 +238,7 @@
     const wCells = dims.w, hCells = dims.h;
     const fx = S.clampNum(x, wCells / 2 + 1.5, Math.max(wCells / 2 + 1.5, cols - wCells / 2 - 1.5));
     const fy = S.clampNum(y, hCells / 2 + 1.5, Math.max(hCells / 2 + 1.5, rows - hCells / 2 - 1.5));
+    const isVat = !isBlack && _colonyWantsVatFarm(col);
     const maxHp = Math.max(10, Math.round((isBlack ? (S.CFG.sim.blackFarmHp || 75) : (S.CFG.sim.farmHp || 60)) * (wCells * hCells) / 12));
     const poolMax = Math.max(10, Math.round((isBlack ? (S.CFG.sim.blackFarmPoolMax || 80) : (S.CFG.sim.farmPoolMax || 60)) * (wCells * hCells) / 12));
     // Per-cell food output: bigger farm = more food, but bigger footprint to tend.
@@ -246,6 +255,7 @@
       w: wCells,
       h: hCells,
       isBlack: !!isBlack,
+      isVat: isVat,
       hp: maxHp,
       maxHp,
       pool: isBlack ? 8 : 5,

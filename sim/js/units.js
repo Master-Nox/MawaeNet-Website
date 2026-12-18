@@ -374,9 +374,8 @@
   }
 
   // Find the nearest Field Hatchery. Field Hatchery (brood_nursery) is a Workstream B
-  // structure; we scan the colony's OWN blockCells for kind 4 (hatchery) — if Workstream
-  // B uses a different kind, update HATCHERY_KIND. Until then this returns null (inert).
-  const HATCHERY_KIND = 4;
+  // structure: block kind 12 (K_HATCHERY in structures.js), registered in ts.hatcheries.
+  const HATCHERY_KIND = 12;
   function findNearestHatchery(col, ant) {
     if (!S.world.blockGrid || !S.world.blockKind || !col.blockCells) return null;
     let best = null, bestD2 = Infinity;
@@ -1216,6 +1215,14 @@
     const thx = raidTargetCol.home.x, thy = raidTargetCol.home.y;
     let rtx = thx, rty = thy;
     let targetingFarm = false;
+    // fort_decoy (Decoy Beacon): a local lure pull — a raider within the victim's
+    // decoyLureRadius of an enemy decoy beacon steers toward it. Per-ant local
+    // steering (Rule 2 compliant: no colony-wide broadcast); the decoy's pheromone
+    // deposit is untouched. Guarded: inert until raid-intel's decoy scanner exists.
+    if (typeof S.raidDecoyLure === 'function') {
+      const lure = S.raidDecoyLure(ant, raidTargetCol);
+      if (lure) { rtx = lure.x; rty = lure.y; }
+    }
     // Stage-2 raid objective (spec §6, lead merge): when the raid recorded a
     // specific objective inside the victim, steer to it instead of re-targeting
     // farms. Guarded: inert until raid-intel's objective system exists.
@@ -3097,7 +3104,10 @@
 
         // 2b. Tunneling: a blocked forager/worker chews through an ant-built wall
         //     (never user-drawn walls) when the cost-benefit says tunnel beats detour.
-        if (S.antWallCount > 0 && role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell) {
+        //     Gated on proj_sappers (Field Engineering): only colonies that researched
+        //     the node can tunnel at all — the node is the capability, not a stat buff.
+        if (S.antWallCount > 0 && role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell
+            && (typeof S.isTechUnlocked !== 'function' || S.isTechUnlocked(col, 'proj_sappers'))) {
           const tun = S.findTunnelTarget(col, ant);
           if (tun) {
             ant.tunnelCell = tun;

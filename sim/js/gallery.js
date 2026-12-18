@@ -253,8 +253,10 @@
     const spawners = new Float32Array(S.MAX_SPAWNERS * 4);
     const farms = new Float32Array(S.MAX_FARMS * 4);
     const farmMeta = new Float32Array(S.MAX_FARMS * 4);
+    const farmLinks = new Float32Array((S.MAX_FARM_LINKS || 96) * 4);
     let foodCount = 0, spawnerCount = 0, farmCount = 0;
-    setup.fill({ food, spawners, farms, farmMeta, setCounts: (f, s, fa) => { foodCount = f; spawnerCount = s; farmCount = fa; } });
+    const linkOut = { count: 0 };
+    setup.fill({ food, spawners, farms, farmMeta, farmLinks, setCounts: (f, s, fa) => { foodCount = f; spawnerCount = s; farmCount = fa; }, setLinkCount: (n) => { linkOut.count = n; } });
     gl.uniform4fv(u.uFoods, food);
     gl.uniform1i(u.uFoodCount, foodCount);
     gl.uniform3fv(u.uFoodColor, S.parseColor(S.CFG.sim.foodColor));
@@ -263,6 +265,10 @@
     gl.uniform4fv(u.uFarms, farms);
     gl.uniform4fv(u.uFarmMeta, farmMeta);
     gl.uniform1i(u.uFarmCount, farmCount);
+    if (u.uFarmLinks !== undefined && u.uFarmLinkCount !== undefined) {
+      gl.uniform4fv(u.uFarmLinks, farmLinks);
+      gl.uniform1i(u.uFarmLinkCount, linkOut.count);
+    }
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -433,7 +439,8 @@
         ['Gate', 'Twin arch pillars + energy threshold.', 2],
         ['One-way gate', 'Armored valve + directional chevron.', 8],
         ['Hub pad', 'Colony hub anchor pad.', 3],
-        ['Trap', 'Acid-spike hazard pit + caltrop barbs.', 5]
+        ['Trap', 'Acid-spike hazard pit + caltrop barbs.', 5],
+        ['Field hatchery', 'Chitin brood chamber: pulsing egg-sac core + brood-glow ribs.', 12]
       ];
       return defs.map((d) => ({
         name: d[0], desc: d[1], tag: 'NEST_FS',
@@ -481,8 +488,20 @@
       { name: 'Black farm', desc: 'Obsidian frame + violet mushroom rows.', tag: 'OVERLAY_FS',
         draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
           o.farms[0] = t.wCss / 2; o.farms[1] = t.hCss / 2; o.farms[2] = 40; o.farms[3] = 30;
-          o.farmMeta[0] = 64 + 2 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.9; o.farmMeta[3] = 0.6;
+          o.farmMeta[0] = 64 + 1 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.9; o.farmMeta[3] = 0.6;
           o.setCounts(0, 0, 1);
+        } }) },
+      { name: 'Vat farm', desc: 'Glass-teal bio-vat plot with nutrient columns + bubbles (myco_overclock farm type).', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
+          o.farms[0] = t.wCss / 2; o.farms[1] = t.hCss / 2; o.farms[2] = 40; o.farms[3] = 30;
+          o.farmMeta[0] = 32 + 1 + 0.5; o.farmMeta[1] = 1.0; o.farmMeta[2] = 0.85; o.farmMeta[3] = 0.4;
+          o.setCounts(0, 0, 1);
+        } }) },
+      { name: 'Farm-network vein', desc: 'Dull green link vein between a colony\'s networked farms (myco_farmnet).', tag: 'OVERLAY_FS',
+        draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 56, fill: (o) => {
+          o.farmLinks[0] = t.wCss / 2 - 18; o.farmLinks[1] = t.hCss / 2;
+          o.farmLinks[2] = t.wCss / 2 + 18; o.farmLinks[3] = t.hCss / 2;
+          o.setLinkCount(1);
         } }) },
       { name: 'Food blob', desc: 'Lumpy dull-green blob, shrinks with amount.', tag: 'OVERLAY_FS',
         draw: (tag, t) => drawOverlay(progs[progFor(tag)], t, { span: 28, fill: (o) => {
