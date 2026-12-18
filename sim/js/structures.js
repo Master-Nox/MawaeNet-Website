@@ -4273,4 +4273,6 @@
     stepTechStructures(dt, cols, rows);
   }
   S.stepBlockDamageAndDecay = stepBlockDamageAndDecay;
+  S.deployMortar = deployMortar;
+  S.damageFieldStruct = damageFieldStruct;
 })();
