@@ -7,17 +7,34 @@
   const S = window.SIM;
 
   // ---------------------------------------------------------------- helpers
-  const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const clampNum = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
   S.clampNum = clampNum;
   const smoothstep = (x) => x * x * (3 - 2 * x);
   S.smoothstep = smoothstep;
 
+  const TWO_PI = Math.PI * 2;
+  const INV_TWO_PI = 1 / TWO_PI;
   function wrapAngle(diff) {
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    return diff;
+    if (diff <= Math.PI && diff >= -Math.PI) return diff;
+    return diff - Math.round(diff * INV_TWO_PI) * TWO_PI;
   }
   S.wrapAngle = wrapAngle;
+
+  // L1-resident 4096-entry trig lookup tables (~0.0015 rad = 0.088 deg resolution)
+  const LUT_SIZE = 4096;
+  const LUT_MASK = LUT_SIZE - 1;
+  const LUT_SCALE = LUT_SIZE / TWO_PI;
+  const COS_LUT = new Float32Array(LUT_SIZE);
+  const SIN_LUT = new Float32Array(LUT_SIZE);
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const a = (i / LUT_SIZE) * TWO_PI;
+    COS_LUT[i] = Math.cos(a);
+    SIN_LUT[i] = Math.sin(a);
+  }
+  S.COS_LUT = COS_LUT;
+  S.SIN_LUT = SIN_LUT;
+  S.LUT_MASK = LUT_MASK;
+  S.LUT_SCALE = LUT_SCALE;
 
   function compile(gl, type, src, progName = 'unknown') {
     const sh = gl.createShader(type);
@@ -304,7 +321,7 @@
   window.__fb = { CFG: S.CFG, parseColor, clampNum, smoothstep, patternCpu: null };
 
   // ------------------------------------------------ CPU mirror of smoke fBm
-  // Exact port of FIELD_FS mod289/permute/cnoise/fbm/pattern (zero allocations).
+  // Exact port of FIELD_FS mod289/permute/cnoise/fbm/pattern with precomputed 289-entry tables.
   const INV_289 = 1.0 / 289.0;
   const INV_41 = 1.0 / 41.0;
 
@@ -314,57 +331,45 @@
   function fadeCurve(t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
   function fract(x) { return x - Math.floor(x); }
 
+  const _PERM289 = new Int16Array(578);
+  const _GX289 = new Float32Array(578);
+  const _GY289 = new Float32Array(578);
+  for (let i = 0; i < 578; i++) {
+    const p = permute(i) | 0;
+    _PERM289[i] = p;
+    let gx = fract(p * INV_41) * 2.0 - 1.0;
+    const gy = Math.abs(gx) - 0.5;
+    gx -= Math.floor(gx + 0.5);
+    const norm = taylorInvSqrt(gx * gx + gy * gy);
+    _GX289[i] = gx * norm;
+    _GY289[i] = gy * norm;
+  }
+
   function cnoiseCpu(Px, Py) {
     const flx = Math.floor(Px), fly = Math.floor(Py);
     const frx = Px - flx, fry = Py - fly;
 
-    const ix0 = mod289(flx);
-    const iy0 = mod289(fly);
-    const ix1 = mod289(flx + 1.0);
-    const iy1 = mod289(fly + 1.0);
+    let ix0 = (flx - Math.floor(flx * INV_289) * 289.0) | 0;
+    let iy0 = (fly - Math.floor(fly * INV_289) * 289.0) | 0;
+    const ix1 = ix0 === 288 ? 0 : ix0 + 1;
+    const iy1 = iy0 === 288 ? 0 : iy0 + 1;
 
-    const fx0 = frx, fy0 = fry;
     const fx1 = frx - 1.0, fy1 = fry - 1.0;
 
-    const pix0 = permute(ix0);
-    const pix1 = permute(ix1);
-    const i00 = permute(pix0 + iy0);
-    const i10 = permute(pix1 + iy0);
-    const i01 = permute(pix0 + iy1);
-    const i11 = permute(pix1 + iy1);
+    const pix0 = _PERM289[ix0];
+    const pix1 = _PERM289[ix1];
+    const k00 = pix0 + iy0;
+    const k10 = pix1 + iy0;
+    const k01 = pix0 + iy1;
+    const k11 = pix1 + iy1;
 
-    let gx00 = fract(i00 * INV_41) * 2.0 - 1.0;
-    let gx10 = fract(i10 * INV_41) * 2.0 - 1.0;
-    let gx01 = fract(i01 * INV_41) * 2.0 - 1.0;
-    let gx11 = fract(i11 * INV_41) * 2.0 - 1.0;
+    const n00 = _GX289[k00] * frx + _GY289[k00] * fry;
+    const n10 = _GX289[k10] * fx1 + _GY289[k10] * fry;
+    const n01 = _GX289[k01] * frx + _GY289[k01] * fy1;
+    const n11 = _GX289[k11] * fx1 + _GY289[k11] * fy1;
 
-    let gy00 = Math.abs(gx00) - 0.5;
-    let gy10 = Math.abs(gx10) - 0.5;
-    let gy01 = Math.abs(gx01) - 0.5;
-    let gy11 = Math.abs(gx11) - 0.5;
-
-    gx00 -= Math.floor(gx00 + 0.5);
-    gx10 -= Math.floor(gx10 + 0.5);
-    gx01 -= Math.floor(gx01 + 0.5);
-    gx11 -= Math.floor(gx11 + 0.5);
-
-    const norm00 = taylorInvSqrt(gx00 * gx00 + gy00 * gy00);
-    const norm01 = taylorInvSqrt(gx01 * gx01 + gy01 * gy01);
-    const norm10 = taylorInvSqrt(gx10 * gx10 + gy10 * gy10);
-    const norm11 = taylorInvSqrt(gx11 * gx11 + gy11 * gy11);
-
-    gx00 *= norm00; gy00 *= norm00;
-    gx01 *= norm01; gy01 *= norm01;
-    gx10 *= norm10; gy10 *= norm10;
-    gx11 *= norm11; gy11 *= norm11;
-
-    const n00 = gx00 * fx0 + gy00 * fy0;
-    const n10 = gx10 * fx1 + gy10 * fy0;
-    const n01 = gx01 * fx0 + gy01 * fy1;
-    const n11 = gx11 * fx1 + gy11 * fy1;
-
-    const fadeX = fadeCurve(frx);
-    const fadeY = fadeCurve(fry);
+    const fadeX = frx * frx * frx * (frx * (frx * 6.0 - 15.0) + 10.0);
+    const fadeY = fry * fry * fry * (fry * (fry * 6.0 - 15.0) + 10.0);
 
     const nx0 = n00 + (n10 - n00) * fadeX;
     const nx1 = n01 + (n11 - n01) * fadeX;

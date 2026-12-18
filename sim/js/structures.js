@@ -314,6 +314,58 @@
   }
   S.ensureSolidCoarse = ensureSolidCoarse;
 
+  let _blockCoarseVer = -1, _blockCoarseCols = 0, _blockCoarseRows = 0;
+  function ensureBlockCoarse() {
+    const cols = S.world.cols, rows = S.world.rows;
+    if (cols <= 0 || rows <= 0) return null;
+    const ver = S._blockGridVer || 0;
+    if (S._blockCoarseMask && _blockCoarseVer === ver && _blockCoarseCols === cols && _blockCoarseRows === rows) {
+      return S._blockCoarseMask;
+    }
+    const cw = (cols + 3) >> 2, ch = (rows + 3) >> 2;
+    if (!S._blockCoarseMask || S._blockCoarseMask.length !== cw * ch) {
+      S._blockCoarseMask = new Int32Array(cw * ch);
+    } else {
+      S._blockCoarseMask.fill(0);
+    }
+    S._blockCoarseW = cw; S._blockCoarseH = ch;
+    _blockCoarseVer = ver; _blockCoarseCols = cols; _blockCoarseRows = rows;
+    const bm = S._blockCoarseMask;
+    const cwM1 = cw - 1, chM1 = ch - 1;
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const col = S.colonies[ci];
+      if (col.blockCells.size === 0) continue;
+      const bit = ci < 31 ? (1 << ci) : (1 << 31);
+      for (const idx of col.blockCells) {
+        const bx = idx % cols, by = (idx / cols) | 0;
+        let x0 = (bx - 2) >> 2; if (x0 < 0) x0 = 0;
+        let x1 = (bx + 2) >> 2; if (x1 > cwM1) x1 = cwM1;
+        let y0 = (by - 2) >> 2; if (y0 < 0) y0 = 0;
+        let y1 = (by + 2) >> 2; if (y1 > chM1) y1 = chM1;
+        for (let cy = y0; cy <= y1; cy++) {
+          const ro = cy * cw;
+          for (let cx = x0; cx <= x1; cx++) bm[ro + cx] |= bit;
+        }
+      }
+    }
+    if (S.world.neutralCells && S.world.neutralCells.size > 0) {
+      const bit = 1 << 31;
+      for (const idx of S.world.neutralCells) {
+        const bx = idx % cols, by = (idx / cols) | 0;
+        let x0 = (bx - 2) >> 2; if (x0 < 0) x0 = 0;
+        let x1 = (bx + 2) >> 2; if (x1 > cwM1) x1 = cwM1;
+        let y0 = (by - 2) >> 2; if (y0 < 0) y0 = 0;
+        let y1 = (by + 2) >> 2; if (y1 > chM1) y1 = chM1;
+        for (let cy = y0; cy <= y1; cy++) {
+          const ro = cy * cw;
+          for (let cx = x0; cx <= x1; cx++) bm[ro + cx] |= bit;
+        }
+      }
+    }
+    return bm;
+  }
+  S.ensureBlockCoarse = ensureBlockCoarse;
+
   // Returns true if sim coordinate (x, y) is solid for an ant belonging to ownerVal (col.index + 1).
   // User walls and ant-built walls (kind 1) block all ants; gates (kind 2) block only foreign ants.
   function isSolidForAnt(x, y, ownerVal) {
@@ -1368,6 +1420,7 @@
       S.wallFlowDirty = true;
     } else {
       col.blockCells.add(idx);
+      col._colBlockVer = (col._colBlockVer || 0) + 1;
     }
     S.world.blockGrid[idx] = ownerVal;
     S.world.blockKind[idx] = k;
@@ -1431,6 +1484,7 @@
     const demKind = S.world.blockKind[idx];
     col.health = Math.max(0, col.health - S.world.blockHp[idx]);
     col.blockCells.delete(idx);
+    col._colBlockVer = (col._colBlockVer || 0) + 1;
     if (col._tech && (demKind === K_TURRET || demKind === K_WATCH || demKind === K_DECOY || demKind === K_SMOKESTACK || demKind === K_SPORE_EMITTER || demKind === K_HATCHERY)) {
       const ts = col._tech;
       for (let ti = ts.turrets.length - 1; ti >= 0; ti--) if (ts.turrets[ti].idx === idx) ts.turrets.splice(ti, 1);
@@ -1465,6 +1519,7 @@
     }
     if (S.world.blockGrid[idx] === 0 || S.world.blockKind[idx] !== 1) return false;
     col.blockCells.delete(idx);
+    col._colBlockVer = (col._colBlockVer || 0) + 1;
     S.world.blockGrid[idx] = 0;
     S.world.blockKind[idx] = 0;
     S.world.blockHp[idx] = 0;
@@ -2108,6 +2163,7 @@
       }
     }
     col.blockCells.clear();
+    col._colBlockVer = (col._colBlockVer || 0) + 1;
     if (col.tendrilTips) col.tendrilTips.length = 0;
     col.health = 0;
     col.activeBuilder = null;
@@ -2300,6 +2356,7 @@
     for (const comp of detached) {
       for (const idx of comp) {
         col.blockCells.delete(idx);
+    col._colBlockVer = (col._colBlockVer || 0) + 1;
         if (col.tech && col.tech.labCell === idx) col.tech.labCell = null;
       }
       if (col._tech) {
@@ -2364,6 +2421,7 @@
         for (const idx of comp) {
           S.world.blockGrid[idx] = newOwnerVal;
           newCol.blockCells.add(idx);
+          newCol._colBlockVer = (newCol._colBlockVer || 0) + 1;
           const ck = bk[idx];
           if (ck === 3) compHubCount++;
           else if (nts && (ck === K_TRAP || ck === K_TURRET || ck === K_WATCH || ck === K_ONEWAY || ck === K_DECOY || ck === K_SMOKESTACK || ck === K_SPORE_EMITTER || ck === K_HATCHERY)) {
@@ -2422,27 +2480,56 @@
     return spawnedMutants;
   }
   S.checkColonyConnectivity = checkColonyConnectivity;
+  // Reusable scratch buffers for O(cols*rows) exact squared Euclidean Distance Transform
+  const _EDT_INF = 1e9;
+  let _edtRowD2 = null;
+  let _edtRowNx = null;
+  let _edtRowHas = null;
+  let _edtActiveRows = null;
+  let _edtV = null;
+  let _edtZ = null;
+
   function ensureStructCoarse(col) {
     const cols = S.world.cols, rows = S.world.rows;
     const cw = Math.max(1, (cols + 3) >> 2);
     const ch = Math.max(1, (rows + 3) >> 2);
+    const colBlkVer = col._colBlockVer || 0;
     const needRebuild = !col._structCoarse || col._structCoarseW !== cw || col._structCoarseH !== ch ||
-                        col._structCoarseCount !== col.blockCells.size || col._structCoarseVer !== S._blockGridVer;
+                        col._structCoarseCount !== col.blockCells.size || col._structCoarseColVer !== colBlkVer ||
+                        !col._structDist2 || col._structDist2.length !== cols * rows;
     if (!needRebuild) return col._structCoarse;
     if (!col._structCoarse || col._structCoarse.length !== cw * ch) {
       col._structCoarse = new Uint8Array(cw * ch);
     } else {
       col._structCoarse.fill(0);
     }
+    const nCells = cols * rows;
+    if (!col._structDist2 || col._structDist2.length !== nCells) {
+      col._structDist2 = new Uint16Array(nCells);
+      col._structNearCell = new Int32Array(nCells);
+    }
     col._structCoarseW = cw;
     col._structCoarseH = ch;
     col._structCoarseCount = col.blockCells.size;
+    col._structCoarseColVer = colBlkVer;
     col._structCoarseVer = S._blockGridVer;
     const coarse = col._structCoarse;
     let minX = cols, maxX = -1, minY = rows, maxY = -1;
+    if (!_edtRowHas || _edtRowHas.length < rows) {
+      _edtRowHas = new Uint8Array(rows);
+      _edtActiveRows = new Int32Array(rows);
+      _edtV = new Int32Array(rows);
+      _edtZ = new Float64Array(rows + 2);
+    }
+    if (!_edtRowD2 || _edtRowD2.length < nCells) {
+      _edtRowD2 = new Int32Array(nCells);
+      _edtRowNx = new Int32Array(nCells);
+    }
+    _edtRowHas.fill(0, 0, rows);
     for (const idx of col.blockCells) {
       const bx = idx % cols, by = (idx / cols) | 0;
       coarse[(by >> 2) * cw + (bx >> 2)] = 1;
+      _edtRowHas[by] = 1;
       if (bx < minX) minX = bx;
       if (bx > maxX) maxX = bx;
       if (by < minY) minY = by;
@@ -2452,16 +2539,136 @@
     col._structMaxX = maxX;
     col._structMinY = minY;
     col._structMaxY = maxY;
+    const dist2 = col._structDist2;
+    const nearCell = col._structNearCell;
+    if (col.blockCells.size === 0 || maxX < 0) {
+      dist2.fill(65535);
+      nearCell.fill(-1);
+      return coarse;
+    }
+    // Exact 2-pass Squared Euclidean Distance Transform restricted to padded bbox [min-14 .. max+14]
+    const EDT_PAD = 14;
+    const bx0 = minX > EDT_PAD ? minX - EDT_PAD : 0;
+    const bx1 = maxX + EDT_PAD < cols ? maxX + EDT_PAD : cols - 1;
+    const by0 = minY > EDT_PAD ? minY - EDT_PAD : 0;
+    const by1 = maxY + EDT_PAD < rows ? maxY + EDT_PAD : rows - 1;
+    col._structEdtX0 = bx0; col._structEdtX1 = bx1;
+    col._structEdtY0 = by0; col._structEdtY1 = by1;
+    const bg = S.world.blockGrid;
+    const ownerVal = col.index + 1;
+    let nActRows = 0;
+    for (let y = minY; y <= maxY; y++) {
+      if (!_edtRowHas[y]) continue;
+      _edtActiveRows[nActRows++] = y;
+      const ro = y * cols;
+      let lastX = -1;
+      for (let x = bx0; x <= bx1; x++) {
+        if (bg[ro + x] === ownerVal) {
+          lastX = x;
+          _edtRowD2[ro + x] = 0;
+          _edtRowNx[ro + x] = x;
+        } else if (lastX >= 0) {
+          const dx = x - lastX;
+          _edtRowD2[ro + x] = dx * dx;
+          _edtRowNx[ro + x] = lastX;
+        } else {
+          _edtRowD2[ro + x] = _EDT_INF;
+          _edtRowNx[ro + x] = -1;
+        }
+      }
+      let nextX = -1;
+      for (let x = bx1; x >= bx0; x--) {
+        if (bg[ro + x] === ownerVal) {
+          nextX = x;
+        } else if (nextX >= 0) {
+          const dx = nextX - x;
+          const d2 = dx * dx;
+          if (d2 < _edtRowD2[ro + x]) {
+            _edtRowD2[ro + x] = d2;
+            _edtRowNx[ro + x] = nextX;
+          }
+        }
+      }
+    }
+    const v = _edtV, z = _edtZ;
+    for (let x = bx0; x <= bx1; x++) {
+      let k = 0;
+      const q0 = _edtActiveRows[0];
+      v[0] = q0;
+      z[0] = -Infinity;
+      z[1] = Infinity;
+      for (let ai = 1; ai < nActRows; ai++) {
+        const q = _edtActiveRows[ai];
+        const fq = _edtRowD2[q * cols + x];
+        const qq = fq + q * q;
+        while (true) {
+          const vk = v[k];
+          const fvk = _edtRowD2[vk * cols + x];
+          const s = (qq - (fvk + vk * vk)) / (2 * (q - vk));
+          if (s <= z[k]) {
+            k--;
+            if (k < 0) {
+              k = 0;
+              v[0] = q;
+              z[0] = -Infinity;
+              z[1] = Infinity;
+              break;
+            }
+          } else {
+            k++;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = Infinity;
+            break;
+          }
+        }
+      }
+      let j = 0;
+      for (let p = by0; p <= by1; p++) {
+        while (z[j + 1] < p) j++;
+        const qs = v[j];
+        const dp = p - qs;
+        const d2 = dp * dp + _edtRowD2[qs * cols + x];
+        const dst = p * cols + x;
+        dist2[dst] = d2 < 65535 ? d2 : 65535;
+        nearCell[dst] = qs * cols + _edtRowNx[qs * cols + x];
+      }
+    }
     return coarse;
   }
   S.ensureStructCoarse = ensureStructCoarse;
 
+  const _SQRT_HALF_PAD = 0.707107; // > sqrt(0.5^2 + 0.5^2) = max dist from any point in cell to cell center
+
   function hasOwnStructureWithin(col, x, y, radius) {
     if (!col || !S.world.blockGrid || col.blockCells.size === 0) return false;
-    const coarse = ensureStructCoarse(col);
+    const cols = S.world.cols, rows = S.world.rows;
+    let coarse = col._structCoarse;
+    if (!coarse || col._structCoarseColVer !== (col._colBlockVer || 0) ||
+        col._structCoarseCount !== col.blockCells.size || !col._structDist2 || col._structDist2.length !== cols * rows) {
+      coarse = ensureStructCoarse(col);
+    }
     if (x + radius < col._structMinX || x - radius > col._structMaxX + 1 ||
         y + radius < col._structMinY || y - radius > col._structMaxY + 1) return false;
-    const cols = S.world.cols, rows = S.world.rows;
+    const r2 = radius * radius;
+    // O(1) exact Euclidean distance-field fast path (within padded EDT bbox)
+    if (x >= 0 && x < cols && y >= 0 && y < rows) {
+      const xi = x | 0, yi = y | 0;
+      if (xi >= col._structEdtX0 && xi <= col._structEdtX1 && yi >= col._structEdtY0 && yi <= col._structEdtY1) {
+        const idx = yi * cols + xi;
+        const cellD2 = col._structDist2[idx];
+        const outerR = radius + _SQRT_HALF_PAD;
+        if (cellD2 > outerR * outerR) return false;
+        const innerR = radius - _SQRT_HALF_PAD;
+        if (innerR >= 0 && cellD2 <= innerR * innerR) return true;
+        const nIdx = col._structNearCell[idx];
+        if (nIdx >= 0) {
+          const ndx = (nIdx % cols + 0.5) - x;
+          const ndy = (((nIdx / cols) | 0) + 0.5) - y;
+          if (ndx * ndx + ndy * ndy <= r2) return true;
+        }
+      }
+    }
     const cw = col._structCoarseW, ch = col._structCoarseH;
     const cx0 = Math.max(0, Math.floor(x - radius) >> 2);
     const cx1 = Math.min(cw - 1, Math.floor(x + radius) >> 2);
@@ -2477,7 +2684,6 @@
     if (!anyCoarse) return false;
     const bg = S.world.blockGrid;
     const ownerVal = col.index + 1;
-    const r2 = radius * radius;
     const x0 = Math.max(0, Math.floor(x - radius));
     const x1 = Math.min(cols - 1, Math.ceil(x + radius));
     const y0 = Math.max(0, Math.floor(y - radius));
@@ -2966,18 +3172,21 @@
           undefined,
           'archer'
         ));
+        if (S.noteRoleCountDelta) S.noteRoleCountDelta(col, 'archer', 1);
         S.noteColonyBirth(col);
       } else if (col.foodBank >= S.CFG.sim.foodPerAnt + buildReserve) {
         col.foodBank -= S.CFG.sim.foodPerAnt;
         col.spawned++;
-        col.ants.push(S.makeAnt(
+        const spawnedAnt = S.makeAnt(
           col,
           hx + (Math.random() - 0.5) * 3,
           hy + (Math.random() - 0.5) * 3,
           (col.spawned & 1) ? 1 : -1,
           undefined,
           S.pickSpawnRole(col, false)
-        ));
+        );
+        col.ants.push(spawnedAnt);
+        if (S.noteRoleCountDelta) S.noteRoleCountDelta(col, spawnedAnt.role, 1);
         S.noteColonyBirth(col);
       }
     }
@@ -3320,6 +3529,7 @@
         const ownerVal = bestCi + 1;
         bgW[idx] = ownerVal;
         colC.blockCells.add(idx);
+        colC._colBlockVer = (colC._colBlockVer || 0) + 1;
         const maxHp = Math.max(1, S.CFG.sim.blockHp || 40);
         S.world.blockHp[idx] = Math.max(S.world.blockHp[idx] || 0, maxHp * 0.6);
         S.world.blockSmokeTime[idx] = 0;
@@ -3962,36 +4172,45 @@
         t.scanT -= dt;
         if (t.scanT > 0) continue;
         t.scanT = tick;
-        // Coarse enemy pre-filter via the war spatial hash when available.
+        // Coarse enemy pre-filter via the 2x2 packed CSR spatial hash when available.
         let enemyFound = null;
-        if (S.warHead && S.warBucketColMask && S.colonies.length >= 2) {
-          const gw = S.warGridW, gh = S.warGridH;
-          const searchCells = Math.max(1, Math.ceil(range / S.WAR_CELL));
-          const cx = Math.max(0, Math.min(gw - 1, (t.x / S.WAR_CELL) | 0));
-          const cy = Math.max(0, Math.min(gh - 1, (t.y / S.WAR_CELL) | 0));
-          const colBit = col.index < 31 ? (1 << col.index) : 0;
-          const enemyMask = col.index < 31 ? ~colBit : -1;
-          const x0 = Math.max(0, cx - searchCells), x1 = Math.min(gw - 1, cx + searchCells);
-          const y0 = Math.max(0, cy - searchCells), y1 = Math.min(gh - 1, cy + searchCells);
-          for (let by = y0; by <= y1 && !enemyFound; by++) {
-            const rowOff = by * gw;
-            for (let bx = x0; bx <= x1 && !enemyFound; bx++) {
-              if ((S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-              for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
-                const eci = S.warCol[j];
-                if (eci === col.index) continue;
-                const ecol = S.colonies[eci];
-                if (!ecol || S.areColoniesAllied(col, ecol)) continue;
-                const eAnt = S.warAntRef[j];
-                if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
-                const dx = S.warX[j] - t.x, dy = S.warY[j] - t.y;
-                if (dx * dx + dy * dy <= range2) { enemyFound = eAnt; break; }
+        if (S.CFG.sim.warEnabled && S.warPackW > 0 && S.warPackH > 0 && S.warCount > 0 && S.colonies.length >= 2) {
+          const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+          const invP = 1 / S.WAR_PACK_CELL;
+          const pr = Math.max(1, Math.ceil(range * invP));
+          let pcx = (t.x * invP) | 0; if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+          let pcy = (t.y * invP) | 0; if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+          const ci = col.index;
+          const alliedMask = ci < 31 ? S.warAlliedMask[ci] : 0;
+          const enemyMask = ci < 31 ? ~((1 << ci) | alliedMask) : -1;
+          const px0 = pcx > pr ? pcx - pr : 0, px1 = pcx + pr < pwM1 ? pcx + pr : pwM1;
+          const py0 = pcy > pr ? pcy - pr : 0, py1 = pcy + pr < phM1 ? pcy + pr : phM1;
+          const warCellMask = S.warCellMask, warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+          const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+          const warPackX = S.warPackX, warPackY = S.warPackY, warPackWi = S.warPackWi, warAlive = S.warAlive;
+          for (let py = py0; py <= py1 && !enemyFound; py++) {
+            const pRow = py * pw;
+            for (let px = px0; px <= px1 && !enemyFound; px++) {
+              const c = pRow + px;
+              if ((warCellMask[c] & enemyMask) === 0) continue;
+              for (let r = warCellRunStart[c], rEnd = warCellRunEnd[c]; r < rEnd && !enemyFound; r++) {
+                const eci = warRunCol[r];
+                if (eci === ci) continue;
+                if (eci < 31 ? (((alliedMask >>> eci) & 1) !== 0) : S.areColoniesAllied(col, S.colonies[eci])) continue;
+                for (let k = warRunStart[r], kEnd = warRunEnd[r]; k < kEnd; k++) {
+                  const wIdx = warPackWi[k];
+                  if (!warAlive[wIdx]) continue;
+                  const dx = warPackX[k] - t.x, dy = warPackY[k] - t.y;
+                  if (dx * dx + dy * dy <= range2) {
+                    const eAnt = S.warAntRef[wIdx];
+                    if (eAnt && !eAnt._dead && eAnt.hp > 0) { enemyFound = eAnt; break; }
+                  }
+                }
               }
             }
           }
-        }
-        if (!enemyFound) {
-          // Direct scan fallback (no war hash yet / small colony counts).
+        } else {
+          // Direct scan fallback only when war hash is unavailable.
           for (const other of S.colonies) {
             if (other.id === col.id) continue;
             if (S.areColoniesAllied(col, other)) continue;
@@ -4371,6 +4590,7 @@
             }
             if (col.tech && col.tech.labCell === idx) col.tech.labCell = null;
             col.blockCells.delete(idx);
+    col._colBlockVer = (col._colBlockVer || 0) + 1;
             S.world.blockGrid[idx] = 0;
             bk[idx] = 0;
             S.world.blockHp[idx] = 0;

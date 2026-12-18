@@ -222,8 +222,140 @@
     _smokeCacheAmp = S.CFG.waveAmplitude;
     _smokeCacheW = size.w;
     _smokeCacheH = size.h;
+    _smokeCacheEpoch++;
   }
   S.updateSmokeCache = updateSmokeCache;
+
+  // Baked per-sim-cell smoke + ink + erase + userWall + antWall Float32Array.
+  // Eliminates repeated bilinear interpolation + 10+ branch checks in the ant hot loop.
+  let _smokeCacheEpoch = 0;
+  let _bakedSmoke = null;
+  let _bakedCols = 0, _bakedRows = 0;
+  let _bakedEpoch = -1, _bakedBlockVer = -1;
+  let _bakedHadWalls = false, _bakedWallDirty = false;
+  S._bakedSmoke = null;
+
+  function ensureBakedSmoke() {
+    const cols = world.cols, rows = world.rows;
+    const nCells = cols * rows;
+    if (nCells <= 0) return null;
+    const needDynamic = !!(S.hasInk || S.hasErase || S.wallDirty);
+    const blkVer = S._blockGridVer || 0;
+    if (!needDynamic && _bakedSmoke && _bakedCols === cols && _bakedRows === rows &&
+        _bakedEpoch === _smokeCacheEpoch && _bakedBlockVer === blkVer && _bakedHadWalls === !!S.hasWalls) {
+      return _bakedSmoke;
+    }
+    if (!_bakedSmoke || _bakedSmoke.length !== nCells) {
+      _bakedSmoke = new Float32Array(nCells);
+      S._bakedSmoke = _bakedSmoke;
+    }
+    _bakedCols = cols;
+    _bakedRows = rows;
+    _bakedEpoch = _smokeCacheEpoch;
+    _bakedBlockVer = blkVer;
+    _bakedHadWalls = !!S.hasWalls;
+
+    const sCols = world.smokeCols;
+    const invStride = world.invSmokeStride;
+    const sColsM1 = world.smokeColsM1;
+    const sRowsM1 = world.smokeRowsM1;
+    const sGrid = world.smokeGrid;
+    const hasAntWalls = S.antWallCount > 0;
+    const bg = hasAntWalls ? world.blockGrid : null;
+    const bk = hasAntWalls ? world.blockKind : null;
+    const hasInk = !!S.hasInk;
+    const hasErase = !!S.hasErase;
+    const hasWalls = !!S.hasWalls;
+    const inkGain = S.CFG.drawSmokeGain;
+    const inkScaleX = S._inkSimScaleX, inkOffX = S._inkSimOffX;
+    const inkScaleY = S._inkSimScaleY, inkOffY = S._inkSimOffY;
+
+    const threshNow = S.CFG.sim.obstacleThreshold;
+    const scW = (cols + 3) >> 2, scH = (rows + 3) >> 2;
+    if (!S._smokeCoarse || S._smokeCoarse.length !== scW * scH) {
+      S._smokeCoarse = new Uint8Array(scW * scH);
+    } else {
+      S._smokeCoarse.fill(0);
+    }
+    S._smokeCoarseW = scW; S._smokeCoarseH = scH;
+    S._smokeCoarseThresh = threshNow;
+    const smokeCoarse = S._smokeCoarse;
+
+    for (let yi = 0; yi < rows; yi++) {
+      let gy = (yi + 0.5) * invStride;
+      if (gy > sRowsM1) gy = sRowsM1;
+      const y0 = gy | 0;
+      const ty = gy - y0;
+      const sRow0 = y0 * sCols;
+      const sRow1 = sRow0 + sCols;
+      const rowOff = yi * cols;
+      const scRow = (yi >> 2) * scW;
+      const yCenter = yi + 0.5;
+      const inInkY = hasInk && yCenter >= S._inkSimY0 && yCenter <= S._inkSimY1;
+      const inWallY = hasWalls && yCenter >= S._wallSimY0 && yCenter <= S._wallSimY1;
+      const inkV = (inInkY || hasErase) ? (yCenter * inkScaleY + inkOffY) : 0;
+      const inInkV = inInkY && inkV >= S._inkV0 && inkV <= S._inkV1;
+      for (let xi = 0; xi < cols; xi++) {
+        const idx = rowOff + xi;
+        if (hasAntWalls && bk[idx] === 1) {
+          if (bg[idx] !== 0) {
+            _bakedSmoke[idx] = 2.0;
+            if (2.0 > threshNow) smokeCoarse[scRow + (xi >> 2)] = 1;
+            continue;
+          }
+        }
+        let gx = (xi + 0.5) * invStride;
+        if (gx > sColsM1) gx = sColsM1;
+        const x0 = gx | 0;
+        const tx = gx - x0;
+        const g00 = sGrid[sRow0 + x0];
+        const a = g00 + (sGrid[sRow0 + x0 + 1] - g00) * tx;
+        const g10 = sGrid[sRow1 + x0];
+        const b = g10 + (sGrid[sRow1 + x0 + 1] - g10) * tx;
+        let v = a + (b - a) * ty;
+        if (hasAntWalls && bk[idx] === 1 && bg[idx] === 0) {
+          v += 10.0;
+        }
+        if (inInkV) {
+          const xCenter = xi + 0.5;
+          if (xCenter >= S._inkSimX0 && xCenter <= S._inkSimX1) {
+            const inkU = xCenter * inkScaleX + inkOffX;
+            if (inkU >= S._inkU0 && inkU <= S._inkU1) {
+              v += S.sampleInkUv(inkU, inkV) * inkGain;
+            }
+          }
+        }
+        if (hasErase) {
+          const inkU = (xi + 0.5) * inkScaleX + inkOffX;
+          v *= (1 - S.sampleEraseUv(inkU, inkV));
+        }
+        if (inWallY) {
+          const xCenter = xi + 0.5;
+          if (xCenter >= S._wallSimX0 && xCenter <= S._wallSimX1 && S.wallAtSim(xCenter, yCenter)) {
+            v += 10.0;
+          }
+        }
+        _bakedSmoke[idx] = v;
+        if (v > threshNow) smokeCoarse[scRow + (xi >> 2)] = 1;
+      }
+    }
+    // Set bit 2 on any 4x4 cell whose 3x3 4x4-neighborhood has bit 1 (covers antenna senseDist <= 4 cells)
+    const scWM1 = scW - 1, scHM1 = scH - 1;
+    for (let cy = 0; cy < scH; cy++) {
+      const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < scHM1 ? cy + 1 : scHM1;
+      const rowC = cy * scW;
+      for (let cx = 0; cx < scW; cx++) {
+        if ((smokeCoarse[rowC + cx] & 1) === 0) continue;
+        const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < scWM1 ? cx + 1 : scWM1;
+        for (let ny = y0; ny <= y1; ny++) {
+          const nr = ny * scW;
+          for (let nx = x0; nx <= x1; nx++) smokeCoarse[nr + nx] |= 2;
+        }
+      }
+    }
+    return _bakedSmoke;
+  }
+  S.ensureBakedSmoke = ensureBakedSmoke;
 
   // Bilinear sample of cached CPU smoke pattern at sim coordinates (x, y).
   // Adds the click-injected smoke layer so ants treat injected puffs as walls too.
@@ -322,6 +454,10 @@
   }
   S.mutateColonyColor = mutateColonyColor;
 
+  const COLONY_PROTO = {
+    get pherReturn() { return this.pher; }
+  };
+
   function createColony(spec, index, skipSeed = false, genomeInherit = null, parentId = null, gen = 0) {
     const cols = world.cols, rows = world.rows;
     const nx = S.clampNum(spec.nest.fx * cols, 2, Math.max(2, cols - 3));
@@ -329,6 +465,7 @@
     const resolvedName = uniqueColonyName(spec.color);
     spec.name = resolvedName;
     const col = {
+      __proto__: COLONY_PROTO,
       id: nextColonyId++,
       index,
       name: resolvedName,
@@ -338,7 +475,6 @@
       tmp: new Float32Array(cols * rows),
       _retBox: new Int32Array([cols, -1, rows, -1]),
       _retTmpBox: new Int32Array([cols, -1, rows, -1]),
-      get pherReturn() { return this.pher; },
       pherExit: new Float32Array(cols * rows),
       tmpExit: new Float32Array(cols * rows),
       _exBox: new Int32Array([cols, -1, rows, -1]),
@@ -422,6 +558,96 @@
       activeFarmBuilder: null,
       farmsWithered: 0,
       farmsDestroyed: 0,
+      starveTimer: 0,
+      _rqLastN: -1,
+      _rqMaxS: 0,
+      _rqMaxH: 0,
+      _rqMaxA: 0,
+      _rqGuardMax: 0,
+      _rqValid: false,
+      _intruders: null,
+      _defendEnemyStructs: null,
+      _hasRing: false,
+      _defendR: 10,
+      _defendR2: 100,
+      _structDist2: null,
+      _structNearCell: null,
+      _structCoarseColVer: -1,
+      _structCoarseVer: -1,
+      _structMinX: 0,
+      _structMaxX: -1,
+      _structMinY: 0,
+      _structMaxY: -1,
+      _structEdtX0: 0,
+      _structEdtX1: -1,
+      _structEdtY0: 0,
+      _structEdtY1: -1,
+      _colBlockVer: 0,
+      _soldiers: [],
+      _archers: [],
+      _guards: [],
+      _roleListsTick: -1,
+      _cntRoleTick: -1,
+      _cntRoleLen: -1,
+      _cntSoldiers: 0,
+      _cntArchers: 0,
+      _cntHealers: 0,
+      _cntTechUnits: 0,
+      _auraActive: false,
+      _threatBins: null,
+      _threatBinTotal: 0,
+      _threatenedFarms: null,
+      _defUnderFireDmg: 0,
+      _defTurretKills: 0,
+      _nestThreatened: false,
+      _hubPtsCount: -1,
+      _hubPtsCols: -1,
+      _hubPtsVer: -1,
+      _aggroEnemies: null,
+      _adjacentSiegeTarget: null,
+      _raidMortarT: 0,
+      _raidReadiness: null,
+      _raidTargetCol: null,
+      _alPeakMinX: 0,
+      _alPeakMaxX: -1,
+      _alPeakMinY: 0,
+      _alPeakMaxY: -1,
+      _pheroTrailTech: false,
+      _bossHunterTech: false,
+      _smokeSeeActive: false,
+      _smokeGeneActive: false,
+      _smokeSearchActive: false,
+      _navHubs: null,
+      _navGates: null,
+      _liveGatePts: null,
+      _renderHubPts: null,
+      _renderHubVer: -1,
+      _renderHubCols: -1,
+      _hasLiveGate: false,
+      _ringOwnCount: 0,
+      _navBlockCount: -1,
+      _navCols: -1,
+      _navVer: -1,
+      _navHomeX: 0,
+      _navHomeY: 0,
+      _navAntGateCount: -1,
+      _navAntWallCount: -1,
+      _gateMinX: 0,
+      _gateMaxX: -1,
+      _gateMinY: 0,
+      _gateMaxY: -1,
+      _wallRingKey: '',
+      _wallRing: null,
+      _tech: null,
+      _lastNestAttackerId: 0,
+      _lastNestAttackerAt: -999,
+      _rgbKey: '',
+      _rgbLinear: null,
+      _killVs: new Map(),
+      _raidAnnounced: new Map(),
+      _wiStart: 0,
+      _wiEnd: 0,
+      _alarmPeakPool: [],
       ants: []
     };
     S.initColonyGenome(col, genomeInherit, parentId, gen);
@@ -706,7 +932,7 @@
 
       if (oldBlockGrid) {
         const prevCounts = colonies.map((c) => c.blockCells.size);
-        for (const col of colonies) col.blockCells.clear();
+        for (const col of colonies) { col.blockCells.clear(); col._colBlockVer = (col._colBlockVer || 0) + 1; }
         if (world.neutralCells) world.neutralCells.clear();
         for (let y = 0; y < copyRows; y++) {
           const dstOff = y * newCols;
@@ -721,6 +947,7 @@
               newBlockHp[dstIdx] = oldBlockHp[srcOff + x];
               newBlockSmoke[dstIdx] = oldBlockSmoke[srcOff + x];
               colonies[owner - 1].blockCells.add(dstIdx);
+              colonies[owner - 1]._colBlockVer = (colonies[owner - 1]._colBlockVer || 0) + 1;
             } else if (owner === 0 && (oldKind === 1 || oldKind === 2)) {
               const dstIdx = dstOff + x;
               newBlockGrid[dstIdx] = 0;
@@ -949,14 +1176,11 @@
 
   // Exact active-bounding-box 4-neighbor diffusion for localized pheromone grids (alarm & help).
   function diffusePherBBox(src, dst, srcBox, dstBox, cols, rows, evap, diff, dt) {
-    // Clear previous active region of dst so cells outside expanded srcBox stay exact 0
-    if (dstBox[1] >= dstBox[0]) {
-      const ox0 = dstBox[0], ox1 = dstBox[1] + 1, oy0 = dstBox[2], oy1 = dstBox[3];
-      for (let y = oy0; y <= oy1; y++) {
-        dst.fill(0, y * cols + ox0, y * cols + ox1);
-      }
-    }
     if (srcBox[1] < srcBox[0]) {
+      if (dstBox[1] >= dstBox[0]) {
+        const ox0 = dstBox[0], ox1 = dstBox[1] + 1, oy0 = dstBox[2], oy1 = dstBox[3];
+        for (let y = oy0; y <= oy1; y++) dst.fill(0, y * cols + ox0, y * cols + ox1);
+      }
       dstBox[0] = cols; dstBox[1] = -1; dstBox[2] = rows; dstBox[3] = -1;
       return 0;
     }
@@ -965,6 +1189,19 @@
     const ex1 = srcBox[1] < colsM1 ? srcBox[1] + 1 : colsM1;
     const ey0 = srcBox[2] > 0 ? srcBox[2] - 1 : 0;
     const ey1 = srcBox[3] < rowsM1 ? srcBox[3] + 1 : rowsM1;
+    // Clear ONLY strips of previous dstBox that lie OUTSIDE [ex0..ex1, ey0..ey1]; interior writes 0 inline (1 pass, not 2!)
+    if (dstBox[1] >= dstBox[0]) {
+      const ox0 = dstBox[0], ox1 = dstBox[1], oy0 = dstBox[2], oy1 = dstBox[3];
+      for (let y = oy0; y <= oy1; y++) {
+        const ro = y * cols;
+        if (y < ey0 || y > ey1) {
+          dst.fill(0, ro + ox0, ro + ox1 + 1);
+        } else {
+          if (ox0 < ex0) dst.fill(0, ro + ox0, ro + (ox1 + 1 < ex0 ? ox1 + 1 : ex0));
+          if (ox1 > ex1) dst.fill(0, ro + (ox0 > ex1 + 1 ? ox0 : ex1 + 1), ro + ox1 + 1);
+        }
+      }
+    }
     const keep = Math.exp(-Math.max(0, evap) * dt);
     const mixAmt = S.clampNum(diff * dt * 4, 0, 0.9);
     const invMixKeep = (1 - mixAmt) * keep;
@@ -980,21 +1217,24 @@
       const rowOff = y * cols;
       const rowU = rowOff - cols;
       const rowD = rowOff + cols;
-      let rowAny = false;
+      let rFirst = -1, rLast = -1;
       for (let x = ix0; x <= ix1; x++) {
         const i = rowOff + x;
         const v = src[i] * invMixKeep + (src[i - 1] + src[i + 1] + src[rowU + x] + src[rowD + x]) * mixKeep4;
         if (v > 1e-4) {
           dst[i] = v;
           if (v > maxVal) maxVal = v;
-          if (x < nx0) nx0 = x;
-          if (x > nx1) nx1 = x;
-          rowAny = true;
+          if (rFirst === -1) rFirst = x;
+          rLast = x;
+        } else {
+          dst[i] = 0;
         }
       }
-      if (rowAny) {
+      if (rFirst !== -1) {
+        if (rFirst < nx0) nx0 = rFirst;
+        if (rLast > nx1) nx1 = rLast;
         if (y < ny0) ny0 = y;
-        if (y > ny1) ny1 = y;
+        ny1 = y;
       }
     }
 
@@ -1011,6 +1251,8 @@
           if (x > nx1) nx1 = x;
           if (0 < ny0) ny0 = 0;
           if (0 > ny1) ny1 = 0;
+        } else {
+          dst[x] = 0;
         }
       }
     }
@@ -1028,6 +1270,8 @@
           if (x > nx1) nx1 = x;
           if (rowsM1 < ny0) ny0 = rowsM1;
           if (rowsM1 > ny1) ny1 = rowsM1;
+        } else {
+          dst[iB] = 0;
         }
       }
     }
@@ -1041,6 +1285,8 @@
           if (0 > nx1) nx1 = 0;
           if (y < ny0) ny0 = y;
           if (y > ny1) ny1 = y;
+        } else {
+          dst[iL] = 0;
         }
       }
     }
@@ -1054,6 +1300,8 @@
           if (colsM1 > nx1) nx1 = colsM1;
           if (y < ny0) ny0 = y;
           if (y > ny1) ny1 = y;
+        } else {
+          dst[iR] = 0;
         }
       }
     }
@@ -1231,7 +1479,40 @@
     _crossForeign = fVal > 0.01 ? fVal * invScale : 0;
   }
 
-  // Exact foreign-trail-avoidance sampler using colMask O(1) skip:
+  // Per-colony-substep stamp cache for sampleForeignForAvoid (zero-fill O(1) reset, stable state container so S never mutates)
+  let _fAvoidStampArr = null;
+  let _fAvoidVal = null;
+  let _fAvoidOwn = null;
+  let _fAvoidStamp = 0;
+  let _fAvoidCol = null;
+  let _fAvoidLen = 0;
+  const _fAvoidState = { arr: null, val: null, own: null, stamp: 0, col: null, len: 0 };
+  S._fAvoidState = _fAvoidState;
+  function resetForeignAvoidCache(col, cols, rows) {
+    const n = cols * rows;
+    if (!_fAvoidStampArr || _fAvoidLen !== n) {
+      _fAvoidStampArr = new Uint32Array(n);
+      _fAvoidVal = new Float32Array(n);
+      _fAvoidOwn = new Float32Array(n);
+      _fAvoidLen = n;
+      _fAvoidStamp = 0;
+      _fAvoidState.arr = _fAvoidStampArr;
+      _fAvoidState.val = _fAvoidVal;
+      _fAvoidState.own = _fAvoidOwn;
+      _fAvoidState.len = n;
+    }
+    _fAvoidStamp++;
+    if (_fAvoidStamp >= 0xFFFFFFFE) {
+      _fAvoidStampArr.fill(0);
+      _fAvoidStamp = 1;
+    }
+    _fAvoidCol = col;
+    _fAvoidState.stamp = _fAvoidStamp;
+    _fAvoidState.col = col;
+  }
+  S.resetForeignAvoidCache = resetForeignAvoidCache;
+
+  // Exact foreign-trail-avoidance sampler using colMask O(1) skip + per-substep cell stamp cache:
   // When no foreign colony has pheromone at any of the 5 cross taps, _crossForeign is guaranteed 0
   // (skipping all 25 Float32Array reads); when no own pheromone is present, reads only totalDensity.
   function sampleForeignForAvoid(col, cols, rows, x, y, invScale, ownBit, foreignMask) {
@@ -1241,22 +1522,32 @@
     if (xi < 0) xi = 0; else if (xi >= cols) xi = cols - 1;
     let yi = y | 0;
     if (yi < 0) yi = 0; else if (yi >= rows) yi = rows - 1;
+    const rC = yi * cols;
+    const i0 = rC + xi;
+    const useCache = (_fAvoidCol === col && _fAvoidLen === cols * rows);
+    if (useCache && _fAvoidStampArr[i0] === _fAvoidStamp) {
+      S._crossOwn = _fAvoidOwn[i0];
+      const v = _fAvoidVal[i0];
+      _crossForeign = v;
+      return v;
+    }
     const xm = xi >= 2 ? xi - 2 : 0;
     const xp = xi + 2 < cols ? xi + 2 : cols - 1;
     const ym = yi >= 2 ? yi - 2 : 0;
     const yp = yi + 2 < rows ? yi + 2 : rows - 1;
-    const rC = yi * cols;
-    const i0 = rC + xi, i1 = rC + xm, i2 = rC + xp, i3 = ym * cols + xi, i4 = yp * cols + xi;
+    const i1 = rC + xm, i2 = rC + xp, i3 = ym * cols + xi, i4 = yp * cols + xi;
     const mask = pm.colMask;
     const uMask = mask[i0] | mask[i1] | mask[i2] | mask[i3] | mask[i4];
     if ((uMask & foreignMask) === 0) {
       S._crossOwn = 0; _crossForeign = 0;
+      if (useCache) { _fAvoidStampArr[i0] = _fAvoidStamp; _fAvoidVal[i0] = 0; _fAvoidOwn[i0] = 0; }
       return 0;
     }
     const tot = pm.totalDensity;
     const t0 = tot[i0], t1 = tot[i1], t2 = tot[i2], t3 = tot[i3], t4 = tot[i4];
     if (t0 <= 0.01 && t1 <= 0.01 && t2 <= 0.01 && t3 <= 0.01 && t4 <= 0.01) {
       S._crossOwn = 0; _crossForeign = 0;
+      if (useCache) { _fAvoidStampArr[i0] = _fAvoidStamp; _fAvoidVal[i0] = 0; _fAvoidOwn[i0] = 0; }
       return 0;
     }
     if ((uMask & ownBit) === 0) {
@@ -1269,6 +1560,7 @@
       const fVal = (t0 * 2.0 + t1 + t2 + t3 + t4) * 0.1 + fMax * 0.4;
       const res = fVal > 0.01 ? fVal * invScale : 0;
       _crossForeign = res;
+      if (useCache) { _fAvoidStampArr[i0] = _fAvoidStamp; _fAvoidVal[i0] = res; _fAvoidOwn[i0] = 0; }
       return res;
     }
     const pR = col.pher;
@@ -1291,7 +1583,8 @@
     if (o3 > oMax) oMax = o3;
     if (o4 > oMax) oMax = o4;
     const oVal = (o0 * 2.0 + o1 + o2 + o3 + o4) * 0.1 + oMax * 0.4;
-    S._crossOwn = oVal > 0.01 ? oVal * invScale : 0;
+    const ownRes = oVal > 0.01 ? oVal * invScale : 0;
+    S._crossOwn = ownRes;
 
     let f0 = t0 - o0; if (f0 < 0) f0 = 0;
     let f1 = t1 - o1; if (f1 < 0) f1 = 0;
@@ -1306,6 +1599,7 @@
     const fVal = (f0 * 2.0 + f1 + f2 + f3 + f4) * 0.1 + fMax * 0.4;
     const res = fVal > 0.01 ? fVal * invScale : 0;
     _crossForeign = res;
+    if (useCache) { _fAvoidStampArr[i0] = _fAvoidStamp; _fAvoidVal[i0] = res; _fAvoidOwn[i0] = ownRes; }
     return res;
   }
   S.sampleForeignForAvoid = sampleForeignForAvoid;
@@ -1681,7 +1975,8 @@
       } else {
         const alGrid = col.pherAlarm;
         const ab = col._alBox;
-        const peaks = [];
+        const pool = col._alarmPeakPool || (col._alarmPeakPool = []);
+        let pCount = 0;
         const byStart = 1 + (Math.max(0, ab[2] - 1) & ~3);
         const byLim = Math.min(rows - 1, ab[3] + 1);
         const bxStart = 1 + (Math.max(0, ab[0] - 1) & ~3);
@@ -1701,7 +1996,10 @@
             }
             if (bestV > 6.0) {
               const px = bestX + 0.5, py = bestY + 0.5;
-              peaks.push({ x: px, y: py, v: bestV });
+              let pk = pool[pCount];
+              if (!pk) { pk = { x: px, y: py, v: bestV }; pool[pCount] = pk; }
+              else { pk.x = px; pk.y = py; pk.v = bestV; }
+              pCount++;
               if (px < pMinX) pMinX = px;
               if (px > pMaxX) pMaxX = px;
               if (py < pMinY) pMinY = py;
@@ -1709,19 +2007,21 @@
             }
           }
         }
-        if (peaks.length > 16) {
-          peaks.sort((a, b) => b.v - a.v);
-          peaks.length = 16;
+        pool.length = pCount;
+        if (pCount > 16) {
+          pool.sort((a, b) => b.v - a.v);
+          pool.length = 16;
+          pCount = 16;
           pMinX = 1e9; pMaxX = -1e9; pMinY = 1e9; pMaxY = -1e9;
           for (let k = 0; k < 16; k++) {
-            const pk = peaks[k];
+            const pk = pool[k];
             if (pk.x < pMinX) pMinX = pk.x;
             if (pk.x > pMaxX) pMaxX = pk.x;
             if (pk.y < pMinY) pMinY = pk.y;
             if (pk.y > pMaxY) pMaxY = pk.y;
           }
         }
-        col._alarmCells = peaks.length > 0 ? peaks : null;
+        col._alarmCells = pCount > 0 ? pool : null;
         col._alPeakMinX = pMinX - 4.0;
         col._alPeakMaxX = pMaxX + 4.0;
         col._alPeakMinY = pMinY - 4.0;
@@ -1816,6 +2116,7 @@
 
     for (const idx of oldHomeCells) {
       col.blockCells.delete(idx);
+      col._colBlockVer = (col._colBlockVer || 0) + 1;
       bg[idx] = 0;
       bk[idx] = 0;
       world.blockHp[idx] = 0;

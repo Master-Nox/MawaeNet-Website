@@ -18,18 +18,26 @@
     if (scaledDt > maxChunk) {
       const chunks = Math.min(24, Math.ceil(scaledDt / maxChunk));
       const chunkDt = scaledDt / chunks;
+      // At high simSpeed (chunks >= 4), batch pheromone diffusion across 2 chunks (exact exponential decay, mixAmt well below 0.9)
+      const batchPher = chunks >= 4;
+      let accPherDt = 0;
       for (let c = 0; c < chunks; c++) {
-        stepSimScaled(chunkDt, c === 0, c === chunks - 1);
+        accPherDt += chunkDt;
+        const doPher = !batchPher || (c & 1) === 1 || c === chunks - 1;
+        stepSimScaled(chunkDt, c === 0, c === chunks - 1, doPher ? accPherDt : 0, batchPher ? (c & 1) : -1);
+        if (doPher) accPherDt = 0;
       }
       S._perf.stepSimMs += performance.now() - _tStep0;
       return;
     }
-    stepSimScaled(scaledDt, true, true);
+    stepSimScaled(scaledDt, true, true, scaledDt, -1);
     S._perf.stepSimMs += performance.now() - _tStep0;
   }
   S.stepSim = stepSim;
 
-  function stepSimScaled(dt, isFirstChunk, isLastChunk) {
+  function stepSimScaled(dt, isFirstChunk, isLastChunk, pherDt, idleParity) {
+    if (pherDt === undefined) pherDt = dt;
+    if (idleParity === undefined) idleParity = -1;
     _simStepStamp++;
     S.refreshSimCoordCache();
     S.ensureSolidCoarse();
@@ -106,9 +114,9 @@
           const atkId = parseInt(k.slice(pfx.length), 10);
           const atk = S.colonies.find((c) => c.id === atkId);
           if (!atk || atk.ants.length === 0) continue;
-          const key = '_killVs_' + atkId;
-          if (S.worldSimTime - (col[key] || -999) < 60.0) continue;
-          col[key] = S.worldSimTime;
+          if (!col._killVs) col._killVs = new Map();
+          if (S.worldSimTime - (col._killVs.get(atkId) ?? -999) < 60.0) continue;
+          col._killVs.set(atkId, S.worldSimTime);
           S.pushLiveEvent(col.name + ' destroyed ' + atk.name, S.colColorOf(atk), 'war');
         }
       }
@@ -118,13 +126,13 @@
     const _tWar0 = performance.now();
     if (warOn && S.colonies.length >= 2) {
       const wi = S.stepWarHashAndMasks(cols, rows);
-      S.stepWarIntrusionAndContention(dt, cols, rows, wi);
-      structDmgMap = S.stepWarClusterAndCombat(dt, cols, rows, wi, maxAntHp, hpRegen, engR, engR2);
+      if (pherDt > 0) S.stepWarIntrusionAndContention(pherDt, cols, rows, wi);
+      structDmgMap = S.stepWarClusterAndCombat(dt, cols, rows, wi, maxAntHp, hpRegen, engR, engR2, pherDt > 0);
       if (typeof S.stepSmokeBlight === 'function') S.stepSmokeBlight(dt);
     } else {
       S.stepWarSingleColonyRegen(dt, maxAntHp, hpRegen);
     }
-    structDmgMap = S.stepWarTargeting(dt, cols, rows, warOn, engR, chaseTimeout, targetCooldown, maxAntHp, structDmgMap);
+    structDmgMap = S.stepWarTargeting(dt, cols, rows, warOn, engR, chaseTimeout, targetCooldown, maxAntHp, structDmgMap, idleParity);
     structDmgMap = S.stepBossSpiderAndAlliances(dt, cols, rows, warOn, structDmgMap);
     structDmgMap = S.stepArchersAndProjectiles(dt, cols, rows, warOn, structDmgMap);
     S.stepColonyLearning();
@@ -132,18 +140,20 @@
     S._perf.combatMs += _warDt;
     S._perf.antLoopMs += _warDt;
 
-    if (S.colonies.length > 1) S.updateUnifiedPherMap();
+    if (pherDt > 0 && S.colonies.length > 1) S.updateUnifiedPherMap();
 
     let _totalAnts = 0;
     for (let ci = 0; ci < S.colonies.length; ci++) {
       const col = S.colonies[ci];
-      S.stepColonyPheromones(col, dt, cols, rows);
+      if (pherDt > 0) S.stepColonyPheromones(col, pherDt, cols, rows);
 
-      const _tSep0 = performance.now();
-      S.computeWarriorSpacing(col, cols, rows);
-      const _sepDt = performance.now() - _tSep0;
-      S._perf.spacingMs += _sepDt;
-      S._perf.combatMs += _sepDt;
+      if (pherDt > 0) {
+        const _tSep0 = performance.now();
+        S.computeWarriorSpacing(col, cols, rows);
+        const _sepDt = performance.now() - _tSep0;
+        S._perf.spacingMs += _sepDt;
+        S._perf.combatMs += _sepDt;
+      }
 
       S.stepColonyAnts(col, dt, cols, rows, thresh, obsDist, obsStrength, warOn, engR);
       _totalAnts += col.ants.length;

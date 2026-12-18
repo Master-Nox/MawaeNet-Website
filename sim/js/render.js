@@ -138,45 +138,54 @@
       const startAnt = antCount;
       const ants = col.ants;
       const nA = ants.length;
+      const blightCutoff = S.worldSimTime - (S.CFG.sim.smokeBlightPulseHold || 0.9);
       for (let i = 0; i < nA; i++) {
         const a = ants[i];
         const o = antCount << 2;
         let dmg = 0;
-        // Per-ant HP ceiling (cost-scaled); fall back to the global base HP.
         const aMaxHp = a._maxHp || maxHpNow;
         if (a.hp < aMaxHp) {
           dmg = 1.0 - a.hp / aMaxHp;
           if (dmg > 1) dmg = 1;
         }
         const role = a.role;
-        const isArcher = role === 'archer';
-        const isSoldier = role === 'soldier';
-        const isHealer = role === 'healer';
-        const isRaider = isSoldier && !!a.raiding && !a.building && !a.carrying;
-        const isGuard = isSoldier && !isRaider && !!a.guardRole && !a.building && !a.carrying;
-        let angleBin = 0;
-        if (isHealer) {
-          // Deterministic per-ant pulse phase derived from ant.id (0..127 -> 0..2pi)
+        const carrying = a.carrying;
+        let w = carrying ? 2.0 : 0.0;
+        if (carrying && a.carrySeed !== null) {
+          if (a.carrySeed === 'black') w += 256.0;
+          else if (a.carrySeed === 'normal') w += 128.0;
+        }
+        let angleBin;
+        if (role === 'worker') {
+          angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
+        } else if (role === 'soldier') {
+          w += 8.0;
+          if (!a.building && !carrying) {
+            if (a.raiding) w += 32.0;
+            else if (a.guardRole) w += 16.0;
+          }
+          angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
+        } else if (role === 'healer') {
+          w += 4.0;
           angleBin = (a.id * 17) & 127;
+        } else if (role === 'archer') {
+          w += 64.0;
+          angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
         } else {
-          // All oriented castes (worker, soldier, archer, and all tech units):
-          // convert sim heading (y-up) to CSS px heading (y-down): angleDown = -a.a
+          // Tech units (rare)
+          if (role === 'scout') w += 32768.0 + 512.0;
+          else if (role === 'leader') w += 32768.0 + 1024.0;
+          else if (role === 'shieldguard') w += 32768.0 + 2048.0;
+          else if (role === 'broodmother') w += 32768.0 + 4096.0;
+          else if (role === 'hatchery') w += 32768.0 + 8192.0;
+          else if (role === 'saboteur') w += 32768.0 + 16384.0 + 8.0;
           angleBin = (Math.round(-a.a * INV_TWO_PI_128) & 127);
         }
-        // Convert sim coords (y-up, cell units) -> CSS px (y-down)
+        if (a._smokeBlightT > blightCutoff) w += 65536.0;
         antData[o]     = a.x * cellSize;
         antData[o + 1] = viewH - a.y * cellSize;
         antData[o + 2] = colorSlot + angleBin * 64.0;
-        antData[o + 3] = (typeof S.packAntW === 'function')
-          ? S.packAntW(a, dmg)
-          : (a.carrySeed === 'black' ? 256.0 : (a.carrySeed === 'normal' ? 128.0 : 0.0))
-                       + (isArcher ? 64.0 : 0.0)
-                       + (isRaider ? 32.0 : 0.0)
-                       + (isGuard ? 16.0 : 0.0)
-                       + (isSoldier ? 8.0 : 0.0)
-                       + (isHealer ? 4.0 : 0.0)
-                       + (a.carrying ? 2.0 : 0.0)
-                       + dmg * 0.99;
+        antData[o + 3] = w + dmg * 0.99;
         antCount++;
       }
       let syncEntry = perColonySync[ci];
@@ -195,11 +204,16 @@
     S._lastRenderSync.renderedTotal = antCount;
 
     let foodCount = 0;
+    const bakedSmRender = typeof S.ensureBakedSmoke === 'function' ? S.ensureBakedSmoke() : null;
+    const rCols = S.world.cols, rRows = S.world.rows;
     for (let i = 0; i < S.world.foods.length && foodCount < S.MAX_FOODS; i++) {
       const fd = S.world.foods[i];
       if (fd.amount <= 0) continue;
       // Food renders under smoke: dense ambient smoke or painted ink occludes food
-      const cover = S.smokeAt(fd.x, fd.y);
+      const fxi = fd.x | 0, fyi = fd.y | 0;
+      const cover = (bakedSmRender && fxi >= 0 && fyi >= 0 && fxi < rCols && fyi < rRows)
+        ? bakedSmRender[fyi * rCols + fxi]
+        : S.smokeAt(fd.x, fd.y);
       const tCov = S.clampNum((cover - 0.52) / (0.85 - 0.52), 0, 1);
       const vis = 1.0 - S.smoothstep(tCov);
       if (vis <= 0.01) continue;
@@ -592,9 +606,14 @@
 
     const introT = S.CFG.intro ? S.smoothstep(S.anim.reveal) : 1;
 
-    // Upload dirty walls & rebuild deflection/wake field before Pass 1 uses it
-    if (S.wallDirty) S.uploadWallTex();
-    if (S.wallFlowDirty) S.rebuildWallFlow();
+    // Upload dirty walls & rebuild deflection/wake field before Pass 1 uses it.
+    // User-drawn walls rebuild immediately; rapid ant-wall churn throttles purely-visual smoke deflection texture to every 3 frames.
+    const hadUserWallDirty = S.wallDirty;
+    if (hadUserWallDirty) S.uploadWallTex();
+    if (S.wallFlowDirty && (hadUserWallDirty || (S.frameCount - (S._lastWallFlowFrame || -999)) >= 3)) {
+      S._lastWallFlowFrame = S.frameCount;
+      S.rebuildWallFlow();
+    }
 
     // Pass 1: field -> low-res RGBA8 texture
     S.gl.disable(S.gl.BLEND);
@@ -616,13 +635,13 @@
     S.gl.uniform1i(fu.uEffect, S.EFFECTS[S.CFG.mouseEffect] ?? 3);
     S.gl.uniform1f(fu.uRadius, S.CFG.mouseRadius);
     S.gl.uniform1f(fu.uStrength, S.CFG.mouseStrength);
-    S.gl.uniform3fv(fu.uTrail, S.trailData);
     S.gl.uniform1i(fu.uTrailCount, trailCount);
-    S.gl.uniform4fv(fu.uRipples, S.rippleData);
+    if (trailCount > 0) S.gl.uniform3fv(fu.uTrail, S.trailData.subarray(0, trailCount * 3));
     S.gl.uniform1i(fu.uRippleCount, rippleCount);
+    if (rippleCount > 0) S.gl.uniform4fv(fu.uRipples, S.rippleData.subarray(0, rippleCount * 4));
     // FEATURE 4a: raid pulse rings (raider nest xy, target colony idx, phase)
-    S.gl.uniform4fv(fu.uRaidRing, S.raidRingData);
     S.gl.uniform1i(fu.uRaidRingCount, raidRingCount);
+    if (raidRingCount > 0) S.gl.uniform4fv(fu.uRaidRing, S.raidRingData.subarray(0, raidRingCount * 4));
     S.gl.uniform1f(fu.uIntro, introT);
     S.gl.uniform1f(fu.uReach, 0.5 * Math.hypot(S.size.w / S.size.h, 1) + 0.45);
     S.gl.activeTexture(S.gl.TEXTURE2);
@@ -756,24 +775,27 @@
       S.gl.uniform3f(nu.uSelAnt, 0.0, 0.0, 0.0);
     }
     S.gl.uniform1i(nu.uNestCount, nestCount);
-    S.gl.uniform4fv(nu.uNests, S.nestData);
-    S.gl.uniform3fv(nu.uNestMeta, S.nestMetaData);
+    if (nestCount > 0) {
+      S.gl.uniform4fv(nu.uNests, S.nestData.subarray(0, nestCount * 4));
+      S.gl.uniform3fv(nu.uNestMeta, S.nestMetaData.subarray(0, nestCount * 3));
+    }
     S.gl.uniform1i(nu.uHoverColony, S.getHoveredColonyIndex());
     // Tech-hover highlight: pack up to 128 highlighted cells as (x,y) sim coords.
-    // Always upload the full 128-cell array (uniform2fv rejects empty subarrays).
     {
-      const ht = S._hoverTechCells || [];
-      const n = Math.min(ht.length, 128);
-      for (let i = 0; i < n; i++) {
-        const idx = ht[i];
-        S._hoverTechData[i * 2] = (idx % S.world.cols) + 0.5;
-        S._hoverTechData[i * 2 + 1] = ((idx / S.world.cols) | 0) + 0.5;
-      }
+      const ht = S._hoverTechCells;
+      const n = ht ? Math.min(ht.length, 128) : 0;
       S.gl.uniform1i(nu.uHoverTechCount, n);
-      S.gl.uniform2fv(nu.uHoverTechCells, S._hoverTechData);
+      if (n > 0) {
+        for (let i = 0; i < n; i++) {
+          const idx = ht[i];
+          S._hoverTechData[i * 2] = (idx % S.world.cols) + 0.5;
+          S._hoverTechData[i * 2 + 1] = ((idx / S.world.cols) | 0) + 0.5;
+        }
+        S.gl.uniform2fv(nu.uHoverTechCells, S._hoverTechData.subarray(0, n * 2));
+      }
     }
     S.gl.uniform1i(nu.uHubCount, hubCount);
-    S.gl.uniform4fv(nu.uHubs, S.hubData);
+    if (hubCount > 0) S.gl.uniform4fv(nu.uHubs, S.hubData.subarray(0, hubCount * 4));
     S.gl.uniform3fv(nu.uAntColors, S.antColorData);
     S.gl.activeTexture(S.gl.TEXTURE5);
     S.gl.bindTexture(S.gl.TEXTURE_2D, S.blockTex);
@@ -796,17 +818,19 @@
       S.gl.uniform1f(ou.uCellDevice, 1.0);
       S.gl.uniform1f(ou.uCellCss, S.size.cellCss);
       S.gl.uniform3f(ou.uCam, cam.x, cam.y, cam.zoom);
-      S.gl.uniform4fv(ou.uFoods, S.foodData);
       S.gl.uniform1i(ou.uFoodCount, foodCount);
+      if (foodCount > 0) S.gl.uniform4fv(ou.uFoods, S.foodData.subarray(0, foodCount * 4));
       S.gl.uniform3fv(ou.uFoodColor, S.parseColor(S.CFG.sim.foodColor));
-      S.gl.uniform4fv(ou.uSpawners, S.spawnerData);
       S.gl.uniform1i(ou.uSpawnerCount, spawnerCount);
-      S.gl.uniform4fv(ou.uFarms, S.farmData);
-      S.gl.uniform4fv(ou.uFarmMeta, S.farmMetaData);
+      if (spawnerCount > 0) S.gl.uniform4fv(ou.uSpawners, S.spawnerData.subarray(0, spawnerCount * 4));
       S.gl.uniform1i(ou.uFarmCount, farmCount);
+      if (farmCount > 0) {
+        S.gl.uniform4fv(ou.uFarms, S.farmData.subarray(0, farmCount * 4));
+        S.gl.uniform4fv(ou.uFarmMeta, S.farmMetaData.subarray(0, farmCount * 4));
+      }
       if (ou.uFarmLinks !== undefined && ou.uFarmLinkCount !== undefined) {
-        S.gl.uniform4fv(ou.uFarmLinks, S.farmLinkData);
         S.gl.uniform1i(ou.uFarmLinkCount, farmLinkCount);
+        if (farmLinkCount > 0) S.gl.uniform4fv(ou.uFarmLinks, S.farmLinkData.subarray(0, farmLinkCount * 4));
       }
       S.gl.uniform3fv(ou.uAntColors, S.antColorData);
       S.gl.uniform1f(ou.uTime, S.anim.time);
@@ -824,20 +848,20 @@
       S.gl.uniform3f(stu.uCam, cam.x, cam.y, cam.zoom);
       S.gl.uniform1f(stu.uTime, S.anim.time);
       S.gl.uniform3fv(stu.uAntColors, S.antColorData);
-      S.gl.uniform4fv(stu.uTurrets, S.turretData);
       S.gl.uniform1i(stu.uTurretCount, turretCount);
-      S.gl.uniform4fv(stu.uWatchtowers, S.watchtowerData);
+      if (turretCount > 0) S.gl.uniform4fv(stu.uTurrets, S.turretData.subarray(0, turretCount * 4));
       S.gl.uniform1i(stu.uWatchtowerCount, watchtowerCount);
-      S.gl.uniform4fv(stu.uDecoys, S.decoyData);
+      if (watchtowerCount > 0) S.gl.uniform4fv(stu.uWatchtowers, S.watchtowerData.subarray(0, watchtowerCount * 4));
       S.gl.uniform1i(stu.uDecoyCount, decoyCount);
-      S.gl.uniform4fv(stu.uLabs, S.labData);
+      if (decoyCount > 0) S.gl.uniform4fv(stu.uDecoys, S.decoyData.subarray(0, decoyCount * 4));
       S.gl.uniform1i(stu.uLabCount, labCount);
-      S.gl.uniform4fv(stu.uMortars, S.mortarData);
+      if (labCount > 0) S.gl.uniform4fv(stu.uLabs, S.labData.subarray(0, labCount * 4));
       S.gl.uniform1i(stu.uMortarCount, mortarCount);
-      S.gl.uniform4fv(stu.uSporeEmitters, S.sporeEmitterData);
+      if (mortarCount > 0) S.gl.uniform4fv(stu.uMortars, S.mortarData.subarray(0, mortarCount * 4));
       S.gl.uniform1i(stu.uSporeEmitterCount, sporeEmitterCount);
-      S.gl.uniform4fv(stu.uSporeClouds, S.sporeCloudData);
+      if (sporeEmitterCount > 0) S.gl.uniform4fv(stu.uSporeEmitters, S.sporeEmitterData.subarray(0, sporeEmitterCount * 4));
       S.gl.uniform1i(stu.uSporeCloudCount, sporeCloudCount);
+      if (sporeCloudCount > 0) S.gl.uniform4fv(stu.uSporeClouds, S.sporeCloudData.subarray(0, sporeCloudCount * 4));
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;
     }
@@ -850,12 +874,12 @@
       S.gl.uniform1f(vu.uCellDevice, 1.0);
       S.gl.uniform1f(vu.uCellCss, S.size.cellCss);
       S.gl.uniform3f(vu.uCam, cam.x, cam.y, cam.zoom);
-      S.gl.uniform4fv(vu.uSeeds, S.seedData);
       S.gl.uniform1i(vu.uSeedCount, seedCount);
-      S.gl.uniform4fv(vu.uHealBeams, S.healBeamData);
+      if (seedCount > 0) S.gl.uniform4fv(vu.uSeeds, S.seedData.subarray(0, seedCount * 4));
       S.gl.uniform1i(vu.uHealBeamCount, healBeamCount);
-      S.gl.uniform4fv(vu.uAcidProjs, S.acidProjData);
+      if (healBeamCount > 0) S.gl.uniform4fv(vu.uHealBeams, S.healBeamData.subarray(0, healBeamCount * 4));
       S.gl.uniform1i(vu.uAcidProjCount, acidProjCount);
+      if (acidProjCount > 0) S.gl.uniform4fv(vu.uAcidProjs, S.acidProjData.subarray(0, acidProjCount * 4));
       S.gl.uniform1f(vu.uTime, S.anim.time);
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;

@@ -7,25 +7,48 @@
   const S = window.SIM;
   if (!S || !S.glOk) return;
   let nextAntId = 1;
-  function countSoldiers(col) {
-    let n = 0;
+  function refreshRoleCounts(col) {
     const ants = col.ants;
-    for (let i = 0; i < ants.length; i++) if (ants[i].role === 'soldier') n++;
-    return n;
+    let ns = 0, nh = 0, na = 0;
+    for (let i = 0; i < ants.length; i++) {
+      const r = ants[i].role;
+      if (r === 'soldier') ns++;
+      else if (r === 'healer') nh++;
+      else if (r === 'archer') na++;
+    }
+    col._cntSoldiers = ns;
+    col._cntHealers = nh;
+    col._cntArchers = na;
+    col._cntRoleLen = ants.length;
+    col._cntRoleTick = S._warHashTick;
+  }
+  function noteRoleCountDelta(col, role, delta) {
+    if (col._cntRoleTick !== S._warHashTick || col._cntRoleLen === undefined) return;
+    col._cntRoleLen += delta;
+    if (role === 'soldier') col._cntSoldiers += delta;
+    else if (role === 'healer') col._cntHealers += delta;
+    else if (role === 'archer') col._cntArchers += delta;
+  }
+  S.noteRoleCountDelta = noteRoleCountDelta;
+  function countSoldiers(col) {
+    if (col._cntRoleTick !== S._warHashTick || col._cntRoleLen !== col.ants.length || col._cntSoldiers === undefined) {
+      refreshRoleCounts(col);
+    }
+    return col._cntSoldiers;
   }
   S.countSoldiers = countSoldiers;
   function countHealers(col) {
-    let n = 0;
-    const ants = col.ants;
-    for (let i = 0; i < ants.length; i++) if (ants[i].role === 'healer') n++;
-    return n;
+    if (col._cntRoleTick !== S._warHashTick || col._cntRoleLen !== col.ants.length || col._cntHealers === undefined) {
+      refreshRoleCounts(col);
+    }
+    return col._cntHealers;
   }
   S.countHealers = countHealers;
   function countArchers(col) {
-    let n = 0;
-    const ants = col.ants;
-    for (let i = 0; i < ants.length; i++) if (ants[i].role === 'archer') n++;
-    return n;
+    if (col._cntRoleTick !== S._warHashTick || col._cntRoleLen !== col.ants.length || col._cntArchers === undefined) {
+      refreshRoleCounts(col);
+    }
+    return col._cntArchers;
   }
   S.countArchers = countArchers;
   function getWarriorShare(col) {
@@ -263,43 +286,91 @@
   // means the group is under attack — the right danger signal for support
   // roles deciding whether to hold distance.
   function nearestEnemyAnt(col, ant, r) {
-    if (!S.warHead || !S.warGridW || !S.warGridH || S.colonies.length < 2) return null;
+    if (!S.warPackW || !S.warPackH || S.colonies.length < 2) return null;
     const r2 = r * r;
-    const invWarCell = 1 / S.WAR_CELL;
     const gw = S.warGridW, gh = S.warGridH;
     const gwM1 = gw - 1, ghM1 = gh - 1;
     const myColIdx = col.index;
-    let cx = (ant.x * invWarCell) | 0;
-    if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
-    let cy = (ant.y * invWarCell) | 0;
-    if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
     const colBit = myColIdx < 31 ? (1 << myColIdx) : 0;
-    const enemyMask = myColIdx < 31 ? ~colBit : -1;
+    const alliedMask = myColIdx < 31 ? S.warAlliedMask[myColIdx] : 0;
+    const enemyMask = myColIdx < 31 ? ~(colBit | alliedMask) : -1;
     const sc = Math.max(1, Math.ceil(r / S.WAR_CELL));
-    if (myColIdx < 31 && sc <= S.warRangeRad && (S.warBucketRangeMask[cy * gw + cx] & enemyMask) === 0) return null;
-    const x0 = Math.max(0, cx - sc), x1 = Math.min(gw - 1, cx + sc);
-    const y0 = Math.max(0, cy - sc), y1 = Math.min(gh - 1, cy + sc);
-    let best = null, bestD2 = r2;
-    for (let by = y0; by <= y1; by++) {
-      const rowOff = by * gw;
-      for (let bx = x0; bx <= x1; bx++) {
-        if (myColIdx < 31 && (S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-        for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
-          if (S.warCol[j] === myColIdx) continue;
-          const ecol = S.colonies[S.warCol[j]];
-          if (ecol && S.areColoniesAllied(col, ecol)) continue;
-          const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
-          const d2 = dx * dx + dy * dy;
-          if (d2 < bestD2) { bestD2 = d2; best = { x: S.warX[j], y: S.warY[j], d2 }; }
+    if (myColIdx < 31 && sc <= S.warRangeRad && gw > 0 && gh > 0) {
+      let cx = (ant.x / S.WAR_CELL) | 0;
+      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+      let cy = (ant.y / S.WAR_CELL) | 0;
+      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+      if ((S.warBucketRangeMask[cy * gw + cx] & enemyMask) === 0) return null;
+    }
+    const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+    const invP = 1 / S.WAR_PACK_CELL;
+    const pr = Math.max(1, Math.ceil(r * invP));
+    let pcx = (ant.x * invP) | 0; if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+    let pcy = (ant.y * invP) | 0; if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+    const px0 = pcx > pr ? pcx - pr : 0, px1 = pcx + pr < pwM1 ? pcx + pr : pwM1;
+    const py0 = pcy > pr ? pcy - pr : 0, py1 = pcy + pr < phM1 ? pcy + pr : phM1;
+    const warCellMask = S.warCellMask, warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+    const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+    const warPackX = S.warPackX, warPackY = S.warPackY;
+    let bestX = 0, bestY = 0, bestD2 = r2, found = false;
+    for (let py = py0; py <= py1; py++) {
+      const pRow = py * pw;
+      for (let px = px0; px <= px1; px++) {
+        const c = pRow + px;
+        if ((warCellMask[c] & enemyMask) === 0) continue;
+        for (let ri = warCellRunStart[c], rEnd = warCellRunEnd[c]; ri < rEnd; ri++) {
+          const eci = warRunCol[ri];
+          if (eci === myColIdx) continue;
+          if (eci < 31 ? (((alliedMask >>> eci) & 1) !== 0) : S.areColoniesAllied(col, S.colonies[eci])) continue;
+          for (let k = warRunStart[ri], kEnd = warRunEnd[ri]; k < kEnd; k++) {
+            const dx = warPackX[k] - ant.x, dy = warPackY[k] - ant.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) { bestD2 = d2; bestX = warPackX[k]; bestY = warPackY[k]; found = true; }
+          }
         }
       }
     }
-    return best;
+    return found ? { x: bestX, y: bestY, d2: bestD2 } : null;
   }
-  // Nearest live ally (any role) within radius r. Used by leaders/guards to
-  // anchor their position to the friendly mass.
+  // Nearest live ally (any role) within radius r. Uses 2x2 packed CSR when available.
   function nearestAllyWithin(col, ant, r) {
     const r2 = r * r;
+    if (S.warPackW > 0 && S.warPackH > 0 && S.warCount > 0) {
+      const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+      const invP = 1 / S.WAR_PACK_CELL;
+      const pr = Math.max(1, Math.ceil(r * invP));
+      const myColIdx = col.index;
+      const colBit = myColIdx < 31 ? (1 << myColIdx) : -1;
+      let pcx = (ant.x * invP) | 0; if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+      let pcy = (ant.y * invP) | 0; if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+      const px0 = pcx > pr ? pcx - pr : 0, px1 = pcx + pr < pwM1 ? pcx + pr : pwM1;
+      const py0 = pcy > pr ? pcy - pr : 0, py1 = pcy + pr < phM1 ? pcy + pr : phM1;
+      const warCellMask = S.warCellMask, warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+      const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+      const warPackX = S.warPackX, warPackY = S.warPackY, warPackWi = S.warPackWi, warAlive = S.warAlive;
+      let best = null, bestD2 = r2;
+      for (let py = py0; py <= py1; py++) {
+        const pRow = py * pw;
+        for (let px = px0; px <= px1; px++) {
+          const c = pRow + px;
+          if ((warCellMask[c] & colBit) === 0) continue;
+          for (let ri = warCellRunStart[c], rEnd = warCellRunEnd[c]; ri < rEnd; ri++) {
+            if (warRunCol[ri] !== myColIdx) continue;
+            for (let k = warRunStart[ri], kEnd = warRunEnd[ri]; k < kEnd; k++) {
+              const wIdx = warPackWi[k];
+              if (!warAlive[wIdx]) continue;
+              const a = S.warAntRef[wIdx];
+              if (a === ant || a._dead || a.hp <= 0) continue;
+              const dx = warPackX[k] - ant.x, dy = warPackY[k] - ant.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bestD2) { bestD2 = d2; best = a; }
+            }
+            break;
+          }
+        }
+      }
+      return best;
+    }
     const ants = col.ants;
     let best = null, bestD2 = r2;
     for (let i = 0; i < ants.length; i++) {
@@ -794,6 +865,7 @@
   // --- Per-colony tech-unit pre-step: aura, interception, intel ---
   function stepTechUnits(col) {
     if (!unitCfg().enabled) return;
+    if (col._roleListsTick === S._warHashTick && col._cntTechUnits === 0 && !col._auraActive) return;
     applyLeaderAura(col);
     stepShieldguardInterception(col);
   }
@@ -902,42 +974,57 @@
     const lifeMult = roleLifeMult(role);
     const baseHp = initHp !== undefined ? initHp : Math.max(1, S.CFG.sim.antMaxHp) * hpMult;
     return {
+      // Hot cache-line 1-2 fields (in-object V8 storage, zero PropertyArray indirection)
       id: nextAntId++,
       role,
+      _dead: false,
       x,
       y,
       a: Math.random() * Math.PI * 2,
+      hp: baseHp,
+      _maxHp: baseHp,
+      age: 0,
+      lifeMult,
+      lifeJitter: Math.random() * 2 - 1,
       carrying: false,
-      carrySeed: null,
-      target: null,
       building: null,
+      combatTarget: null,
+      helpTarget: null,
+      helpTimer: 0,
+      leashRetreatTimer: 0,
+      raiding: false,
+      guardRole: false,
+      _wi: -1,
+      _sepX: 0,
+      _sepY: 0,
+      _alarmReadyAt: 0,
+      _nearFood0: -1,
+      _nearFood1: -1,
+      _hasNearFarm: false,
+      _hasNearSeed: false,
+      _nearFoodVer: -1,
+      _sawFood: false,
+      tunnelCell: null,
+      _trapSlowUntil: 0,
+      // Warm/cold fields
+      turnBias,
+      target: null,
+      carrySeed: null,
+      carryAmount: 0,
+      raidStolenFrom: null,
       buildTimer: 0,
       plantingFarm: null,
       tendingFarm: null,
       tendTimer: 0,
       guardFarm: null,
-      turnBias,
-      age: 0,
-      lifeJitter: Math.random() * 2 - 1,
-      lifeMult,                  // cost-proportional lifespan multiplier (aging)
-      hp: baseHp,
-      _maxHp: baseHp,            // per-ant HP ceiling (cost-scaled); UI bars read this
-      combatTarget: null,
       chaseOrigin: null,
       chaseTime: 0,
-      leashRetreatTimer: 0,
       targetCooldowns: null,
       steeringToEnemy: false,
-      raiding: false,
-      carryAmount: 0,
-      raidStolenFrom: null,
       alarmCooldown: 0,
-      guardRole: false,
       guardState: 'none',
       guardNode: null,
       guardTimer: 0,
-      helpTarget: null,
-      helpTimer: 0,
       healBeam: null,
       healerFleeing: false,
       convertTargetIdx: -1,
@@ -950,16 +1037,31 @@
       damageTaken: 0,
       kills: 0,
       foodDelivered: 0,
-      // --- WORKSTREAM C tech-unit state (inert for legacy roles) ---
-      auraBuff: 0,           // >0 while inside a leader aura (move/attack bonus)
-      unitTimer: 0,          // coarse per-unit behavior timer
-      eggTimer: 0,           // broodmother/hatchery egg conversion timer
-      rooted: false,         // hatchery: broodmother rooted in place
-      sabTargetIdx: -1,      // saboteur: current enemy structure cell idx
-      guardTargetAnt: null,  // shieldguard: VIP being protected
-      _sepX: 0,
-      _sepY: 0,
-      _dead: false
+      auraBuff: 0,
+      unitTimer: 0,
+      eggTimer: 0,
+      rooted: false,
+      sabTargetIdx: -1,
+      guardTargetAnt: null,
+      _bossMarkT: 0,
+      tunnelTime: 0,
+      _noKiteEnemyChunk: false,
+      _noFleeEnemyChunk: false,
+      _wallHugDir: 0,
+      _wallHugTime: 0,
+      _chewExposeT: -999,
+      _hitSolidTick: -1,
+      _trapSlowMult: 1,
+      _breachCd: 0,
+      _raidAbort: false,
+      _raidReevalT: 0,
+      _raidReevals: 0,
+      _raidUnderFire: false,
+      _smokeBlightT: -999,
+      _volatileCd: 0,
+      _wallHugT: 0,
+      raidObjectiveX: 0,
+      raidObjectiveY: 0
     };
   }
   S.makeAnt = makeAnt;
@@ -974,6 +1076,10 @@
     const maxA = Math.floor(nAnts * aShare);
     const guardMult = (S.CFG.sim.tacticsEnabled && col.tactics) ? col.tactics.biases.guardSquadMult : 1.0;
     const targetGuardMax = Math.max(0, Math.round((S.CFG.sim.guardSquadSize ?? 8) * guardMult));
+    if (col._rqLastN === nAnts && col._rqMaxS === maxS && col._rqMaxH === maxH &&
+        col._rqMaxA === maxA && col._rqGuardMax === targetGuardMax && col._rqValid) {
+      return;
+    }
     let sCount = 0;
     let hCount = 0;
     let aCount = 0;
@@ -1125,35 +1231,57 @@
         }
       }
     }
+    col._rqLastN = nAnts;
+    col._rqMaxS = maxS;
+    col._rqMaxH = maxH;
+    col._rqMaxA = maxA;
+    col._rqGuardMax = targetGuardMax;
+    col._rqValid = true;
   }
   S.enforceRoleQuota = enforceRoleQuota;
 
   // Reusable per-colony soldier spatial hash buffers for O(soldiers) spacing separation (symmetric upper-triangle)
   let _sepHead = null, _sepNext = null, _sepX = null, _sepY = null, _sepOutX = null, _sepOutY = null, _sepRef = null;
+  let _sepUsedCells = null;
   let _sepGridW = 0, _sepGridH = 0, _sepCap = 0;
+  const _SEP_LUT_N = 256;
+  const _SEP_F_LUT = new Float32Array(_SEP_LUT_N + 1);
+  let _sepLutSpacing = -1;
+  // 256-entry LUT for (1 - sqrt(u)) for u = d2/R2 in [0, 1] — eliminates Math.sqrt in 3-antenna sensing loops
+  const _OMS_LUT_N = 256;
+  const _ONE_MINUS_SQRT_LUT = new Float32Array(_OMS_LUT_N + 1);
+  for (let i = 0; i <= _OMS_LUT_N; i++) _ONE_MINUS_SQRT_LUT[i] = 1 - Math.sqrt(i / _OMS_LUT_N);
   function computeWarriorSpacing(col, cols, rows) {
     const spacing = Math.max(0.5, S.CFG.sim.warriorSpacing ?? 2.5);
     const spacing2 = spacing * spacing;
     const invSpacing = 1 / spacing;
+    const invSpacing2Scale = _SEP_LUT_N / spacing2;
+    if (_sepLutSpacing !== spacing) {
+      _sepLutSpacing = spacing;
+      _SEP_F_LUT[0] = 1 / Math.sqrt(spacing2 * (0.5 / _SEP_LUT_N)) - invSpacing;
+      for (let i = 1; i <= _SEP_LUT_N; i++) {
+        const d2v = (i / _SEP_LUT_N) * spacing2;
+        const fv = 1 / Math.sqrt(d2v) - invSpacing;
+        _SEP_F_LUT[i] = fv > 0 ? fv : 0;
+      }
+    }
+    const sepLut = _SEP_F_LUT;
     const cellSz = Math.max(2, Math.ceil(spacing));
     const invCellSz = 1 / cellSz;
     const gw = Math.max(1, Math.ceil(cols / cellSz));
     const gh = Math.max(1, Math.ceil(rows / cellSz));
-    const ants = col.ants;
-    let sc = 0;
-    for (let i = 0; i < ants.length; i++) {
-      const a = ants[i];
-      a._sepX = 0;
-      a._sepY = 0;
-      if (a.role === 'soldier' && !a.building && !a.carrying && !a.raiding) sc++;
-    }
-    if (sc < 2) return;
+    const ants = (col._soldiers && col._roleListsTick === S._warHashTick) ? col._soldiers : col.ants;
+    const isSolList = (ants === col._soldiers);
+    const nAnts = ants.length;
+    if (nAnts === 0) return;
     if (!_sepHead || _sepGridW !== gw || _sepGridH !== gh) {
       _sepGridW = gw; _sepGridH = gh;
       _sepHead = new Int32Array(gw * gh);
+      _sepHead.fill(-1);
+      _sepUsedCells = new Int32Array(gw * gh);
     }
-    if (sc > _sepCap) {
-      _sepCap = Math.max(256, sc * 2);
+    if (nAnts > _sepCap) {
+      _sepCap = Math.max(256, nAnts * 2);
       _sepNext = new Int32Array(_sepCap);
       _sepX = new Float32Array(_sepCap);
       _sepY = new Float32Array(_sepCap);
@@ -1161,69 +1289,117 @@
       _sepOutY = new Float32Array(_sepCap);
       _sepRef = new Array(_sepCap);
     }
-    _sepHead.fill(-1);
-    _sepOutX.fill(0, 0, sc);
-    _sepOutY.fill(0, 0, sc);
-    let si = 0;
-    for (let i = 0; i < ants.length; i++) {
+    const sepHead = _sepHead, sepNext = _sepNext, sepX = _sepX, sepY = _sepY;
+    const sepOutX = _sepOutX, sepOutY = _sepOutY, sepRef = _sepRef, sepUsed = _sepUsedCells;
+    const gwM1 = gw - 1, ghM1 = gh - 1;
+    let si = 0, nUsed = 0;
+    for (let i = 0; i < nAnts; i++) {
       const a = ants[i];
-      if (a.role !== 'soldier' || a.building || a.carrying || a.raiding) continue;
-      _sepX[si] = a.x;
-      _sepY[si] = a.y;
-      _sepRef[si] = a;
-      let bx = (a.x * invCellSz) | 0;
-      if (bx < 0) bx = 0; else if (bx >= gw) bx = gw - 1;
-      let by = (a.y * invCellSz) | 0;
-      if (by < 0) by = 0; else if (by >= gh) by = gh - 1;
+      if (!isSolList && a.role !== 'soldier') continue;
+      a._sepX = 0;
+      a._sepY = 0;
+      if (a._dead || a.building || a.carrying || a.raiding) continue;
+      const ax = a.x, ay = a.y;
+      sepX[si] = ax;
+      sepY[si] = ay;
+      sepOutX[si] = 0;
+      sepOutY[si] = 0;
+      sepRef[si] = a;
+      let bx = (ax * invCellSz) | 0;
+      if (bx < 0) bx = 0; else if (bx > gwM1) bx = gwM1;
+      let by = (ay * invCellSz) | 0;
+      if (by < 0) by = 0; else if (by > ghM1) by = ghM1;
       const bIdx = by * gw + bx;
-      _sepNext[si] = _sepHead[bIdx];
-      _sepHead[bIdx] = si;
+      const prevH = sepHead[bIdx];
+      if (prevH === -1) sepUsed[nUsed++] = bIdx;
+      sepNext[si] = prevH;
+      sepHead[bIdx] = si;
       si++;
     }
-    const gwM1 = gw - 1, ghM1 = gh - 1;
-    for (let i = 0; i < si; i++) {
-      const ax = _sepX[i], ay = _sepY[i];
-      let cx = (ax * invCellSz) | 0;
-      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
-      let cy = (ay * invCellSz) | 0;
-      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
-      const x0 = cx > 0 ? cx - 1 : 0, x1 = cx < gwM1 ? cx + 1 : gwM1;
-      const y0 = cy > 0 ? cy - 1 : 0, y1 = cy < ghM1 ? cy + 1 : ghM1;
-      let sx = 0, sy = 0;
-      for (let by = y0; by <= y1; by++) {
-        const ro = by * gw;
-        for (let bx = x0; bx <= x1; bx++) {
-          for (let j = _sepHead[ro + bx]; j !== -1; j = _sepNext[j]) {
-            if (j <= i) break; // _sepHead lists are strictly decreasing in insertion order
-            const dx = ax - _sepX[j], dy = ay - _sepY[j];
-            const d2 = dx * dx + dy * dy;
-            if (d2 < spacing2) {
-              if (d2 > 1e-6) {
-                const d = Math.sqrt(d2);
-                const f = (spacing - d) * invSpacing / d;
-                const fx = dx * f, fy = dy * f;
-                sx += fx; sy += fy;
-                _sepOutX[j] -= fx;
-                _sepOutY[j] -= fy;
-              } else {
-                const angI = ((_sepRef[i].id * 2.39996) % (Math.PI * 2));
-                sx += Math.cos(angI);
-                sy += Math.sin(angI);
-                const angJ = ((_sepRef[j].id * 2.39996) % (Math.PI * 2));
-                _sepOutX[j] += Math.cos(angJ);
-                _sepOutY[j] += Math.sin(angJ);
-              }
+    if (si < 2) {
+      for (let u = 0; u < nUsed; u++) sepHead[sepUsed[u]] = -1;
+      return;
+    }
+    // Forward-neighbor occupied-cell sweep: each cell processes intra-cell pairs + 4 forward neighbors (right, down-left, down, down-right)
+    for (let u = 0; u < nUsed; u++) {
+      const bIdx = sepUsed[u];
+      const cy = (bIdx / gw) | 0;
+      const cx = bIdx - cy * gw;
+      const headC = sepHead[bIdx];
+      // 1. Intra-cell pairs
+      for (let i = headC; i !== -1; i = sepNext[i]) {
+        const ax = sepX[i], ay = sepY[i];
+        let sx = 0, sy = 0;
+        for (let j = sepNext[i]; j !== -1; j = sepNext[j]) {
+          const dx = ax - sepX[j], dy = ay - sepY[j];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < spacing2) {
+            if (d2 > 1e-6) {
+              const f = sepLut[(d2 * invSpacing2Scale) | 0];
+              const fx = dx * f, fy = dy * f;
+              sx += fx; sy += fy;
+              sepOutX[j] -= fx;
+              sepOutY[j] -= fy;
+            } else {
+              const angI = (sepRef[i].id * 2.39996) * _LUT_SCALE;
+              sx += _COS_LUT[angI & _LUT_MASK];
+              sy += _SIN_LUT[angI & _LUT_MASK];
+              const angJ = (sepRef[j].id * 2.39996) * _LUT_SCALE;
+              sepOutX[j] += _COS_LUT[angJ & _LUT_MASK];
+              sepOutY[j] += _SIN_LUT[angJ & _LUT_MASK];
             }
           }
         }
+        sepOutX[i] += sx;
+        sepOutY[i] += sy;
       }
-      _sepOutX[i] += sx;
-      _sepOutY[i] += sy;
+      // 2. Forward neighbors (dx=+1,dy=0), (dx=-1..+1,dy=+1)
+      let nb0 = (cx < gwM1) ? sepHead[bIdx + 1] : -1;
+      let nb1 = -1, nb2 = -1, nb3 = -1;
+      if (cy < ghM1) {
+        const nextRow = bIdx + gw;
+        if (cx > 0) nb1 = sepHead[nextRow - 1];
+        nb2 = sepHead[nextRow];
+        if (cx < gwM1) nb3 = sepHead[nextRow + 1];
+      }
+      if (nb0 !== -1 || nb1 !== -1 || nb2 !== -1 || nb3 !== -1) {
+        for (let ni = 0; ni < 4; ni++) {
+          const headN = ni === 0 ? nb0 : (ni === 1 ? nb1 : (ni === 2 ? nb2 : nb3));
+          if (headN === -1) continue;
+          for (let i = headC; i !== -1; i = sepNext[i]) {
+            const ax = sepX[i], ay = sepY[i];
+            let sx = 0, sy = 0;
+            for (let j = headN; j !== -1; j = sepNext[j]) {
+              const dx = ax - sepX[j], dy = ay - sepY[j];
+              const d2 = dx * dx + dy * dy;
+              if (d2 < spacing2) {
+                if (d2 > 1e-6) {
+                  const f = sepLut[(d2 * invSpacing2Scale) | 0];
+                  const fx = dx * f, fy = dy * f;
+                  sx += fx; sy += fy;
+                  sepOutX[j] -= fx;
+                  sepOutY[j] -= fy;
+                } else {
+                  const angI = (sepRef[i].id * 2.39996) * _LUT_SCALE;
+                  sx += _COS_LUT[angI & _LUT_MASK];
+                  sy += _SIN_LUT[angI & _LUT_MASK];
+                  const angJ = (sepRef[j].id * 2.39996) * _LUT_SCALE;
+                  sepOutX[j] += _COS_LUT[angJ & _LUT_MASK];
+                  sepOutY[j] += _SIN_LUT[angJ & _LUT_MASK];
+                }
+              }
+            }
+            sepOutX[i] += sx;
+            sepOutY[i] += sy;
+          }
+        }
+      }
     }
+    for (let u = 0; u < nUsed; u++) sepHead[sepUsed[u]] = -1;
     for (let i = 0; i < si; i++) {
-      const a = _sepRef[i];
-      a._sepX = _sepOutX[i];
-      a._sepY = _sepOutY[i];
+      const a = sepRef[i];
+      a._sepX = sepOutX[i];
+      a._sepY = sepOutY[i];
     }
   }
   S.computeWarriorSpacing = computeWarriorSpacing;
@@ -1233,7 +1409,75 @@
   const SIN_065 = Math.sin(0.65);
   const COS_11 = Math.cos(1.1);
   const SIN_11 = Math.sin(1.1);
+  const _PI = Math.PI;
+  const _TWO_PI = Math.PI * 2;
+  const _INV_TWO_PI = 1 / _TWO_PI;
+  const _COS_LUT = S.COS_LUT;
+  const _SIN_LUT = S.SIN_LUT;
+  const _LUT_MASK = S.LUT_MASK;
+  const _LUT_SCALE = S.LUT_SCALE;
+  function _wrap(d) {
+    if (d <= _PI && d >= -_PI) return d;
+    return d - Math.round(d * _INV_TWO_PI) * _TWO_PI;
+  }
+  function _clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+  function _atan2(y, x) {
+    const ax = x < 0 ? -x : x;
+    const ay = y < 0 ? -y : y;
+    const mx = ax > ay ? ax : ay;
+    if (mx === 0) return 0;
+    const mn = ax < ay ? ax : ay;
+    const a = mn / mx;
+    const s = a * a;
+    let r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+    if (ay > ax) r = 1.5707963267948966 - r;
+    if (x < 0) r = 3.141592653589793 - r;
+    return y < 0 ? -r : r;
+  }
   let _foodAvoidMask = new Uint8Array(64);
+  let _fdX = new Float32Array(64);
+  let _fdY = new Float32Array(64);
+  let _fdFoodVer = 0;
+  // Hoisted stepColonyAnts colony/substep invariants (eliminates 16-37 argument stack spills per ant substep!)
+  let _scBakedSmoke = null, _scBlockKind = null, _scBlockGrid = null;
+  let _scSmokeCoarse = null, _scSmokeCoarseW = 0;
+  let _scFAvoidArr = null, _scFAvoidVal = null, _scFAvoidOwn = null, _scFAvoidStamp = 0;
+  let _pickupCoarse = null, _pickupCoarseW = 0, _pickupCoarseH = 0;
+  let _scHasGates = false, _scCols = 0, _scRows = 0, _scColsM1 = 0, _scRowsM1 = 0, _scOwnerVal = 0;
+  function _fastSmokeAt(x, y) {
+    let xi = x | 0;
+    if (xi < 0) xi = 0; else if (xi > _scColsM1) xi = _scColsM1;
+    let yi = y | 0;
+    if (yi < 0) yi = 0; else if (yi > _scRowsM1) yi = _scRowsM1;
+    const idx = yi * _scCols + xi;
+    if (_scHasGates && _scBlockKind[idx] === 2) {
+      const bo = _scBlockGrid[idx];
+      if (bo !== 0) {
+        if (_scOwnerVal > 0 && bo !== _scOwnerVal) return 2.0;
+      } else if (_scOwnerVal > 0) {
+        return _scBakedSmoke[idx] + 10.0;
+      }
+    }
+    return _scBakedSmoke[idx];
+  }
+  // Hoisted per-colony steering invariants for steerForagerAnt / steerWarFighterAnt / steerInSmokeAnt / steerArcherAnt
+  let _scCol = null, _scSub = 0, _scSubSteps = 1, _scSubDt = 0.05, _scSqrtSubDt = 0.2236;
+  let _scA = null, _scHx = 0, _scHy = 0, _scMaxX = 0, _scMaxY = 0;
+  let _scThresh = 0.5, _scObsDist = 6, _scObsStrength = 1, _scRingR = 11, _scEngR = 1.5, _scStepLen = 1;
+  let _scSepW = 2.6, _scPStructEngR2 = 56, _scMaxSubMove = 0, _scMyColIdx = 0;
+  let _scFoodSenseR = 20, _scFoodSenseR2 = 400, _scInvFoodSenseR = 0.05;
+  let _scFoodPreR2 = 600, _scFoodPreBufR2 = 900, _scHomeSenseR2 = 500, _scInvHomeSenseR = 0.04;
+  let _scAlarmRepelW = 0.48, _scAlarmCells = null;
+  let _scTrailAvoidThresh = 0.5, _scTrailAvoidW = 1.5, _scUseTrailAvoid = false, _scInvTrailAvoidScale = 0.0625;
+  let _scAvoidR2 = 72, _scHasAnyAvoidFood = false, _scNFoods = 0;
+  let _scPherCur = null, _scPherExitCur = null, _scPherAlarmCur = null;
+  let _scColGates = null, _scColHubs = null, _scFoods = null;
+  let _scCosSA = 0.8, _scSinSA = 0.58, _scOwnBit = 1, _scForeignMask = -2;
+  let _scTrailTrustMult = 1.0, _scColSmokeSee = false, _scSmokeGeneAff = 0;
+  let _scSeedSenseR2 = 900, _scInvSeedSenseR = 0.03, _scSeedPreBufR2 = 1200;
+  let _scLocalRallyR2 = 484;
   const _woundedAllies = [];
   let _waX = new Float32Array(256);
   let _waY = new Float32Array(256);
@@ -1258,53 +1502,79 @@
     col, ant, sub, subSteps, subDt, sqrtSubDt, A, hx, hy, cols,
     warOn, myColIdx, healerEnemyMask, healerFleeCells, healerFleeR, healerFleeR2,
     antMaxHpNow, healR, healR2, healSeekR2, antHealRate, nestHealRate, structHealRate,
-    healFoodPerHp, healReserve, woundedAllies, breachedStructs, routineStructs
+    healFoodPerHp, healReserve, woundedAllies, breachedStructs, routineStructs, maxSubMove
   ) {
     ant.healBeam = null;
     ant.healerFleeing = false;
     let moveScale = 1.0;
     let handled = false;
 
-    // 1. Check nearby enemy ants (O(1) range-mask + per-bucket enemy bitmask skip)
+    // 1. Check nearby enemy ants (2x2 packed CSR grid + substep triangle-inequality skip)
     let nearEnX = 0, nearEnY = 0, nearEnD2 = healerFleeR2;
-    if (warOn && S.colonies.length > 1 && S.warHead && S.warGridW > 0) {
+    if (warOn && S.colonies.length > 1 && S.warPackW > 0 && (sub === 0 || !ant._noFleeEnemyChunk)) {
       const invWarCell = 1 / S.WAR_CELL;
       const gw = S.warGridW, gh = S.warGridH, gwM1 = gw - 1, ghM1 = gh - 1;
-      let hcx = (ant.x * invWarCell) | 0;
+      const ax = ant.x, ay = ant.y;
+      let hcx = (ax * invWarCell) | 0;
       if (hcx < 0) hcx = 0; else if (hcx > gwM1) hcx = gwM1;
-      let hcy = (ant.y * invWarCell) | 0;
+      let hcy = (ay * invWarCell) | 0;
       if (hcy < 0) hcy = 0; else if (hcy > ghM1) hcy = ghM1;
-      if (myColIdx >= 31 || healerFleeCells > S.warRangeRad || (S.warBucketRangeMask[hcy * gw + hcx] & healerEnemyMask) !== 0) {
-        let bx0 = ((ant.x - healerFleeR) * invWarCell) | 0;
-        if (bx0 < 0) bx0 = 0; else if (bx0 > gwM1) bx0 = gwM1;
-        let bx1 = ((ant.x + healerFleeR) * invWarCell) | 0;
-        if (bx1 < 0) bx1 = 0; else if (bx1 > gwM1) bx1 = gwM1;
-        let by0 = ((ant.y - healerFleeR) * invWarCell) | 0;
-        if (by0 < 0) by0 = 0; else if (by0 > ghM1) by0 = ghM1;
-        let by1 = ((ant.y + healerFleeR) * invWarCell) | 0;
-        if (by1 < 0) by1 = 0; else if (by1 > ghM1) by1 = ghM1;
+      const checkR = healerFleeR;
+      const checkR2 = healerFleeR2;
+      const checkCells4 = Math.max(1, Math.ceil(checkR * invWarCell));
+      const mayHaveEnemy = (myColIdx >= 31 || checkCells4 > S.warRangeRad || (S.warBucketRangeMask[hcy * gw + hcx] & healerEnemyMask) !== 0);
+      let anyInBuf = false;
+      if (mayHaveEnemy) {
+        const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+        const pCell = S.WAR_PACK_CELL, invPCell = 1 / pCell;
+        const warCellMask = S.warCellMask;
+        const warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+        const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+        const warPackX = S.warPackX, warPackY = S.warPackY;
+        let pcx = (ax * invPCell) | 0;
+        if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+        let pcy = (ay * invPCell) | 0;
+        if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+        const pRad = Math.max(1, Math.ceil(checkR * invPCell));
+        const bx0 = pcx > pRad ? pcx - pRad : 0;
+        const bx1 = pcx + pRad < pwM1 ? pcx + pRad : pwM1;
+        const by0 = pcy > pRad ? pcy - pRad : 0;
+        const by1 = pcy + pRad < phM1 ? pcy + pRad : phM1;
         for (let by = by0; by <= by1; by++) {
-          const ro = by * gw;
+          const pMinY = by * pCell, pMaxY = pMinY + pCell;
+          const bdy = ay < pMinY ? (pMinY - ay) : (ay > pMaxY ? (ay - pMaxY) : 0);
+          const bdy2 = bdy * bdy;
+          const limY2 = anyInBuf ? nearEnD2 : checkR2;
+          if (bdy2 >= limY2) continue;
+          const ro = by * pw;
           for (let bx = bx0; bx <= bx1; bx++) {
-            if (myColIdx < 31 && (S.warBucketColMask[ro + bx] & healerEnemyMask) === 0) continue;
-            let h = S.warHead[ro + bx];
-            while (h !== -1) {
-              if (S.warCol[h] !== myColIdx) {
-                const ex = S.warX[h], ey = S.warY[h];
-                const edx = ex - ant.x, edy = ey - ant.y;
+            const c = ro + bx;
+            if (myColIdx < 31 && (warCellMask[c] & healerEnemyMask) === 0) continue;
+            const pMinX = bx * pCell, pMaxX = pMinX + pCell;
+            const bdx = ax < pMinX ? (pMinX - ax) : (ax > pMaxX ? (ax - pMaxX) : 0);
+            const lim2 = anyInBuf ? nearEnD2 : checkR2;
+            if (bdx * bdx + bdy2 >= lim2) continue;
+            for (let r = warCellRunStart[c], rEnd = warCellRunEnd[c]; r < rEnd; r++) {
+              if (warRunCol[r] === myColIdx) continue;
+              for (let k = warRunStart[r], kEnd = warRunEnd[r]; k < kEnd; k++) {
+                const ex = warPackX[k], ey = warPackY[k];
+                const edx = ex - ax, edy = ey - ay;
                 const ed2 = edx * edx + edy * edy;
-                if (ed2 < nearEnD2) { nearEnD2 = ed2; nearEnX = ex; nearEnY = ey; }
+                if (ed2 < checkR2) {
+                  anyInBuf = true;
+                  if (ed2 < nearEnD2) { nearEnD2 = ed2; nearEnX = ex; nearEnY = ey; }
+                }
               }
-              h = S.warNext[h];
             }
           }
         }
       }
+      if (sub === 0) ant._noFleeEnemyChunk = !anyInBuf;
     }
     if (nearEnD2 < healerFleeR2) {
       ant.healerFleeing = true;
-      const fleeA = Math.atan2(ant.y - nearEnY, ant.x - nearEnX);
-      ant.a += S.wrapAngle(fleeA - ant.a) * S.clampNum(11.0 * subDt, 0, 0.96)
+      const fleeA = _atan2(ant.y - nearEnY, ant.x - nearEnX);
+      ant.a += _wrap(fleeA - ant.a) * _clamp(11.0 * subDt, 0, 0.96)
              + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.8;
       handled = true;
     } else if (!ant.carrying && col.foodBank > healReserve) {
@@ -1487,8 +1757,8 @@
       }
 
       if (hasHealGoal) {
-        const ha2 = Math.atan2(hty - ant.y, htx - ant.x);
-        ant.a += S.wrapAngle(ha2 - ant.a) * S.clampNum(9.0 * subDt, 0, 0.94)
+        const ha2 = _atan2(hty - ant.y, htx - ant.x);
+        ant.a += _wrap(ha2 - ant.a) * _clamp(9.0 * subDt, 0, 0.94)
                + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.9;
         handled = true;
       }
@@ -1813,7 +2083,12 @@
     return moveScale;
   }
 
-  function steerWarFighterAnt(col, ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, maxX, maxY, engR, stepLen, sepW, ringR, pStructEngR2, colGates) {
+  function steerWarFighterAnt(ant) {
+    const col = _scCol, subDt = _scSubDt, sqrtSubDt = _scSqrtSubDt, A = _scA;
+    const hx = _scHx, hy = _scHy, ownerVal = _scOwnerVal, maxX = _scMaxX, maxY = _scMaxY;
+    const engR = _scEngR, stepLen = _scStepLen, sepW = _scSepW, ringR = _scRingR;
+    const pStructEngR2 = _scPStructEngR2, colGates = _scColGates;
+    const ax = ant.x, ay = ant.y;
     let wtx = hx, wty = hy;
     let closeTurn = false;
     let applySep = true;
@@ -1822,51 +2097,58 @@
     let localBoss = false, btx = 0, bty = 0, bd2 = Infinity, bStopR = 3.6;
     if (!tgt && col._bossAttack && S.bossState.boss && S.bossState.boss.hp > 0) {
       btx = S.bossState.boss.x; bty = S.bossState.boss.y;
-      bd2 = (btx - ant.x) * (btx - ant.x) + (bty - ant.y) * (bty - ant.y);
-      if (bd2 <= 36.0 * 36.0) localBoss = true;
-      for (let mi = 0; mi < S.bossState.minis.length; mi++) {
-        const mb = S.bossState.minis[mi];
+      bd2 = (btx - ax) * (btx - ax) + (bty - ay) * (bty - ay);
+      if (bd2 <= 1296.0) localBoss = true;
+      const minis = S.bossState.minis;
+      for (let mi = 0; mi < minis.length; mi++) {
+        const mb = minis[mi];
         if (mb.hp <= 0) continue;
-        const md2 = (mb.x - ant.x) * (mb.x - ant.x) + (mb.y - ant.y) * (mb.y - ant.y);
-        if (md2 < bd2 && md2 < 18 * 18) { bd2 = md2; btx = mb.x; bty = mb.y; bStopR = 1.8; localBoss = true; }
+        const md2 = (mb.x - ax) * (mb.x - ax) + (mb.y - ay) * (mb.y - ay);
+        if (md2 < bd2 && md2 < 324.0) { bd2 = md2; btx = mb.x; bty = mb.y; bStopR = 1.8; localBoss = true; }
       }
     }
-    const localRallyR = (col._defendR || 10) + 12.0;
-    const localSiege = !!(col._adjacentSiegeTarget && !col._nestThreatened && (
-      ((ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy) <= localRallyR * localRallyR) ||
-      ((ant.x - col._adjacentSiegeTarget.home.x) ** 2 + (ant.y - col._adjacentSiegeTarget.home.y) ** 2 <= 28.0 * 28.0)
+    const adjTgt = col._adjacentSiegeTarget;
+    const localSiege = !!(adjTgt && !col._nestThreatened && (
+      ((ax - hx) * (ax - hx) + (ay - hy) * (ay - hy) <= _scLocalRallyR2) ||
+      ((ax - adjTgt.home.x) * (ax - adjTgt.home.x) + (ay - adjTgt.home.y) * (ay - adjTgt.home.y) <= 784.0)
     ));
     if (tgt && !tgt._dead && tgt.hp > 0) {
       wtx = tgt.x;
       wty = tgt.y;
       ant.steeringToEnemy = true;
-      const td = Math.sqrt((wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y));
-      if (td < 4.0) closeTurn = true;
-      if (td <= engR * 1.35) {
+      const dxT = wtx - ax, dyT = wty - ay;
+      const td2 = dxT * dxT + dyT * dyT;
+      if (td2 < 16.0) closeTurn = true;
+      const stopR = engR * 1.35;
+      if (td2 <= stopR * stopR) {
         applySep = false;
-        moveScale = td <= 0.65 ? 0.15 : S.clampNum((td - 0.45) / (stepLen || 1), 0.2, 0.75);
+        if (td2 <= 0.4225) {
+          moveScale = 0.15;
+        } else {
+          const td = Math.sqrt(td2);
+          moveScale = _clamp((td - 0.45) / (stepLen || 1), 0.2, 0.75);
+        }
       }
     } else if (localBoss) {
       wtx = btx; wty = bty;
       ant.steeringToEnemy = true;
-      const td = Math.sqrt(bd2);
-      if (td < 6.0) closeTurn = true;
-      if (td <= bStopR) {
+      if (bd2 < 36.0) closeTurn = true;
+      if (bd2 <= bStopR * bStopR) {
         applySep = false;
         moveScale = 0.22;
       }
     } else if (ant.leashRetreatTimer > 0) {
       wtx = hx;
       wty = hy;
-      const dHome2 = (ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy);
-      if (dHome2 <= 36.0) ant.leashRetreatTimer = 0;
+      if ((ax - hx) * (ax - hx) + (ay - hy) * (ay - hy) <= 36.0) ant.leashRetreatTimer = 0;
     } else if (ant.helpTarget && ant.helpTimer > 0) {
       wtx = ant.helpTarget.x;
       wty = ant.helpTarget.y;
       ant.steeringToEnemy = true;
-      const td = Math.sqrt((wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y));
-      if (td < 4.0) closeTurn = true;
-      if (td <= 1.5) {
+      const dxH2 = wtx - ax, dyH2 = wty - ay;
+      const td2 = dxH2 * dxH2 + dyH2 * dyH2;
+      if (td2 < 16.0) closeTurn = true;
+      if (td2 <= 2.25) {
         moveScale = 0.35;
         if (ant.helpTimer > 0.5) ant.helpTimer = 0.5;
       }
@@ -1875,7 +2157,7 @@
       let bestS = null, bestD2 = Infinity, bestIsGate = false;
       for (let si = 0; si < structs.length; si++) {
         const s = structs[si];
-        const dx = s.x - ant.x, dy = s.y - ant.y;
+        const dx = s.x - ax, dy = s.y - ay;
         const d2 = dx * dx + dy * dy;
         if (d2 > pStructEngR2) continue;
         if (!bestS || (s.isGate && !bestIsGate) || (s.isGate === bestIsGate && d2 < bestD2)) {
@@ -1886,35 +2168,35 @@
       else {
         const spread = (((ant.id * 0.6180339887) % 1) - 0.5) * 6.283185;
         const guardR = col._hasRing ? (ringR + 1.0) : Math.min(8.5, Math.max(4, S.CFG.sim.defendRadius - 2));
-        wtx = S.clampNum(hx + Math.cos(spread) * guardR, 2, maxX - 1);
-        wty = S.clampNum(hy + Math.sin(spread) * guardR, 2, maxY - 1);
-        const gd2 = (wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y);
-        if (gd2 < 4.84) moveScale = 0.32;
+        const ti = (spread * _LUT_SCALE) & _LUT_MASK;
+        wtx = _clamp(hx + _COS_LUT[ti] * guardR, 2, maxX - 1);
+        wty = _clamp(hy + _SIN_LUT[ti] * guardR, 2, maxY - 1);
+        if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) < 4.84) moveScale = 0.32;
       }
     } else if (localSiege) {
-      wtx = col._adjacentSiegeTarget.home.x;
-      wty = col._adjacentSiegeTarget.home.y;
+      wtx = adjTgt.home.x;
+      wty = adjTgt.home.y;
       ant.steeringToEnemy = true;
-      const td = Math.sqrt((wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y));
-      if (td < 4.0) closeTurn = true;
-      if (td <= 1.2) { applySep = false; moveScale = 0.25; }
+      const td2 = (wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay);
+      if (td2 < 16.0) closeTurn = true;
+      if (td2 <= 1.44) { applySep = false; moveScale = 0.25; }
     } else {
       const spread = (((ant.id * 0.6180339887) % 1) - 0.5) * 6.283185;
       const guardAng = (col.lastThreatAngle || 0) + spread;
       const guardR = col._hasRing ? (ringR + 1.0) : Math.min(8.5, Math.max(4, S.CFG.sim.defendRadius - 2));
-      wtx = S.clampNum(hx + Math.cos(guardAng) * guardR, 2, maxX - 1);
-      wty = S.clampNum(hy + Math.sin(guardAng) * guardR, 2, maxY - 1);
-      const gd2 = (wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y);
-      if (gd2 < 4.84) moveScale = 0.32;
+      const ti = (guardAng * _LUT_SCALE) & _LUT_MASK;
+      wtx = _clamp(hx + _COS_LUT[ti] * guardR, 2, maxX - 1);
+      wty = _clamp(hy + _SIN_LUT[ti] * guardR, 2, maxY - 1);
+      if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) < 4.84) moveScale = 0.32;
     }
     if (applySep && (ant._sepX !== 0 || ant._sepY !== 0)) {
       const sepScale = closeTurn ? sepW * 0.5 : sepW * 1.6;
-      wtx = S.clampNum(wtx + ant._sepX * sepScale, 2, maxX - 1);
-      wty = S.clampNum(wty + ant._sepY * sepScale, 2, maxY - 1);
+      wtx = _clamp(wtx + ant._sepX * sepScale, 2, maxX - 1);
+      wty = _clamp(wty + ant._sepY * sepScale, 2, maxY - 1);
       if (moveScale < 0.55) moveScale = 0.65;
     }
     if (colGates) {
-      const dxH = ant.x - hx, dyH = ant.y - hy;
+      const dxH = ax - hx, dyH = ay - hy;
       const hd2 = dxH * dxH + dyH * dyH;
       const rIn2 = (ringR - 0.6) * (ringR - 0.6);
       const rOut2 = (ringR - 0.5) * (ringR - 0.5);
@@ -1931,13 +2213,11 @@
               const d2 = dx * dx + dy * dy;
               if (d2 < nearGD2) { nearGD2 = d2; nearG = g; }
             }
-            const gdAnt2 = (nearG.x - ant.x) * (nearG.x - ant.x) + (nearG.y - ant.y) * (nearG.y - ant.y);
+            const gdAnt2 = (nearG.x - ax) * (nearG.x - ax) + (nearG.y - ay) * (nearG.y - ay);
             if (gdAnt2 <= 0.64) {
-              wtx = nearG.exitX;
-              wty = nearG.exitY;
+              wtx = nearG.exitX; wty = nearG.exitY;
             } else {
-              wtx = nearG.x;
-              wty = nearG.y;
+              wtx = nearG.x; wty = nearG.y;
             }
             moveScale = 1.0;
           }
@@ -1956,34 +2236,31 @@
             let nearG = colGates[0], nearGD2 = Infinity;
             for (let gi = 0; gi < colGates.length; gi++) {
               const g = colGates[gi];
-              const dx = g.x - ant.x, dy = g.y - ant.y;
+              const dx = g.x - ax, dy = g.y - ay;
               const d2 = dx * dx + dy * dy;
               if (d2 < nearGD2) { nearGD2 = d2; nearG = g; }
             }
             const antAng = Math.atan2(dyH, dxH);
-            const angDiff = S.wrapAngle(nearG.ang - antAng);
+            const angDiff = _wrap(nearG.ang - antAng);
             if (nearGD2 <= 0.64) {
-              wtx = nearG.enterX;
-              wty = nearG.enterY;
-              closeTurn = true;
+              wtx = nearG.enterX; wty = nearG.enterY; closeTurn = true;
             } else if (Math.abs(angDiff) <= 0.38) {
-              wtx = nearG.x;
-              wty = nearG.y;
-              closeTurn = true;
+              wtx = nearG.x; wty = nearG.y; closeTurn = true;
             } else {
-              const stepAng = antAng + Math.sign(angDiff) * Math.min(Math.abs(angDiff), 0.45);
+              const stepAng = antAng + (angDiff >= 0 ? 1 : -1) * Math.min(Math.abs(angDiff), 0.45);
               const orbitR = ringR + 2.2;
-              wtx = hx + Math.cos(stepAng) * orbitR;
-              wty = hy + Math.sin(stepAng) * orbitR;
+              const ti = (stepAng * _LUT_SCALE) & _LUT_MASK;
+              wtx = hx + _COS_LUT[ti] * orbitR;
+              wty = hy + _SIN_LUT[ti] * orbitR;
             }
             moveScale = 1.0;
           }
         }
       }
     }
-    const wa = Math.atan2(wty - ant.y, wtx - ant.x);
-    const turnGain = closeTurn ? S.clampNum(16.0 * subDt, 0, 0.98) : S.clampNum(8.5 * subDt, 0, 0.92);
-    ant.a += S.wrapAngle(wa - ant.a) * turnGain
+    const wa = _atan2(wty - ay, wtx - ax);
+    const turnGain = closeTurn ? _clamp(16.0 * subDt, 0, 0.98) : _clamp(8.5 * subDt, 0, 0.92);
+    ant.a += _wrap(wa - ant.a) * turnGain
            + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * (closeTurn ? 0.5 : 1.2);
     return moveScale;
   }
@@ -1997,30 +2274,61 @@
     const aProjSpeed = Math.max(4.0, S.CFG.sim.archerProjSpeed ?? 22.0);
     const aSplashR = Math.max(0.5, S.CFG.sim.archerSplashRadius ?? 1.4);
     const aSplashR2 = aSplashR * aSplashR;
-    const canScanWar = !!(warOn && S.colonies.length >= 2 && S.warHead && S.warGridW > 0 && S.warGridH > 0);
+    const canScanWar = !!(warOn && S.colonies.length >= 2 && S.warPackW > 0 && S.warGridW > 0 && S.warGridH > 0);
     const invWarCell = 1 / S.WAR_CELL;
     const gw = S.warGridW, gh = S.warGridH, gwM1 = gw - 1, ghM1 = gh - 1;
     const searchCells = Math.max(1, Math.ceil(aRange / S.WAR_CELL));
+    const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+    const pCell = S.WAR_PACK_CELL || 2, invPCell = 1 / pCell;
+    const packRad = Math.max(1, Math.ceil(aRange * invPCell));
+    const warCellMask = S.warCellMask;
+    const warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+    const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+    const warPackX = S.warPackX, warPackY = S.warPackY, warPackWi = S.warPackWi;
+    const warAlive = S.warAlive;
+    const warInSmoke = S.warInSmoke;
+    const obsThresh = S.CFG.sim.obstacleThreshold;
+    const bakedSmokeArch = typeof S.ensureBakedSmoke === 'function' ? S.ensureBakedSmoke() : null;
+    if (canScanWar && S._warSmokeVer !== S._blockGridVer) {
+      warInSmoke.fill(-1, 0, S.warCount || 0);
+      S._warSmokeVer = S._blockGridVer;
+    }
     const bk = S.world.blockKind;
     const bg = S.world.blockGrid;
     const nCol = S.colonies.length;
     const boss = S.bossState.boss;
     const minis = S.bossState.minis;
 
-    // 1. Archer firing logic
+    // 1. Archer firing logic (uses compact col._archers role list)
     for (let ci = 0; ci < nCol; ci++) {
       const col = S.colonies[ci];
-      const ants = col.ants;
-      const nA = ants.length;
+      const archList = (col._archers && col._roleListsTick === S._warHashTick) ? col._archers : col.ants;
+      const nA = archList.length;
+      if (nA === 0) continue;
       const ownerVal = ci + 1;
       const colBit = ci < 31 ? (1 << ci) : 0;
-      const enemyMask = ci < 31 ? ~colBit : -1;
+      const alliedMask = (ci < 31 && S.warAlliedMask) ? S.warAlliedMask[ci] : 0;
+      const enemyMask = ci < 31 ? ~(colBit | alliedMask) : -1;
       const attackingBoss = !!col._bossAttack;
+      const smokeSearch = !!col._smokeSearchActive;
 
       for (let ai = 0; ai < nA; ai++) {
-        const ant = ants[ai];
+        const ant = archList[ai];
         if (ant.role !== 'archer' || ant._dead || ant.building || ant.carrying) continue;
         if (ant.archerCooldown > 0) ant.archerCooldown = Math.max(0, ant.archerCooldown - dt);
+
+        // Fast reuse when on cooldown and current ant target is still alive & in range
+        if (ant.archerCooldown > 0 && ant.archerTarget && ant.archerTarget.type === 'ant') {
+          const prevRef = ant.archerTarget.ref;
+          if (prevRef && !prevRef._dead && prevRef.hp > 0) {
+            const pdx = prevRef.x - ant.x, pdy = prevRef.y - ant.y;
+            if (pdx * pdx + pdy * pdy <= aRange2) {
+              ant.archerTarget.x = prevRef.x;
+              ant.archerTarget.y = prevRef.y;
+              continue;
+            }
+          }
+        }
 
         let tgtType = null;
         let tgtRef = null;
@@ -2047,44 +2355,88 @@
           }
         }
 
-        // Priority B: enemy ant within archerRange (O(1) range-mask skip when no enemies nearby)
+        // Priority B: enemy ant within archerRange (packed 2x2 CSR + expanding Chebyshev rings + flat warHp/warAlive cache)
         if (!tgtType && canScanWar) {
-          let cx = (ant.x * invWarCell) | 0;
+          const ax = ant.x, ay = ant.y;
+          let cx = (ax * invWarCell) | 0;
           if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
-          let cy = (ant.y * invWarCell) | 0;
+          let cy = (ay * invWarCell) | 0;
           if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
           if (ci >= 31 || searchCells > S.warRangeRad || (S.warBucketRangeMask[cy * gw + cx] & enemyMask) !== 0) {
-            const x0 = cx > searchCells ? cx - searchCells : 0;
-            const x1 = cx + searchCells < gwM1 ? cx + searchCells : gwM1;
-            const y0 = cy > searchCells ? cy - searchCells : 0;
-            const y1 = cy + searchCells < ghM1 ? cy + searchCells : ghM1;
-            for (let by = y0; by <= y1; by++) {
-              const rowOff = by * gw;
-              for (let bx = x0; bx <= x1; bx++) {
-                if ((S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-                for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
-                  const eci = S.warCol[j];
-                  if (eci === ci) continue;
-                  const ecol = S.colonies[eci];
-                  if (!ecol || S.areColoniesAllied(col, ecol)) continue;
-                  const eAnt = S.warAntRef[j];
-                  if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
-                  const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
-                  const d2 = dx * dx + dy * dy;
-                  if (d2 <= aRange2 && d2 < bestD2) {
-                    // SMOKE slice 2: Smoke-Search (smoke_search) — archers of a
-                    // colony with this node shoot enemies inside dense smoke;
-                    // without it, smoke-occluded targets are skipped.
-                    if (!col._smokeSearchActive &&
-                        S.smokeAt(S.warX[j], S.warY[j]) > S.CFG.sim.obstacleThreshold) continue;
-                    bestD2 = d2;
-                    tgtType = 'ant';
-                    tgtRef = eAnt;
-                    tgtCol = ecol;
-                    tx = eAnt.x;
-                    ty = eAnt.y;
+            let pcx = (ax * invPCell) | 0;
+            if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+            let pcy = (ay * invPCell) | 0;
+            if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+            const warHpArch = S.warHp;
+            let bestWi = -1, bestEci = -1, bestEx = 0, bestEy = 0;
+            for (let ring = 0; ring <= packRad; ring++) {
+              if (ring >= 2) {
+                const minRingD = (ring - 1) * pCell;
+                if (minRingD * minRingD >= bestD2) break;
+              }
+              const ry0 = pcy - ring, ry1 = pcy + ring;
+              const rx0 = pcx - ring, rx1 = pcx + ring;
+              const cy0 = ry0 > 0 ? ry0 : 0, cy1 = ry1 < phM1 ? ry1 : phM1;
+              const cx0 = rx0 > 0 ? rx0 : 0, cx1 = rx1 < pwM1 ? rx1 : pwM1;
+              for (let py = cy0; py <= cy1; py++) {
+                const pMinY = py * pCell, pMaxY = pMinY + pCell;
+                const bdy = ay < pMinY ? (pMinY - ay) : (ay > pMaxY ? (ay - pMaxY) : 0);
+                const bdy2 = bdy * bdy;
+                if (bdy2 >= bestD2) continue;
+                const pRow = py * pw;
+                const isEdgeRow = (py === ry0 || py === ry1);
+                const stepX = (ring > 0 && !isEdgeRow) ? (rx1 - rx0) : 1;
+                const startX = isEdgeRow ? cx0 : (rx0 >= 0 ? rx0 : rx1);
+                for (let px = startX; px <= cx1; px += stepX) {
+                  if (px < 0) continue;
+                  const c = pRow + px;
+                  if ((warCellMask[c] & enemyMask) === 0) continue;
+                  const pMinX = px * pCell, pMaxX = pMinX + pCell;
+                  const bdx = ax < pMinX ? (pMinX - ax) : (ax > pMaxX ? (ax - pMaxX) : 0);
+                  if (bdx * bdx + bdy2 >= bestD2) continue;
+                  for (let r = warCellRunStart[c], rEnd = warCellRunEnd[c]; r < rEnd; r++) {
+                    const eci = warRunCol[r];
+                    if (eci === ci) continue;
+                    if (eci < 31 ? (((alliedMask >>> eci) & 1) !== 0) : S.areColoniesAllied(col, S.colonies[eci])) continue;
+                    for (let k = warRunStart[r], kEnd = warRunEnd[r]; k < kEnd; k++) {
+                      const ex = warPackX[k], ey = warPackY[k];
+                      const dx = ex - ax, dy = ey - ay;
+                      const d2 = dx * dx + dy * dy;
+                      if (d2 > aRange2 || d2 >= bestD2) continue;
+                      const j = warPackWi[k];
+                      if (warAlive[j] === 0 || (warHpArch && warHpArch[j] <= 0)) continue;
+                      if (!smokeSearch) {
+                        let inSm = warInSmoke[j];
+                        if (inSm === -1) {
+                          const sxi = ex | 0, syi = ey | 0;
+                          const sv = (bakedSmokeArch && sxi >= 0 && syi >= 0 && sxi < cols && syi < rows)
+                            ? bakedSmokeArch[syi * cols + sxi]
+                            : S.smokeAt(ex, ey);
+                          inSm = sv > obsThresh ? 1 : 0;
+                          warInSmoke[j] = inSm;
+                        }
+                        if (inSm === 1) continue;
+                      }
+                      bestD2 = d2;
+                      bestWi = j;
+                      bestEci = eci;
+                      bestEx = ex;
+                      bestEy = ey;
+                    }
                   }
                 }
+              }
+            }
+            if (bestWi !== -1) {
+              const eAnt = S.warAntRef[bestWi];
+              if (eAnt && !eAnt._dead && eAnt.hp > 0) {
+                tgtType = 'ant';
+                tgtRef = eAnt;
+                tgtCol = S.colonies[bestEci];
+                tx = bestEx;
+                ty = bestEy;
+              } else {
+                warAlive[bestWi] = 0;
               }
             }
           }
@@ -2163,7 +2515,16 @@
         }
 
         if (tgtType) {
-          ant.archerTarget = { type: tgtType, x: tx, y: ty, ref: tgtRef, colId: tgtCol ? tgtCol.id : null };
+          const tColId = tgtCol ? tgtCol.id : null;
+          if (ant.archerTarget) {
+            ant.archerTarget.type = tgtType;
+            ant.archerTarget.x = tx;
+            ant.archerTarget.y = ty;
+            ant.archerTarget.ref = tgtRef;
+            ant.archerTarget.colId = tColId;
+          } else {
+            ant.archerTarget = { type: tgtType, x: tx, y: ty, ref: tgtRef, colId: tColId };
+          }
           if (ant.archerCooldown <= 0) {
             const dx = tx - ant.x, dy = ty - ant.y;
             const dist = Math.hypot(dx, dy) || 0.001;
@@ -2260,15 +2621,52 @@
               ? p.targetRef : null;
             if (!hitAnt) {
               let bestD2 = aSplashR2;
-              for (let j = 0; j < defCol.ants.length; j++) {
-                const a = defCol.ants[j];
-                if (a._dead || a.hp <= 0) continue;
-                const d2 = (a.x - ix) * (a.x - ix) + (a.y - iy) * (a.y - iy);
-                if (d2 <= bestD2) { bestD2 = d2; hitAnt = a; }
+              if (S.warPackW > 0 && S.warPackH > 0 && S.warCount > 0) {
+                const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+                const invP = 1 / S.WAR_PACK_CELL;
+                const pr = Math.max(1, Math.ceil(aSplashR * invP));
+                const dci = defCol.index;
+                const dBit = dci < 31 ? (1 << dci) : -1;
+                let pcx = (ix * invP) | 0; if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+                let pcy = (iy * invP) | 0; if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+                const px0 = pcx > pr ? pcx - pr : 0, px1 = pcx + pr < pwM1 ? pcx + pr : pwM1;
+                const py0 = pcy > pr ? pcy - pr : 0, py1 = pcy + pr < phM1 ? pcy + pr : phM1;
+                const wCM = S.warCellMask, wRS = S.warCellRunStart, wRE = S.warCellRunEnd;
+                const wRC = S.warRunCol, wS = S.warRunStart, wE = S.warRunEnd;
+                const wPX = S.warPackX, wPY = S.warPackY, wPWi = S.warPackWi, wAl = S.warAlive;
+                for (let py = py0; py <= py1; py++) {
+                  const pRow = py * pw;
+                  for (let px = px0; px <= px1; px++) {
+                    const c = pRow + px;
+                    if ((wCM[c] & dBit) === 0) continue;
+                    for (let r = wRS[c], rEnd = wRE[c]; r < rEnd; r++) {
+                      if (wRC[r] !== dci) continue;
+                      for (let k = wS[r], kEnd = wE[r]; k < kEnd; k++) {
+                        const wIdx = wPWi[k];
+                        if (!wAl[wIdx]) continue;
+                        const dx = wPX[k] - ix, dy = wPY[k] - iy;
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 <= bestD2) {
+                          const a = S.warAntRef[wIdx];
+                          if (a && !a._dead && a.hp > 0) { bestD2 = d2; hitAnt = a; }
+                        }
+                      }
+                      break;
+                    }
+                  }
+                }
+              } else {
+                for (let j = 0; j < defCol.ants.length; j++) {
+                  const a = defCol.ants[j];
+                  if (a._dead || a.hp <= 0) continue;
+                  const d2 = (a.x - ix) * (a.x - ix) + (a.y - iy) * (a.y - iy);
+                  if (d2 <= bestD2) { bestD2 = d2; hitAnt = a; }
+                }
               }
             }
             if (hitAnt) {
               hitAnt.hp -= aDmg;
+              if (hitAnt._wi >= 0 && hitAnt._wi < (S.warCount || 0) && S.warHp) S.warHp[hitAnt._wi] = hitAnt.hp;
               hitAnt.damageTaken = (hitAnt.damageTaken || 0) + aDmg;
               if (shooter && !shooter._dead) shooter.damageDealt = (shooter.damageDealt || 0) + aDmg;
               if (attackerCol) attackerCol.damageDealt = (attackerCol.damageDealt || 0) + aDmg;
@@ -2276,6 +2674,7 @@
               if (hitAnt.hp <= 0) {
                 hitAnt.hp = 0;
                 hitAnt._dead = true;
+                if (hitAnt._wi >= 0 && hitAnt._wi < (S.warCount || 0) && S.warAlive) S.warAlive[hitAnt._wi] = 0;
                 defCol.combatDeaths = (defCol.combatDeaths || 0) + 1;
                 if (shooter && !shooter._dead) shooter.kills = (shooter.kills || 0) + 1;
               }
@@ -2290,14 +2689,20 @@
 
         S.acidSplats.push({ x: ix, y: iy, age: 0, maxAge: hitSomething ? 0.35 : 0.22 });
         if (S.acidSplats.length > 48) S.acidSplats.shift();
-        S.acidProjectiles.splice(pi, 1);
+        const lastP = S.acidProjectiles.length - 1;
+        if (pi !== lastP) S.acidProjectiles[pi] = S.acidProjectiles[lastP];
+        S.acidProjectiles.pop();
       }
     }
 
     // 3. Step impact splats (sim-time!)
     for (let si = S.acidSplats.length - 1; si >= 0; si--) {
       S.acidSplats[si].age += dt;
-      if (S.acidSplats[si].age >= S.acidSplats[si].maxAge) S.acidSplats.splice(si, 1);
+      if (S.acidSplats[si].age >= S.acidSplats[si].maxAge) {
+        const lastS = S.acidSplats.length - 1;
+        if (si !== lastS) S.acidSplats[si] = S.acidSplats[lastS];
+        S.acidSplats.pop();
+      }
     }
 
     // 4. Merge saboteur structure damage (Workstream C) into the shared map so
@@ -2314,12 +2719,16 @@
   }
   S.stepArchersAndProjectiles = stepArchersAndProjectiles;
 
-  function steerArcherAnt(col, ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, maxX, maxY, stepLen, sepW, ringR, colGates, myColIdx) {
+  function steerArcherAnt(ant) {
+    const col = _scCol, sub = _scSub, subSteps = _scSubSteps, subDt = _scSubDt, sqrtSubDt = _scSqrtSubDt;
+    const A = _scA, hx = _scHx, hy = _scHy, maxX = _scMaxX, maxY = _scMaxY;
+    const ringR = _scRingR, myColIdx = _scMyColIdx, maxSubMove = _scMaxSubMove;
     const kiteR = Math.max(1.5, S.CFG.sim.archerKiteDist ?? 4.0);
     const kiteR2 = kiteR * kiteR;
     const aRange = Math.max(kiteR + 2.0, S.CFG.sim.archerRange ?? 10.0);
     const optMin = kiteR + 1.5;
     const optMax = aRange * 0.88;
+    const ax = ant.x, ay = ant.y;
     let moveScale = 1.0;
     let closeTurn = false;
     ant.archerKiting = false;
@@ -2329,7 +2738,7 @@
     let hasCloseThreat = false;
     if (S.bossState.boss && S.bossState.boss.hp > 0) {
       const b = S.bossState.boss;
-      const dx = b.x - ant.x, dy = b.y - ant.y;
+      const dx = b.x - ax, dy = b.y - ay;
       const d2 = dx * dx + dy * dy;
       const bossKite2 = (kiteR + 3.0) * (kiteR + 3.0);
       if (d2 < bossKite2) {
@@ -2339,10 +2748,11 @@
         nearThreatY = b.y;
       }
     }
-    for (let mi = 0; mi < S.bossState.minis.length; mi++) {
-      const mb = S.bossState.minis[mi];
+    const minis = S.bossState.minis;
+    for (let mi = 0; mi < minis.length; mi++) {
+      const mb = minis[mi];
       if (mb.hp <= 0) continue;
-      const dx = mb.x - ant.x, dy = mb.y - ant.y;
+      const dx = mb.x - ax, dy = mb.y - ay;
       const d2 = dx * dx + dy * dy;
       if (d2 < nearThreatD2) {
         hasCloseThreat = true;
@@ -2351,132 +2761,183 @@
         nearThreatY = mb.y;
       }
     }
-    if (S.warHead && S.warGridW > 0 && S.warGridH > 0 && S.colonies.length >= 2) {
+    if (S.warPackW > 0 && S.warGridW > 0 && S.warGridH > 0 && S.colonies.length >= 2 && (sub === 0 || !ant._noKiteEnemyChunk)) {
       const invWarCell = 1 / S.WAR_CELL;
-      const gw = S.warGridW, gh = S.warGridH;
-      const cx = S.clampNum((ant.x * invWarCell) | 0, 0, gw - 1);
-      const cy = S.clampNum((ant.y * invWarCell) | 0, 0, gh - 1);
-      const sc = Math.max(1, Math.ceil(kiteR / S.WAR_CELL));
+      const gw = S.warGridW, gh = S.warGridH, gwM1 = gw - 1, ghM1 = gh - 1;
+      let cx = (ax * invWarCell) | 0;
+      if (cx < 0) cx = 0; else if (cx > gwM1) cx = gwM1;
+      let cy = (ay * invWarCell) | 0;
+      if (cy < 0) cy = 0; else if (cy > ghM1) cy = ghM1;
+      const checkR = kiteR;
+      const checkR2 = kiteR2;
+      const sc4 = Math.max(1, Math.ceil(checkR * invWarCell));
       const colBit = myColIdx < 31 ? (1 << myColIdx) : 0;
-      const enemyMask = myColIdx < 31 ? ~colBit : -1;
-      if (myColIdx >= 31 || sc > S.warRangeRad || (S.warBucketRangeMask[cy * gw + cx] & enemyMask) !== 0) {
-        const x0 = Math.max(0, cx - sc), x1 = Math.min(gw - 1, cx + sc);
-        const y0 = Math.max(0, cy - sc), y1 = Math.min(gh - 1, cy + sc);
+      const alliedMask = (myColIdx < 31 && S.warAlliedMask) ? S.warAlliedMask[myColIdx] : 0;
+      const enemyMask = myColIdx < 31 ? ~(colBit | alliedMask) : -1;
+      const coarseMask = (sc4 === 1 && S.warBucketNbMask) ? S.warBucketNbMask[cy * gw + cx] : S.warBucketRangeMask[cy * gw + cx];
+      const mayHaveEnemy = (myColIdx >= 31 || sc4 > S.warRangeRad || (coarseMask & enemyMask) !== 0);
+      let anyInBuf = false;
+      if (mayHaveEnemy) {
+        const pw = S.warPackW, ph = S.warPackH, pwM1 = pw - 1, phM1 = ph - 1;
+        const pCell = S.WAR_PACK_CELL || 2, invPCell = 1 / pCell;
+        const warCellMask = S.warCellMask;
+        const warCellRunStart = S.warCellRunStart, warCellRunEnd = S.warCellRunEnd;
+        const warRunCol = S.warRunCol, warRunStart = S.warRunStart, warRunEnd = S.warRunEnd;
+        const warPackX = S.warPackX, warPackY = S.warPackY, warPackWi = S.warPackWi;
+        const warAlive = S.warAlive;
+        let pcx = (ax * invPCell) | 0;
+        if (pcx < 0) pcx = 0; else if (pcx > pwM1) pcx = pwM1;
+        let pcy = (ay * invPCell) | 0;
+        if (pcy < 0) pcy = 0; else if (pcy > phM1) pcy = phM1;
+        const pRad = Math.max(1, Math.ceil(checkR * invPCell));
+        const x0 = pcx > pRad ? pcx - pRad : 0;
+        const x1 = pcx + pRad < pwM1 ? pcx + pRad : pwM1;
+        const y0 = pcy > pRad ? pcy - pRad : 0;
+        const y1 = pcy + pRad < phM1 ? pcy + pRad : phM1;
         for (let by = y0; by <= y1; by++) {
-          const rowOff = by * gw;
+          const pMinY = by * pCell, pMaxY = pMinY + pCell;
+          const bdy = ay < pMinY ? (pMinY - ay) : (ay > pMaxY ? (ay - pMaxY) : 0);
+          const bdy2 = bdy * bdy;
+          const limY2 = anyInBuf ? nearThreatD2 : checkR2;
+          if (bdy2 >= limY2) continue;
+          const rowOff = by * pw;
           for (let bx = x0; bx <= x1; bx++) {
-            if ((S.warBucketColMask[rowOff + bx] & enemyMask) === 0) continue;
-            for (let j = S.warHead[rowOff + bx]; j !== -1; j = S.warNext[j]) {
-              const eci = S.warCol[j];
+            const c = rowOff + bx;
+            if ((warCellMask[c] & enemyMask) === 0) continue;
+            const pMinX = bx * pCell, pMaxX = pMinX + pCell;
+            const bdx = ax < pMinX ? (pMinX - ax) : (ax > pMaxX ? (ax - pMaxX) : 0);
+            const lim2 = anyInBuf ? nearThreatD2 : checkR2;
+            if (bdx * bdx + bdy2 >= lim2) continue;
+            for (let r = warCellRunStart[c], rEnd = warCellRunEnd[c]; r < rEnd; r++) {
+              const eci = warRunCol[r];
               if (eci === myColIdx) continue;
-              const ecol = S.colonies[eci];
-              if (!ecol || S.areColoniesAllied(col, ecol)) continue;
-              const eAnt = S.warAntRef[j];
-              if (!eAnt || eAnt._dead || eAnt.hp <= 0) continue;
-              const dx = S.warX[j] - ant.x, dy = S.warY[j] - ant.y;
-              const d2 = dx * dx + dy * dy;
-              if (d2 < nearThreatD2) {
-                hasCloseThreat = true;
-                nearThreatD2 = d2;
-                nearThreatX = S.warX[j];
-                nearThreatY = S.warY[j];
+              if (eci < 31 ? (((alliedMask >>> eci) & 1) !== 0) : S.areColoniesAllied(col, S.colonies[eci])) continue;
+              for (let k = warRunStart[r], kEnd = warRunEnd[r]; k < kEnd; k++) {
+                const ex = warPackX[k], ey = warPackY[k];
+                const dx = ex - ax, dy = ey - ay;
+                const d2 = dx * dx + dy * dy;
+                if (d2 >= (anyInBuf ? nearThreatD2 : checkR2)) continue;
+                const j = warPackWi[k];
+                if (warAlive[j] === 0) continue;
+                anyInBuf = true;
+                if (d2 < nearThreatD2) {
+                  hasCloseThreat = true;
+                  nearThreatD2 = d2;
+                  nearThreatX = ex;
+                  nearThreatY = ey;
+                }
               }
             }
           }
         }
       }
+      if (sub === 0) ant._noKiteEnemyChunk = !anyInBuf;
     }
 
     let wtx = hx, wty = hy;
     if (hasCloseThreat) {
-      // Kite directly away from close enemy!
       ant.archerKiting = true;
-      const fx = ant.x - nearThreatX, fy = ant.y - nearThreatY;
-      const fd = Math.hypot(fx, fy) || 0.01;
-      wtx = S.clampNum(ant.x + (fx / fd) * 6.0, 2, maxX - 1);
-      wty = S.clampNum(ant.y + (fy / fd) * 6.0, 2, maxY - 1);
+      const fx = ax - nearThreatX, fy = ay - nearThreatY;
+      const fd = Math.sqrt(fx * fx + fy * fy) || 0.01;
+      const invFd6 = 6.0 / fd;
+      wtx = _clamp(ax + fx * invFd6, 2, maxX - 1);
+      wty = _clamp(ay + fy * invFd6, 2, maxY - 1);
       closeTurn = true;
       moveScale = 1.0;
     } else if (ant.archerTarget) {
       const tx = ant.archerTarget.x, ty = ant.archerTarget.y;
-      const dx = tx - ant.x, dy = ty - ant.y;
-      const dist = Math.hypot(dx, dy) || 0.01;
-      if (dist > optMax) {
+      const dx = tx - ax, dy = ty - ay;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > optMax * optMax) {
         wtx = tx; wty = ty;
         moveScale = 0.85;
-      } else if (dist < optMin) {
-        // Gentle step back into optimal standoff range
-        wtx = S.clampNum(ant.x - (dx / dist) * 4.0, 2, maxX - 1);
-        wty = S.clampNum(ant.y - (dy / dist) * 4.0, 2, maxY - 1);
+      } else if (d2 < optMin * optMin) {
+        const dist = Math.sqrt(d2) || 0.01;
+        const inv4 = 4.0 / dist;
+        wtx = _clamp(ax - dx * inv4, 2, maxX - 1);
+        wty = _clamp(ay - dy * inv4, 2, maxY - 1);
         moveScale = 0.65;
       } else {
-        // Hold firing position and face target
-        const wa = Math.atan2(dy, dx);
-        ant.a += S.wrapAngle(wa - ant.a) * S.clampNum(12.0 * subDt, 0, 0.95);
+        const wa = _atan2(dy, dx);
+        ant.a += _wrap(wa - ant.a) * _clamp(12.0 * subDt, 0, 0.95);
         return 0.12;
       }
     } else if (col._bossAttack && S.bossState.boss && S.bossState.boss.hp > 0 &&
-               ((S.bossState.boss.x - ant.x) * (S.bossState.boss.x - ant.x) + (S.bossState.boss.y - ant.y) * (S.bossState.boss.y - ant.y) <= 36.0 * 36.0)) {
+               ((S.bossState.boss.x - ax) * (S.bossState.boss.x - ax) + (S.bossState.boss.y - ay) * (S.bossState.boss.y - ay) <= 1296.0)) {
       wtx = S.bossState.boss.x;
       wty = S.bossState.boss.y;
-      const dist = Math.hypot(wtx - ant.x, wty - ant.y);
-      if (dist <= optMax) moveScale = 0.25;
+      if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) <= optMax * optMax) moveScale = 0.25;
     } else if (ant.helpTarget && ant.helpTimer > 0) {
       wtx = ant.helpTarget.x;
       wty = ant.helpTarget.y;
-      const dist = Math.hypot(wtx - ant.x, wty - ant.y);
-      if (dist <= optMax) moveScale = 0.3;
+      if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) <= optMax * optMax) moveScale = 0.3;
     } else if (col._adjacentSiegeTarget && !col._nestThreatened &&
-               (((ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy) <= ((col._defendR || 10) + 12.0) ** 2) ||
-                ((ant.x - col._adjacentSiegeTarget.home.x) ** 2 + (ant.y - col._adjacentSiegeTarget.home.y) ** 2 <= 28.0 * 28.0))) {
+               (((ax - hx) * (ax - hx) + (ay - hy) * (ay - hy) <= _scLocalRallyR2) ||
+                ((ax - col._adjacentSiegeTarget.home.x) * (ax - col._adjacentSiegeTarget.home.x) + (ay - col._adjacentSiegeTarget.home.y) * (ay - col._adjacentSiegeTarget.home.y) <= 784.0))) {
       wtx = col._adjacentSiegeTarget.home.x;
       wty = col._adjacentSiegeTarget.home.y;
-      const dist = Math.hypot(wtx - ant.x, wty - ant.y);
-      if (dist <= optMax) moveScale = 0.25;
+      if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) <= optMax * optMax) moveScale = 0.25;
     } else {
-      // Patrol slightly inside/around defensive ring
       const spread = (((ant.id * 0.6180339887) % 1) - 0.5) * 6.283185;
       const guardR = col._hasRing ? (ringR + 0.5) : Math.min(7.5, Math.max(3.5, S.CFG.sim.defendRadius - 3));
-      wtx = S.clampNum(hx + Math.cos(spread) * guardR, 2, maxX - 1);
-      wty = S.clampNum(hy + Math.sin(spread) * guardR, 2, maxY - 1);
-      if ((wtx - ant.x) * (wtx - ant.x) + (wty - ant.y) * (wty - ant.y) < 4.0) moveScale = 0.28;
+      const ti = (spread * _LUT_SCALE) & _LUT_MASK;
+      wtx = _clamp(hx + _COS_LUT[ti] * guardR, 2, maxX - 1);
+      wty = _clamp(hy + _SIN_LUT[ti] * guardR, 2, maxY - 1);
+      if ((wtx - ax) * (wtx - ax) + (wty - ay) * (wty - ay) < 4.0) moveScale = 0.28;
     }
 
-    const wa = Math.atan2(wty - ant.y, wtx - ant.x);
-    const turnGain = closeTurn ? S.clampNum(16.0 * subDt, 0, 0.98) : S.clampNum(9.0 * subDt, 0, 0.92);
-    ant.a += S.wrapAngle(wa - ant.a) * turnGain + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.6;
+    const wa = _atan2(wty - ay, wtx - ax);
+    const turnGain = closeTurn ? _clamp(16.0 * subDt, 0, 0.98) : _clamp(9.0 * subDt, 0, 0.92);
+    ant.a += _wrap(wa - ant.a) * turnGain + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.6;
     return moveScale;
   }
 
-  function steerForagerAnt(
-    col, ant, subDt, sqrtSubDt, A, hx, hy, cols, rows, ownerVal, thresh, obsDist, obsStrength,
-    ringR, foodSenseR, foodSenseR2, invFoodSenseR, foodPreR2, homeSenseR2, invHomeSenseR,
-    alarmRepelW, alarmCells, trailAvoidThresh, trailAvoidW, useTrailAvoid, invTrailAvoidScale,
-    sepW, avoidR2, hasAnyAvoidFood, nFoods, pherCur, pherExitCur, pherAlarmCur,
-    colGates, colHubs, foods, cosSA, sinSA, ownBit, foreignMask
-  ) {
+  function steerForagerAnt(ant) {
+    const col = _scCol, sub = _scSub, subDt = _scSubDt, sqrtSubDt = _scSqrtSubDt, A = _scA;
+    const hx = _scHx, hy = _scHy, cols = _scCols, rows = _scRows, ownerVal = _scOwnerVal;
+    const thresh = _scThresh, obsDist = _scObsDist, obsStrength = _scObsStrength, ringR = _scRingR;
+    const foodSenseR2 = _scFoodSenseR2, invFoodSenseR = _scInvFoodSenseR;
+    const foodPreR2 = _scFoodPreR2, homeSenseR2 = _scHomeSenseR2, invHomeSenseR = _scInvHomeSenseR;
+    const alarmRepelW = _scAlarmRepelW, alarmCells = _scAlarmCells;
+    const trailAvoidThresh = _scTrailAvoidThresh, trailAvoidW = _scTrailAvoidW;
+    const useTrailAvoid = _scUseTrailAvoid, invTrailAvoidScale = _scInvTrailAvoidScale;
+    const sepW = _scSepW, avoidR2 = _scAvoidR2, hasAnyAvoidFood = _scHasAnyAvoidFood, nFoods = _scNFoods;
+    const pherCur = _scPherCur, pherExitCur = _scPherExitCur, pherAlarmCur = _scPherAlarmCur;
+    const colGates = _scColGates, colHubs = _scColHubs, foods = _scFoods;
+    const cosSA = _scCosSA, sinSA = _scSinSA, ownBit = _scOwnBit, foreignMask = _scForeignMask;
+    const colSmokeSee = _scColSmokeSee;
     const ax = ant.x, ay = ant.y;
     const carrying = ant.carrying;
     const isWorker = (ant.role !== 'soldier');
-    // Smoke-Sight (smoke_sight): computed once per colony step and passed in
-    // via col._smokeSeeActive (set by stepColonyAnts) so ants detect food and
-    // pheromones through smoke instead of having the signal suppressed.
-    const colSmokeSee = !!col._smokeSeeActive;
+    const smokeCoarse = _scSmokeCoarse;
+    const scW = _scSmokeCoarseW;
+    const fAvoidSt = _scFAvoidArr, fAvoidVal = _scFAvoidVal, fAvoidOwn = _scFAvoidOwn;
+    const fAvoidCur = _scFAvoidStamp, fAvoidOk = (useTrailAvoid && !carrying && fAvoidSt !== null);
     // 1. Antenna sensing (own return/exit + alarm avoidance + foreign-trail avoidance + food / hub)
     let bestSide = 0;
     const xi0 = ax | 0, yi0 = ay | 0;
     let bestVal = 0;
-    if (xi0 >= 0 && yi0 >= 0 && xi0 < cols && yi0 < rows) {
-      const gi0 = yi0 * cols + xi0;
+    const inBounds0 = (xi0 >= 0 && yi0 >= 0 && xi0 < cols && yi0 < rows);
+    const gi0 = inBounds0 ? (yi0 * cols + xi0) : -1;
+    if (inBounds0) {
       bestVal = pherCur[gi0] * 0.25;
       if (!carrying && pherExitCur) bestVal += pherExitCur[gi0] * 0.06;
       if (isWorker && col.alarmActive && pherAlarmCur) bestVal -= pherAlarmCur[gi0] * alarmRepelW * 0.5;
     }
     let foreignHere = 0, ownHereNorm = 0;
     if (useTrailAvoid && !carrying) {
-      foreignHere = S.sampleForeignForAvoid(col, cols, rows, ax, ay, invTrailAvoidScale, ownBit, foreignMask);
-      ownHereNorm = S._crossOwn;
+      if (fAvoidOk && gi0 >= 0 && fAvoidSt[gi0] === fAvoidCur) {
+        foreignHere = fAvoidVal[gi0];
+        ownHereNorm = fAvoidOwn[gi0];
+      } else {
+        foreignHere = S.sampleForeignForAvoid(col, cols, rows, ax, ay, invTrailAvoidScale, ownBit, foreignMask);
+        ownHereNorm = S._crossOwn;
+      }
     }
+    const checkAntennaSmoke = !colSmokeSee && (
+      !smokeCoarse || !inBounds0 || A.senseDist > 4.0 ||
+      (smokeCoarse[(yi0 >> 2) * scW + (xi0 >> 2)] & 2) !== 0
+    );
     const foreignDomHere = (foreignHere > trailAvoidThresh && foreignHere > ownHereNorm * 1.1);
     if (foreignDomHere) {
       const ex = foreignHere - trailAvoidThresh;
@@ -2488,43 +2949,57 @@
     const ownFarms = col._ownedFarms || S.world.farms;
     let hasNearFarm = false;
     let hasNearSeed = false;
-    const seedSenseR2 = foodSenseR2 * 2.25;
-    const invSeedSenseR = invFoodSenseR / 1.5;
     if (!carrying) {
-      if (curFoodsLen > 0) {
-        for (let f = 0; f < curFoodsLen; f++) {
-          if (isWorker && hasAnyAvoidFood && _foodAvoidMask[f]) continue;
-          const fd = foods[f];
-          if (!fd) continue;
-          const fdx = fd.x - ax, fdy = fd.y - ay;
-          if (fdx * fdx + fdy * fdy < foodPreR2) {
-            if (nearFood0 === -1) nearFood0 = f;
-            else { nearFood1 = f; break; }
+      // Exact substep triangle-inequality cache: on sub===0 scan with padded radius (foodPreR + maxSubMove);
+      // if nothing is inside the padded radius, sub=1..subSteps-1 skip all food/farm/seed scans in O(1)!
+      if (sub === 0 || ant._nearFoodVer !== _fdFoodVer) {
+        const bufR2 = _scSubSteps > 1 ? _scFoodPreBufR2 : foodPreR2;
+        if (curFoodsLen > 0) {
+          for (let f = 0; f < curFoodsLen; f++) {
+            if (isWorker && hasAnyAvoidFood && _foodAvoidMask[f]) continue;
+            const fdx = _fdX[f] - ax, fdy = _fdY[f] - ay;
+            if (fdx * fdx + fdy * fdy < bufR2) {
+              if (nearFood0 === -1) nearFood0 = f;
+              else { nearFood1 = f; break; }
+            }
           }
         }
-      }
-      if (ownFarms.length > 0) {
-        for (let fi = 0; fi < ownFarms.length; fi++) {
-          const fm = ownFarms[fi];
-          if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
-          const fdx = fm.x - ax, fdy = fm.y - ay;
-          if (fdx * fdx + fdy * fdy < foodPreR2) { hasNearFarm = true; break; }
+        if (ownFarms.length > 0) {
+          for (let fi = 0; fi < ownFarms.length; fi++) {
+            const fm = ownFarms[fi];
+            if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
+            const fdx = fm.x - ax, fdy = fm.y - ay;
+            if (fdx * fdx + fdy * fdy < bufR2) { hasNearFarm = true; break; }
+          }
         }
-      }
-      if (S.world.seeds.length > 0) {
-        const seedPreR = foodSenseR * 1.5 + A.senseDist;
-        const seedPreR2 = seedPreR * seedPreR;
-        for (let si = 0; si < S.world.seeds.length; si++) {
-          const sd = S.world.seeds[si];
-          const sdx = sd.x - ax, sdy = sd.y - ay;
-          if (sdx * sdx + sdy * sdy < seedPreR2) { hasNearSeed = true; break; }
+        const seedsArr = S.world.seeds;
+        if (seedsArr.length > 0) {
+          const sBufR2 = _scSeedPreBufR2;
+          for (let si = 0; si < seedsArr.length; si++) {
+            const sd = seedsArr[si];
+            const sdx = sd.x - ax, sdy = sd.y - ay;
+            if (sdx * sdx + sdy * sdy < sBufR2) { hasNearSeed = true; break; }
+          }
         }
+        ant._nearFood0 = nearFood0;
+        ant._nearFood1 = nearFood1;
+        ant._hasNearFarm = hasNearFarm;
+        ant._hasNearSeed = hasNearSeed;
+        ant._nearFoodVer = _fdFoodVer;
+      } else {
+        nearFood0 = ant._nearFood0;
+        nearFood1 = ant._nearFood1;
+        hasNearFarm = ant._hasNearFarm;
+        hasNearSeed = ant._hasNearSeed;
+        if (nearFood0 >= curFoodsLen) nearFood0 = -1;
+        if (nearFood1 >= curFoodsLen) nearFood1 = -1;
       }
     }
-    const carryHub = carrying ? S.pickNearestHub(colHubs, ax, ay) : null;
+    const carryHub = carrying ? (colHubs.length === 1 ? colHubs[0] : S.pickNearestHub(colHubs, ax, ay)) : null;
     const senseDist = A.senseDist;
     const senseAngle = A.senseAngle;
-    const ca0 = Math.cos(ant.a), sa0 = Math.sin(ant.a);
+    const ti0 = (ant.a * _LUT_SCALE) & _LUT_MASK;
+    const ca0 = _COS_LUT[ti0], sa0 = _SIN_LUT[ti0];
 
     let fnLeft = 0, fnCenter = 0, fnRight = 0, ownCenterNorm = 0;
     for (let s = -1; s <= 1; s++) {
@@ -2542,8 +3017,9 @@
       const sy = ay + dsy * senseDist;
       let val = 0;
       const sxi = sx | 0, syi = sy | 0;
-      if (sxi >= 0 && syi >= 0 && sxi < cols && syi < rows) {
-        const sgi = syi * cols + sxi;
+      const sIn = (sxi >= 0 && syi >= 0 && sxi < cols && syi < rows);
+      const sgi = sIn ? (syi * cols + sxi) : -1;
+      if (sIn) {
         val = pherCur[sgi];
         if (!carrying && pherExitCur) val += pherExitCur[sgi] * 0.22;
         if (isWorker && col.alarmActive && pherAlarmCur) {
@@ -2552,8 +3028,14 @@
         }
       }
       if (useTrailAvoid && !carrying) {
-        const fn = S.sampleForeignForAvoid(col, cols, rows, sx, sy, invTrailAvoidScale, ownBit, foreignMask);
-        const ownNormS = S._crossOwn;
+        let fn, ownNormS;
+        if (fAvoidOk && sgi >= 0 && fAvoidSt[sgi] === fAvoidCur) {
+          fn = fAvoidVal[sgi];
+          ownNormS = fAvoidOwn[sgi];
+        } else {
+          fn = S.sampleForeignForAvoid(col, cols, rows, sx, sy, invTrailAvoidScale, ownBit, foreignMask);
+          ownNormS = S._crossOwn;
+        }
         if (s === -1) fnLeft = fn;
         else if (s === 0) { fnCenter = fn; ownCenterNorm = ownNormS; }
         else fnRight = fn;
@@ -2563,52 +3045,51 @@
         }
       }
 
-      const sm = S.smokeAt(sx, sy, ownerVal);
-      // Smoke-Sight (smoke_sight): ants detect food & pheromones THROUGH smoke,
-      // so the smoke occlusion penalty on the antenna sample is skipped when the
-      // tech is researched (food/pher signal is no longer suppressed by smoke).
-      if (sm > thresh && !colSmokeSee) val -= (sm - thresh) * 45.0;
+      if (checkAntennaSmoke) {
+        const sm = _fastSmokeAt(sx, sy);
+        if (sm > thresh) val -= (sm - thresh) * 45.0;
+      }
 
       if (!carrying) {
         if (nearFood0 !== -1) {
-          const fd0 = foods[nearFood0];
-          const dx0 = fd0.x - sx, dy0 = fd0.y - sy;
+          const invFR2S = _OMS_LUT_N / foodSenseR2;
+          const dx0 = _fdX[nearFood0] - sx, dy0 = _fdY[nearFood0] - sy;
           const d20 = dx0 * dx0 + dy0 * dy0;
           if (d20 < foodSenseR2) {
-            val += (1 - Math.sqrt(d20) * invFoodSenseR) * 18;
+            val += _ONE_MINUS_SQRT_LUT[(d20 * invFR2S) | 0] * 18;
             haveFoodSense = true;
           }
           if (nearFood1 !== -1) {
-            const fd1 = foods[nearFood1];
-            const dx1 = fd1.x - sx, dy1 = fd1.y - sy;
+            const dx1 = _fdX[nearFood1] - sx, dy1 = _fdY[nearFood1] - sy;
             const d21 = dx1 * dx1 + dy1 * dy1;
             if (d21 < foodSenseR2) {
-              val += (1 - Math.sqrt(d21) * invFoodSenseR) * 18;
+              val += _ONE_MINUS_SQRT_LUT[(d21 * invFR2S) | 0] * 18;
               haveFoodSense = true;
             }
           }
         }
-        // Sense own farms with harvestable pool (pre-filtered outside 3-antenna loop)
         if (hasNearFarm) {
+          const invFR2S = _OMS_LUT_N / foodSenseR2;
           for (let fi = 0; fi < ownFarms.length; fi++) {
             const fm = ownFarms[fi];
             if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
             const fdx = fm.x - sx, fdy = fm.y - sy;
             const fd2 = fdx * fdx + fdy * fdy;
             if (fd2 < foodSenseR2) {
-              val += (1 - Math.sqrt(fd2) * invFoodSenseR) * (fm.isBlack ? 26 : 19);
+              val += _ONE_MINUS_SQRT_LUT[(fd2 * invFR2S) | 0] * (fm.isBlack ? 26 : 19);
               haveFoodSense = true;
             }
           }
         }
-        // Sense loose seeds on ground (pre-filtered outside 3-antenna loop)
         if (hasNearSeed) {
-          for (let si = 0; si < S.world.seeds.length; si++) {
-            const sd = S.world.seeds[si];
+          const seedsArr = S.world.seeds;
+          const invSR2S = _OMS_LUT_N / _scSeedSenseR2;
+          for (let si = 0; si < seedsArr.length; si++) {
+            const sd = seedsArr[si];
             const sdx = sd.x - sx, sdy = sd.y - sy;
             const sd2 = sdx * sdx + sdy * sdy;
-            if (sd2 < seedSenseR2) {
-              val += (1 - Math.sqrt(sd2) * invSeedSenseR) * (sd.isBlack ? 38 : 24);
+            if (sd2 < _scSeedSenseR2) {
+              val += _ONE_MINUS_SQRT_LUT[(sd2 * invSR2S) | 0] * (sd.isBlack ? 38 : 24);
               haveFoodSense = true;
             }
           }
@@ -2617,14 +3098,13 @@
         const dx = carryHub.x - sx, dy = carryHub.y - sy;
         const d2 = dx * dx + dy * dy;
         if (d2 < homeSenseR2) {
-          val += (1 - Math.sqrt(d2) * invHomeSenseR) * 22;
+          val += _ONE_MINUS_SQRT_LUT[(d2 * (_OMS_LUT_N / homeSenseR2)) | 0] * 22;
         }
       }
       if (val > bestVal) { bestVal = val; bestSide = s * senseAngle; }
     }
 
-    const trailTrustMult = (col.tactics && S.CFG.sim.tacticsEnabled) ? col.tactics.biases.trailTrustMult : 1.0;
-    ant.a += bestSide * A.pherGlide * trailTrustMult * subDt * 2.2
+    ant.a += bestSide * _clamp(A.pherGlide * _scTrailTrustMult * subDt * 2.2, 0, 1.35)
            + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 3.2;
 
     if (useTrailAvoid && !carrying && !haveFoodSense) {
@@ -2633,15 +3113,16 @@
         const rawEx = (fnCenter > foreignHere ? fnCenter : foreignHere) - trailAvoidThresh;
         const excess = rawEx < 1.8 ? rawEx : 1.8;
         if (foreignDomHere || (fnLeft > trailAvoidThresh && fnRight > trailAvoidThresh)) {
-          const homeAng = Math.atan2(hy - ay, hx - ax);
-          ant.a += S.wrapAngle(homeAng - ant.a) * S.clampNum(excess * trailAvoidW * 5.0 * subDt, 0, 0.82);
+          const homeAng = _atan2(hy - ay, hx - ax);
+          ant.a += _wrap(homeAng - ant.a) * _clamp(excess * trailAvoidW * 5.0 * subDt, 0, 0.82);
         } else {
           const steerDir = (fnLeft + 0.05 < fnRight) ? -1 : ((fnRight + 0.05 < fnLeft) ? 1 : (ant.turnBias >= 0 ? 1 : -1));
-          ant.a += steerDir * S.clampNum(excess * trailAvoidW * 4.5 * subDt, 0, 0.85);
+          ant.a += steerDir * _clamp(excess * trailAvoidW * 4.5 * subDt, 0, 0.85);
         }
         if (ant.target && (fnDomCenter || foreignDomHere)) {
           const tdx = ant.target.x - ax, tdy = ant.target.y - ay;
-          if (tdx * Math.cos(ant.a) + tdy * Math.sin(ant.a) > 0 && (tdx * tdx + tdy * tdy) > foodSenseR2) {
+          const tiT = (ant.a * _LUT_SCALE) & _LUT_MASK;
+          if (tdx * _COS_LUT[tiT] + tdy * _SIN_LUT[tiT] > 0 && (tdx * tdx + tdy * tdy) > foodSenseR2) {
             ant.target = null;
           }
         }
@@ -2649,10 +3130,10 @@
     }
 
     if (!isWorker && (ant._sepX !== 0 || ant._sepY !== 0)) {
-      const sepAng = Math.atan2(ant._sepY, ant._sepX);
+      const sepAng = _atan2(ant._sepY, ant._sepX);
       const sepMagRaw = Math.sqrt(ant._sepX * ant._sepX + ant._sepY * ant._sepY);
       const sepMag = sepMagRaw < 1.0 ? sepMagRaw : 1.0;
-      ant.a += S.wrapAngle(sepAng - ant.a) * S.clampNum(sepW * 4.5 * sepMag * subDt, 0, 0.96);
+      ant.a += _wrap(sepAng - ant.a) * _clamp(sepW * 4.5 * sepMag * subDt, 0, 0.96);
     }
 
     if (isWorker && !carrying && hasAnyAvoidFood) {
@@ -2661,11 +3142,10 @@
       }
       for (let f = 0; f < curFoodsLen; f++) {
         if (!_foodAvoidMask[f]) continue;
-        const fd = foods[f];
-        const fdx = ax - fd.x, fdy = ay - fd.y;
+        const fdx = ax - _fdX[f], fdy = ay - _fdY[f];
         if (fdx * fdx + fdy * fdy < avoidR2) {
-          const awayA = Math.atan2(fdy, fdx);
-          ant.a += S.wrapAngle(awayA - ant.a) * S.clampNum(7.5 * subDt, 0, 0.92);
+          const awayA = _atan2(fdy, fdx);
+          ant.a += _wrap(awayA - ant.a) * _clamp(7.5 * subDt, 0, 0.92);
           break;
         }
       }
@@ -2680,8 +3160,8 @@
         if (d2 < nearAlD2) { nearAlD2 = d2; nearAl = ac; }
       }
       if (nearAl) {
-        const awayA = Math.atan2(ay - nearAl.y, ax - nearAl.x);
-        ant.a += S.wrapAngle(awayA - ant.a) * S.clampNum(5.5 * subDt, 0, 0.85);
+        const awayA = _atan2(ay - nearAl.y, ax - nearAl.x);
+        ant.a += _wrap(awayA - ant.a) * _clamp(5.5 * subDt, 0, 0.85);
       }
     }
 
@@ -2713,28 +3193,27 @@
             }
             if (clearG) { nearG = clearG; nearD2 = clearD2; }
             const antAng = Math.atan2(dyH, dxH);
-            const angDiff = S.wrapAngle(nearG.ang - antAng);
+            const angDiff = _wrap(nearG.ang - antAng);
             if (nearD2 <= 0.64) {
-              tx = hx; ty = hy;
-              threadingGate = true;
+              tx = hx; ty = hy; threadingGate = true;
             } else if (Math.abs(angDiff) <= 0.34) {
-              tx = nearG.x; ty = nearG.y;
-              threadingGate = nearD2 < 30.25;
+              tx = nearG.x; ty = nearG.y; threadingGate = nearD2 < 30.25;
             } else {
-              const stepAng = antAng + Math.sign(angDiff) * Math.min(Math.abs(angDiff), 0.42);
+              const stepAng = antAng + (angDiff >= 0 ? 1 : -1) * Math.min(Math.abs(angDiff), 0.42);
               const orbitR = ringR + 2.2;
-              tx = hx + Math.cos(stepAng) * orbitR;
-              ty = hy + Math.sin(stepAng) * orbitR;
+              const tiO = (stepAng * _LUT_SCALE) & _LUT_MASK;
+              tx = hx + _COS_LUT[tiO] * orbitR;
+              ty = hy + _SIN_LUT[tiO] * orbitR;
               orbitingGate = true;
             }
           }
         }
       }
-      const ha = Math.atan2(ty - ay, tx - ax);
+      const ha = _atan2(ty - ay, tx - ax);
       const pullGain = threadingGate
-        ? S.clampNum(14.0 * subDt, 0, 0.95)
-        : (orbitingGate ? S.clampNum(10.0 * subDt, 0, 0.88) : S.clampNum(A.homePull * subDt * 3.2, 0, 1));
-      ant.a += S.wrapAngle(ha - ant.a) * pullGain;
+        ? _clamp(14.0 * subDt, 0, 0.95)
+        : (orbitingGate ? _clamp(10.0 * subDt, 0, 0.88) : _clamp(A.homePull * subDt * 3.2, 0, 1));
+      ant.a += _wrap(ha - ant.a) * pullGain;
     } else if (!haveFoodSense && ant.target) {
       if (ant.target.amount <= 0 || foods.indexOf(ant.target) === -1) {
         ant.target = null;
@@ -2766,34 +3245,34 @@
               if (clearG) nearG = clearG;
               const gdAnt2 = (nearG.x - ax) * (nearG.x - ax) + (nearG.y - ay) * (nearG.y - ay);
               const antAng = Math.atan2(dyH, dxH);
-              const angDiff = S.wrapAngle(nearG.ang - antAng);
+              const angDiff = _wrap(nearG.ang - antAng);
               if (gdAnt2 <= 0.64) {
-                tx = nearG.exitX; ty = nearG.exitY;
-                threadingGate = true;
+                tx = nearG.exitX; ty = nearG.exitY; threadingGate = true;
               } else if (Math.abs(angDiff) <= 0.36 || hd2 < (ringR - 3.5) * (ringR - 3.5)) {
-                tx = nearG.x; ty = nearG.y;
-                threadingGate = gdAnt2 < 25.0;
+                tx = nearG.x; ty = nearG.y; threadingGate = gdAnt2 < 25.0;
               } else {
-                const stepAng = antAng + Math.sign(angDiff) * Math.min(Math.abs(angDiff), 0.45);
+                const stepAng = antAng + (angDiff >= 0 ? 1 : -1) * Math.min(Math.abs(angDiff), 0.45);
                 const orbitR = Math.max(3, ringR - 2.2);
-                tx = hx + Math.cos(stepAng) * orbitR;
-                ty = hy + Math.sin(stepAng) * orbitR;
+                const tiO = (stepAng * _LUT_SCALE) & _LUT_MASK;
+                tx = hx + _COS_LUT[tiO] * orbitR;
+                ty = hy + _SIN_LUT[tiO] * orbitR;
                 orbitingGate = true;
               }
             }
           }
         }
-        const ta = Math.atan2(ty - ay, tx - ax);
+        const ta = _atan2(ty - ay, tx - ax);
         const pullGain = threadingGate
-          ? S.clampNum(14.0 * subDt, 0, 0.95)
-          : (orbitingGate ? S.clampNum(9.0 * subDt, 0, 0.85) : S.clampNum(A.foodPull * subDt * 2.6, 0, 1));
-        ant.a += S.wrapAngle(ta - ant.a) * pullGain;
+          ? _clamp(14.0 * subDt, 0, 0.95)
+          : (orbitingGate ? _clamp(9.0 * subDt, 0, 0.85) : _clamp(A.foodPull * subDt * 2.6, 0, 1));
+        ant.a += _wrap(ta - ant.a) * pullGain;
       }
     } else if (!carrying && colGates) {
       const dxH = ax - hx, dyH = ay - hy;
       const hd2 = dxH * dxH + dyH * dyH;
       if (hd2 < (ringR - 0.6) * (ringR - 0.6) && hd2 > 16.0) {
-        const ca = Math.cos(ant.a), sa = Math.sin(ant.a);
+        const tiG = (ant.a * _LUT_SCALE) & _LUT_MASK;
+        const ca = _COS_LUT[tiG], sa = _SIN_LUT[tiG];
         const radialWalled =
           S.isSolidForAnt(hx + ca * (ringR - 0.6), hy + sa * (ringR - 0.6), ownerVal) ||
           S.isSolidForAnt(hx + ca * ringR, hy + sa * ringR, ownerVal) ||
@@ -2812,13 +3291,13 @@
           const gx = nearD2 <= 0.64 ? nearG.exitX : nearG.x;
           const gy = nearD2 <= 0.64 ? nearG.exitY : nearG.y;
           const ga = Math.atan2(gy - ay, gx - ax);
-          const gain = nearD2 < 25.0 ? S.clampNum(12.0 * subDt, 0, 0.92) : S.clampNum(4.5 * subDt, 0, 0.65);
-          ant.a += S.wrapAngle(ga - ant.a) * gain;
+          const gain = nearD2 < 25.0 ? _clamp(12.0 * subDt, 0, 0.92) : _clamp(4.5 * subDt, 0, 0.65);
+          ant.a += _wrap(ga - ant.a) * gain;
         }
       }
     }
 
-    // 2. Smoke/wall obstacle avoidance (3 lookahead probes; gate-bbox early skip + deduplicated trig)
+    // 2. Smoke/wall obstacle avoidance (3 lookahead probes using O(1) baked smoke + LUT trig)
     let skipLookahead = false;
     if (colGates && ax >= col._gateMinX && ax <= col._gateMaxX && ay >= col._gateMinY && ay <= col._gateMaxY) {
       for (let gi = 0; gi < colGates.length; gi++) {
@@ -2826,7 +3305,7 @@
         const gdx = g.x - ax, gdy = g.y - ay;
         const gd2 = gdx * gdx + gdy * gdy;
         if (gd2 < 25.0) {
-          if (gd2 < 6.25 || Math.abs(S.wrapAngle(Math.atan2(gdy, gdx) - ant.a)) < 1.35) {
+          if (gd2 < 6.25 || Math.abs(_wrap(Math.atan2(gdy, gdx) - ant.a)) < 1.35) {
             skipLookahead = true;
             break;
           }
@@ -2834,10 +3313,11 @@
       }
     }
     if (!skipLookahead) {
-      const caL = Math.cos(ant.a), saL = Math.sin(ant.a);
-      const dC = S.smokeAt(ax + caL * obsDist, ay + saL * obsDist, ownerVal);
-      const dL = S.smokeAt(ax + (caL * COS_065 + saL * SIN_065) * obsDist, ay + (saL * COS_065 - caL * SIN_065) * obsDist, ownerVal);
-      const dR = S.smokeAt(ax + (caL * COS_065 - saL * SIN_065) * obsDist, ay + (saL * COS_065 + caL * SIN_065) * obsDist, ownerVal);
+      const tiL = (ant.a * _LUT_SCALE) & _LUT_MASK;
+      const caL = _COS_LUT[tiL], saL = _SIN_LUT[tiL];
+      const dC = _fastSmokeAt(ax + caL * obsDist, ay + saL * obsDist);
+      const dL = _fastSmokeAt(ax + (caL * COS_065 + saL * SIN_065) * obsDist, ay + (saL * COS_065 - caL * SIN_065) * obsDist);
+      const dR = _fastSmokeAt(ax + (caL * COS_065 - saL * SIN_065) * obsDist, ay + (saL * COS_065 + caL * SIN_065) * obsDist);
       const carrierNearHome = carrying && ((ax - hx) * (ax - hx) + (ay - hy) * (ay - hy) < (ringR + 2.5) * (ringR + 2.5));
 
       if (colGates && dC > 5.0) {
@@ -2856,14 +3336,15 @@
           if (nearD2 > 16.0) {
             const dxH = ax - hx, dyH = ay - hy;
             const antAng = Math.atan2(dyH, dxH);
-            const angDiff = S.wrapAngle(nearG.ang - antAng);
-            const stepAng = antAng + Math.sign(angDiff) * Math.min(Math.abs(angDiff), 0.45);
+            const angDiff = _wrap(nearG.ang - antAng);
+            const stepAng = antAng + (angDiff >= 0 ? 1 : -1) * Math.min(Math.abs(angDiff), 0.45);
             const orbitR = (dxH * dxH + dyH * dyH >= ringR * ringR) ? (ringR + 2.2) : Math.max(3, ringR - 2.2);
-            gx = hx + Math.cos(stepAng) * orbitR;
-            gy = hy + Math.sin(stepAng) * orbitR;
+            const tiO = (stepAng * _LUT_SCALE) & _LUT_MASK;
+            gx = hx + _COS_LUT[tiO] * orbitR;
+            gy = hy + _SIN_LUT[tiO] * orbitR;
           }
           const ga = Math.atan2(gy - ay, gx - ax);
-          ant.a += S.wrapAngle(ga - ant.a) * S.clampNum(7.5 * subDt, 0, 0.88);
+          ant.a += _wrap(ga - ant.a) * _clamp(7.5 * subDt, 0, 0.88);
         }
       } else if (!carrierNearHome || dC > 5.0 || dL > 5.0 || dR > 5.0) {
         const exC = dC > thresh ? dC - thresh : 0;
@@ -2876,38 +3357,36 @@
           if (exL > excess) excess = exL;
           if (exR > excess) excess = exR;
           if (excess > 3.0) excess = 3.0;
-          // SMOKE slice 2: Smoke Genes movement preference — when the colony has
-          // a genetic smoke affinity, ants turn TOWARD the denser side instead of
-          // away (repulsion flipped), so they move/fight inside smoke. Zero extra
-          // smokeAt cost: reuses the already-computed L/R probes.
-          if (col && col._smokeGeneActive && Math.abs(diffLR) > 0.015) {
-            const aff = (col.tactics && col.tactics.biases.smokeAffinity) || 0;
-            ant.a -= turnDir * excess * obsStrength * subDt * 2.2 * aff;
+          const obsTurn = _clamp(excess * obsStrength * subDt * 2.2, 0, 1.5);
+          if (_scSmokeGeneAff > 0 && Math.abs(diffLR) > 0.015) {
+            ant.a -= turnDir * obsTurn * _scSmokeGeneAff;
           } else {
-            ant.a += turnDir * excess * obsStrength * subDt * 2.2;
+            ant.a += turnDir * obsTurn;
           }
         }
       }
     }
-    // Pheromone-sensed food flag for this sub-step, consumed by the Pheromone
-    // Trails route-marking deposit below (myco_pherotrails).
     ant._sawFood = !carrying && haveFoodSense;
     return (carrying || nearFood0 !== -1) ? 1 : 0;
   }
 
-  function steerInSmokeAnt(ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, obsDist, obsStrength, ringR, dHere, colGates, colHubs) {
+  function steerInSmokeAnt(ant, dHere) {
+    const subDt = _scSubDt, sqrtSubDt = _scSqrtSubDt, A = _scA;
+    const hx = _scHx, hy = _scHy, ownerVal = _scOwnerVal, obsDist = _scObsDist;
+    const obsStrength = _scObsStrength, ringR = _scRingR, colGates = _scColGates, colHubs = _scColHubs;
+    const ax = ant.x, ay = ant.y;
     ant.a += (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 1.1;
-    const nearHubSmoke = ant.carrying ? S.pickNearestHub(colHubs, ant.x, ant.y) : null;
+    const nearHubSmoke = ant.carrying ? (colHubs.length === 1 ? colHubs[0] : S.pickNearestHub(colHubs, ax, ay)) : null;
     const thSx = nearHubSmoke ? nearHubSmoke.x : hx;
     const thSy = nearHubSmoke ? nearHubSmoke.y : hy;
-    const dxH = ant.x - hx, dyH = ant.y - hy;
+    const dxH = ax - hx, dyH = ay - hy;
     const hd2 = dxH * dxH + dyH * dyH;
-    const hubD2Smoke = (ant.x - thSx) * (ant.x - thSx) + (ant.y - thSy) * (ant.y - thSy);
+    const hubD2Smoke = (ax - thSx) * (ax - thSx) + (ay - thSy) * (ay - thSy);
     const hubInsideRingSmoke = !nearHubSmoke || nearHubSmoke.isHome || ((thSx - hx) * (thSx - hx) + (thSy - hy) * (thSy - hy) < (ringR - 0.5) * (ringR - 0.5));
     const nearRingLim2 = (ringR + 4.5) * (ringR + 4.5);
     if (ant.carrying && (hubD2Smoke < nearRingLim2 || hd2 < nearRingLim2)) {
       let tx = thSx, ty = thSy;
-      let gain = S.clampNum(A.homePull * subDt * 4.5, 0, 0.85);
+      let gain = _clamp(A.homePull * subDt * 4.5, 0, 0.85);
       if (colGates && hubInsideRingSmoke && hd2 > (ringR - 0.5) * (ringR - 0.5)) {
         const invHd = 1 / Math.sqrt(hd2);
         const ux = dxH * invHd, uy = dyH * invHd;
@@ -2919,32 +3398,32 @@
           let nearG = colGates[0], nearD2 = Infinity;
           for (let gi = 0; gi < colGates.length; gi++) {
             const g = colGates[gi];
-            const d2 = (g.x - ant.x) * (g.x - ant.x) + (g.y - ant.y) * (g.y - ant.y);
+            const d2 = (g.x - ax) * (g.x - ax) + (g.y - ay) * (g.y - ay);
             if (d2 < nearD2) { nearD2 = d2; nearG = g; }
           }
           const antAng = Math.atan2(dyH, dxH);
-          const angDiff = S.wrapAngle(nearG.ang - antAng);
+          const angDiff = _wrap(nearG.ang - antAng);
           if (nearD2 <= 0.64) {
-            tx = hx; ty = hy;
-            gain = S.clampNum(12.0 * subDt, 0, 0.92);
+            tx = hx; ty = hy; gain = _clamp(12.0 * subDt, 0, 0.92);
           } else if (Math.abs(angDiff) <= 0.36) {
-            tx = nearG.x; ty = nearG.y;
-            gain = S.clampNum(12.0 * subDt, 0, 0.92);
+            tx = nearG.x; ty = nearG.y; gain = _clamp(12.0 * subDt, 0, 0.92);
           } else {
-            const stepAng = antAng + Math.sign(angDiff) * Math.min(Math.abs(angDiff), 0.45);
-            tx = hx + Math.cos(stepAng) * (ringR + 2.2);
-            ty = hy + Math.sin(stepAng) * (ringR + 2.2);
-            gain = S.clampNum(9.0 * subDt, 0, 0.85);
+            const stepAng = antAng + (angDiff >= 0 ? 1 : -1) * Math.min(Math.abs(angDiff), 0.45);
+            const tiO = (stepAng * _LUT_SCALE) & _LUT_MASK;
+            tx = hx + _COS_LUT[tiO] * (ringR + 2.2);
+            ty = hy + _SIN_LUT[tiO] * (ringR + 2.2);
+            gain = _clamp(9.0 * subDt, 0, 0.85);
           }
         }
       }
-      const ha = Math.atan2(ty - ant.y, tx - ant.x);
-      ant.a += S.wrapAngle(ha - ant.a) * gain;
+      const ha = Math.atan2(ty - ay, tx - ax);
+      ant.a += _wrap(ha - ant.a) * gain;
     } else {
-      const caS = Math.cos(ant.a), saS = Math.sin(ant.a);
-      const dC = S.smokeAt(ant.x + caS * obsDist, ant.y + saS * obsDist, ownerVal);
-      const dL = S.smokeAt(ant.x + (caS * COS_065 + saS * SIN_065) * obsDist, ant.y + (saS * COS_065 - caS * SIN_065) * obsDist, ownerVal);
-      const dR = S.smokeAt(ant.x + (caS * COS_065 - saS * SIN_065) * obsDist, ant.y + (saS * COS_065 + caS * SIN_065) * obsDist, ownerVal);
+      const tiS = (ant.a * _LUT_SCALE) & _LUT_MASK;
+      const caS = _COS_LUT[tiS], saS = _SIN_LUT[tiS];
+      const dC = _fastSmokeAt(ax + caS * obsDist, ay + saS * obsDist);
+      const dL = _fastSmokeAt(ax + (caS * COS_065 + saS * SIN_065) * obsDist, ay + (saS * COS_065 - caS * SIN_065) * obsDist);
+      const dR = _fastSmokeAt(ax + (caS * COS_065 - saS * SIN_065) * obsDist, ay + (saS * COS_065 + caS * SIN_065) * obsDist);
       if (dC > 5.0 || dL > 5.0 || dR > 5.0) {
         const diffLR = dL - dR;
         const turnDir = Math.abs(diffLR) > 0.015 ? (diffLR > 0 ? 1 : -1) : ant.turnBias;
@@ -2954,18 +3433,85 @@
         const turnDir = Math.abs(diffLR) > 0.015 ? (diffLR > 0 ? 1 : -1) : ant.turnBias;
         ant.a += turnDir * Math.min(0.6, dC - dHere) * obsStrength * subDt * 0.45;
       }
-      const gx = S.smokeAt(ant.x + 1.5, ant.y, ownerVal) - S.smokeAt(ant.x - 1.5, ant.y, ownerVal);
-      const gy = S.smokeAt(ant.x, ant.y + 1.5, ownerVal) - S.smokeAt(ant.x, ant.y - 1.5, ownerVal);
+      const gx = _fastSmokeAt(ax + 1.5, ay) - _fastSmokeAt(ax - 1.5, ay);
+      const gy = _fastSmokeAt(ax, ay + 1.5) - _fastSmokeAt(ax, ay - 1.5);
       if (gx * gx + gy * gy > 1e-6) {
         const escapeAngle = Math.atan2(-gy, -gx);
-        const escGain = ant.carrying ? S.clampNum(1.1 * subDt, 0, 0.35) : S.clampNum(0.32 * subDt, 0, 0.12);
-        ant.a += S.wrapAngle(escapeAngle - ant.a) * escGain;
+        const escGain = ant.carrying ? _clamp(1.1 * subDt, 0, 0.35) : _clamp(0.32 * subDt, 0, 0.12);
+        ant.a += _wrap(escapeAngle - ant.a) * escGain;
       }
       if (ant.carrying) {
-        const homeAng = Math.atan2(thSy - ant.y, thSx - ant.x);
-        ant.a += S.wrapAngle(homeAng - ant.a) * S.clampNum(A.homePull * 1.6 * subDt, 0, 0.45);
+        const homeAng = Math.atan2(thSy - ay, thSx - ax);
+        ant.a += _wrap(homeAng - ant.a) * _clamp(A.homePull * 1.6 * subDt, 0, 0.45);
       }
     }
+  }
+
+  function cleanupDeadAnt(col, antsArr, ant, ai, requeueWall) {
+    ant._dead = true;
+    if (ant._wi >= 0 && ant._wi < (S.warCount || 0) && S.warAlive) S.warAlive[ant._wi] = 0;
+    ant.combatTarget = null;
+    S.dropAntSeedIfAny(ant);
+    if (ant.plantingFarm) {
+      if (ant.plantingFarm.isBlack) col.blackSeeds = (col.blackSeeds || 0) + 1;
+      else col.seeds = (col.seeds || 0) + 1;
+      if (col.activeFarmBuilder === ant) col.activeFarmBuilder = null;
+      ant.plantingFarm = null;
+    }
+    if (ant.tendingFarm) {
+      if (ant.tendingFarm._tendingAnt === ant) ant.tendingFarm._tendingAnt = null;
+      ant.tendingFarm = null;
+    }
+    if (col.activeBuilder === ant) col.activeBuilder = null;
+    if (col.activeWallBuilder === ant) {
+      if (requeueWall && ant.building && S.canPlaceBlock(col, ant.building.x, ant.building.y, 1)) {
+        col.pendingWallTarget = { x: ant.building.x, y: ant.building.y, kind: 1 };
+      }
+      col.activeWallBuilder = null;
+    }
+    const lastIdx = antsArr.length - 1;
+    if (ai !== lastIdx) antsArr[ai] = antsArr[lastIdx];
+    antsArr.pop();
+    noteRoleCountDelta(col, ant.role, -1);
+  }
+
+  function ejectAntFromSolid(ant, ownerVal, maxX, maxY) {
+    for (let rad = 1; rad <= 14; rad++) {
+      for (let k = 0; k < 8; k++) {
+        const ang = k * (_PI * 0.25);
+        const tiE = (ang * _LUT_SCALE) & _LUT_MASK;
+        const tx = _clamp(ant.x + _COS_LUT[tiE] * rad, 1, maxX);
+        const ty = _clamp(ant.y + _SIN_LUT[tiE] * rad, 1, maxY);
+        if (!S.isSolidForAnt(tx, ty, ownerVal)) {
+          ant.x = tx; ant.y = ty; ant.a = ang;
+          return;
+        }
+      }
+    }
+  }
+
+  function checkLocalBossSense(col, ant, bossSenseR2, bossMiniSenseR2, nowSimT) {
+    let sensed = false;
+    const b = S.bossState.boss;
+    const bdx = b.x - ant.x, bdy = b.y - ant.y;
+    if (bdx * bdx + bdy * bdy <= bossSenseR2) {
+      sensed = true;
+    } else if (S.bossState.minis.length > 0) {
+      const minis = S.bossState.minis;
+      for (let mi = 0; mi < minis.length; mi++) {
+        const mb = minis[mi];
+        if (mb.hp <= 0) continue;
+        const mdx = mb.x - ant.x, mdy = mb.y - ant.y;
+        if (mdx * mdx + mdy * mdy <= bossMiniSenseR2) { sensed = true; break; }
+      }
+    }
+    if (sensed && col._bossHunterTech) {
+      if (!ant._bossMarkT || nowSimT - ant._bossMarkT > 4.0) {
+        ant._bossMarkT = nowSimT;
+        if (typeof S.depositHelpPulse === 'function') S.depositHelpPulse(col, ant.x, ant.y, 120, 8.0);
+      }
+    }
+    return sensed;
   }
 
   function stepColonyAnts(col, dt, cols, rows, thresh, obsDist, obsStrength, warOn, engR) {
@@ -3041,16 +3587,24 @@
     const foodPreR2 = foodPreR * foodPreR;
     const allowPickupSkip = (foodPreR > 3.5 + stepLen);
     if (nFoods > _foodAvoidMask.length) _foodAvoidMask = new Uint8Array(nFoods * 2);
+    if (nFoods > _fdX.length) {
+      const nc = Math.max(64, nFoods * 2);
+      _fdX = new Float32Array(nc);
+      _fdY = new Float32Array(nc);
+    }
     if (nFoods > S._foodInUserWall.length) S._foodInUserWall = new Uint8Array(nFoods * 2);
     let hasAnyAvoidFood = false;
     const precheckWallFood = S.hasWalls && S.antWallCount > 0;
     for (let f = 0; f < nFoods; f++) {
       const fd = foods[f];
+      _fdX[f] = fd.x;
+      _fdY[f] = fd.y;
       const av = S.shouldWorkerAvoidNode(fd, col) ? 1 : 0;
       _foodAvoidMask[f] = av;
       if (av) hasAnyAvoidFood = true;
       if (precheckWallFood) S._foodInUserWall[f] = S.wallAtSim(fd.x, fd.y) ? 1 : 0;
     }
+    _fdFoodVer++;
     S._foodInUserWallLen = precheckWallFood ? nFoods : 0;
     const trailAvoidThresh = S.clampNum(S.CFG.sim.trailAvoidThreshold ?? 0.5, 0.05, 2.0);
     const trailAvoidW = Math.max(0, S.CFG.sim.trailAvoidWeight ?? 1.5);
@@ -3091,23 +3645,45 @@
     const healReserve = Math.max(0, S.CFG.sim.healFoodReserve ?? 1.0);
     _woundedAllies.length = 0;
     const antsArr = col.ants;
-    let hasHealers = false;
+    const hasHealers = countHealers(col) > 0;
     let waCount = 0;
-    for (let i = 0; i < antsArr.length; i++) {
-      const a = antsArr[i];
-      if (a.role === 'healer') hasHealers = true;
-      // Wound threshold is per-ant (cost-scaled max), so expensive units are not
-      // perpetually "wounded" against the global base HP.
-      if (!a._dead && a.hp > 0 && a.hp < (a._maxHp || antMaxHpNow) - 0.05) {
-        if (waCount >= _waX.length) {
-          const nCap = _waX.length * 2;
-          const nxA = new Float32Array(nCap); nxA.set(_waX); _waX = nxA;
-          const nyA = new Float32Array(nCap); nyA.set(_waY); _waY = nyA;
+    if (hasHealers) {
+      if (col._roleListsTick === S._warHashTick && S.warHp && S.warMaxHp && S.warAlive && col._wiEnd > col._wiStart) {
+        // Zero-pointer-chase sequential Float32Array scan: skips 95% full-HP ants without touching JS ant objects!
+        const wHp = S.warHp, wMax = S.warMaxHp, wAl = S.warAlive, wX = S.warX, wY = S.warY, wRef = S.warAntRef;
+        for (let wIdx = col._wiStart, wEnd = col._wiEnd; wIdx < wEnd; wIdx++) {
+          if (wAl[wIdx] === 0) continue;
+          const hp = wHp[wIdx];
+          if (hp > 0 && hp < wMax[wIdx] - 0.05) {
+            const a = wRef[wIdx];
+            if (!a._dead && a.hp > 0 && a.hp < (a._maxHp || antMaxHpNow) - 0.05) {
+              if (waCount >= _waX.length) {
+                const nCap = _waX.length * 2;
+                const nxA = new Float32Array(nCap); nxA.set(_waX); _waX = nxA;
+                const nyA = new Float32Array(nCap); nyA.set(_waY); _waY = nyA;
+              }
+              _waX[waCount] = wX[wIdx];
+              _waY[waCount] = wY[wIdx];
+              _woundedAllies.push(a);
+              waCount++;
+            }
+          }
         }
-        _waX[waCount] = a.x;
-        _waY[waCount] = a.y;
-        _woundedAllies.push(a);
-        waCount++;
+      } else {
+        for (let i = 0; i < antsArr.length; i++) {
+          const a = antsArr[i];
+          if (!a._dead && a.hp > 0 && a.hp < (a._maxHp || antMaxHpNow) - 0.05) {
+            if (waCount >= _waX.length) {
+              const nCap = _waX.length * 2;
+              const nxA = new Float32Array(nCap); nxA.set(_waX); _waX = nxA;
+              const nyA = new Float32Array(nCap); nyA.set(_waY); _waY = nyA;
+            }
+            _waX[waCount] = a.x;
+            _waY[waCount] = a.y;
+            _woundedAllies.push(a);
+            waCount++;
+          }
+        }
       }
     }
     _breachedStructs.length = 0;
@@ -3176,454 +3752,722 @@
     const unitsEnabled = !!(S.CFG.sim.units && S.CFG.sim.units.enabled);
     let techCtx = null;
 
-    for (let sub = 0; sub < subSteps; sub++) {
-      if (col.buildCooldown > 0) {
-        const nb = col.buildCooldown - subDt;
-        col.buildCooldown = nb > 0 ? nb : 0;
+    const steerDt = dt;
+    const sqrtSteerDt = Math.sqrt(dt);
+    const maxSubMove = stepLen * Math.max(0, subSteps - 1) * ((S.CFG.sim.units && S.CFG.sim.units.leaderAuraSpeedMult) ? Math.max(1.25, S.CFG.sim.units.leaderAuraSpeedMult) : 1.25) + 0.25;
+    // Populate hoisted colony/chunk invariants for 1-arg steer*Ant calls & O(1) _fastSmokeAt
+    _scCol = col;
+    _scSub = 0;
+    _scSubSteps = 1;
+    _scSubDt = steerDt;
+    _scSqrtSubDt = sqrtSteerDt;
+    _scA = A;
+    _scHx = hx; _scHy = hy;
+    _scCols = cols; _scRows = rows; _scColsM1 = cols - 1; _scRowsM1 = rows - 1;
+    _scMaxX = maxX; _scMaxY = maxY;
+    _scOwnerVal = ownerVal;
+    _scThresh = thresh;
+    _scObsDist = obsDist;
+    _scObsStrength = obsStrength;
+    _scRingR = ringR;
+    _scEngR = engR;
+    _scStepLen = stepLen;
+    _scSepW = sepW;
+    _scPStructEngR2 = pStructEngR2;
+    _scMaxSubMove = maxSubMove;
+    _scMyColIdx = myColIdx;
+    _scFoodSenseR = foodSenseR;
+    _scFoodSenseR2 = foodSenseR2;
+    _scInvFoodSenseR = invFoodSenseR;
+    _scFoodPreR2 = foodPreR2;
+    const foodPreBufR = foodPreR + maxSubMove;
+    _scFoodPreBufR2 = foodPreBufR * foodPreBufR;
+    _scHomeSenseR2 = homeSenseR2;
+    _scInvHomeSenseR = invHomeSenseR;
+    _scAlarmRepelW = alarmRepelW;
+    _scAlarmCells = alarmCells;
+    _scTrailAvoidThresh = trailAvoidThresh;
+    _scTrailAvoidW = trailAvoidW;
+    _scUseTrailAvoid = useTrailAvoid;
+    _scInvTrailAvoidScale = invTrailAvoidScale;
+    _scAvoidR2 = avoidR2;
+    _scHasAnyAvoidFood = hasAnyAvoidFood;
+    _scNFoods = nFoods;
+    _scPherCur = pherCur;
+    _scPherExitCur = pherExitCur;
+    _scPherAlarmCur = pherAlarmCur;
+    _scFoods = foods;
+    _scCosSA = cosSA;
+    _scSinSA = sinSA;
+    _scOwnBit = ownBit;
+    _scForeignMask = foreignMask;
+    _scTrailTrustMult = (col.tactics && S.CFG.sim.tacticsEnabled) ? col.tactics.biases.trailTrustMult : 1.0;
+    _scColSmokeSee = smokeSeeTech;
+    _scSmokeGeneAff = (smokeGeneActive && col.tactics) ? (col.tactics.biases.smokeAffinity || 0) : 0;
+    _scSeedSenseR2 = foodSenseR2 * 2.25;
+    _scInvSeedSenseR = invFoodSenseR / 1.5;
+    const seedPreBufR = foodSenseR * 1.5 + A.senseDist + maxSubMove;
+    _scSeedPreBufR2 = seedPreBufR * seedPreBufR;
+    _scLocalRallyR2 = localRallyR2;
+    _scBakedSmoke = S.ensureBakedSmoke();
+    _scBlockKind = S.world.blockKind;
+    _scBlockGrid = S.world.blockGrid;
+    _scHasGates = S.antGateCount > 0;
+    const nowSimT = S.worldSimTime;
+    const hasTrapFn = (typeof S.trapSlowMult === 'function');
+    const canTunnelCol = (typeof S.isTechUnlocked !== 'function' || S.isTechUnlocked(col, 'proj_sappers'));
+    const hasBoss = !!(col._bossAttack && S.bossState.boss && S.bossState.boss.hp > 0);
+    const hasUnitsAura = !!(S.CFG.sim.units);
+    const auraSpdMult = hasUnitsAura ? (S.CFG.sim.units.leaderAuraSpeedMult || 1.18) : 1.0;
+
+    // Single-pass chunk-steered + multi-substep swept movement:
+    // All sensory inputs (smoke, pher diffusion, pherMap, warPack, combatTarget, spacing) update once/chunk,
+    // so steering runs once/chunk per ant while movement/collision/pickup/deposit sweep at exact subDt resolution.
+    if (useTrailAvoid) {
+      S.resetForeignAvoidCache(col, cols, rows);
+      const fas = S._fAvoidState;
+      _scFAvoidArr = fas ? fas.arr : null;
+      _scFAvoidVal = fas ? fas.val : null;
+      _scFAvoidOwn = fas ? fas.own : null;
+      _scFAvoidStamp = fas ? fas.stamp : 0;
+    } else {
+      _scFAvoidArr = null;
+    }
+    if (col.buildCooldown > 0) {
+      const nb = col.buildCooldown - dt;
+      col.buildCooldown = nb > 0 ? nb : 0;
+    }
+    if (col.wallBuildCooldown > 0) {
+      const nw = col.wallBuildCooldown - dt;
+      col.wallBuildCooldown = nw > 0 ? nw : 0;
+    }
+    let anySolid = S.hasWalls || S.antWallCount > 0 || S.antGateCount > 0;
+    if (S._solidCoarseDirty) S.ensureSolidCoarse();
+    let solidCoarse = (anySolid && S._solidCoarse && !S._solidCoarseDirty) ? S._solidCoarse : null;
+    let solidCoarseW = S._solidCoarseW;
+    let colHubs = col._navHubs;
+    let colGates = col._navGates;
+    _scColHubs = colHubs;
+    _scColGates = colGates;
+    let singleHub = colHubs.length === 1 ? colHubs[0] : null;
+    let hasLiveGate = col._hasLiveGate;
+    let ringOwnCount = col._ringOwnCount;
+    let urgentGateNeeded = (!hasLiveGate && ringOwnCount >= 12 && antsArr.length >= 10);
+    const popMargin = Math.min(20, Math.ceil(antsArr.length * 0.05));
+    const wallMinBank = S.CFG.sim.foodPerAnt + wallCostNow + popMargin;
+    const pauseWalls = col.foodBank < wallMinBank;
+    let gateReserveAmt = urgentGateNeeded ? gateCostNow : 0;
+    const ownFarmsCol = col._ownedFarms || S.world.farms;
+    const hasOwnFarmsCol = ownFarmsCol.length > 0;
+    const hasSeedsNow = S.world.seeds.length > 0;
+    const inv14 = 1 / 14.0;
+    const smokeCoarse = (S._smokeCoarse && S._smokeCoarseThresh === thresh) ? S._smokeCoarse : null;
+    const smokeCoarseW = S._smokeCoarseW || 0;
+    _scSmokeCoarse = smokeCoarse;
+    _scSmokeCoarseW = smokeCoarseW;
+    // Build 4x4 coarse pickup-proximity grid (foods + own farms + seeds) in ~0.001ms so soldiers/archers/healers clear of pickups hit the ultra-fast open-space loop!
+    const pcW = (cols + 3) >> 2, pcH = (rows + 3) >> 2;
+    if (!_pickupCoarse || _pickupCoarse.length !== pcW * pcH) {
+      _pickupCoarse = new Uint8Array(pcW * pcH);
+      _pickupCoarseW = pcW; _pickupCoarseH = pcH;
+    } else {
+      _pickupCoarse.fill(0);
+    }
+    const pickupCoarse = _pickupCoarse;
+    const pcWM1 = pcW - 1, pcHM1 = pcH - 1;
+    const pickupPad = Math.ceil(stepLen + 3.0);
+    for (let f = 0; f < foods.length; f++) {
+      const fd = foods[f];
+      if (fd.amount <= 0) continue;
+      let x0 = ((fd.x - pickupPad) | 0) >> 2; if (x0 < 0) x0 = 0;
+      let x1 = ((fd.x + pickupPad) | 0) >> 2; if (x1 > pcWM1) x1 = pcWM1;
+      let y0 = ((fd.y - pickupPad) | 0) >> 2; if (y0 < 0) y0 = 0;
+      let y1 = ((fd.y + pickupPad) | 0) >> 2; if (y1 > pcHM1) y1 = pcHM1;
+      for (let cy = y0; cy <= y1; cy++) {
+        const ro = cy * pcW;
+        for (let cx = x0; cx <= x1; cx++) pickupCoarse[ro + cx] = 1;
       }
-      if (col.wallBuildCooldown > 0) {
-        const nw = col.wallBuildCooldown - subDt;
-        col.wallBuildCooldown = nw > 0 ? nw : 0;
-      }
-      const anySolid = S.hasWalls || S.antWallCount > 0 || S.antGateCount > 0;
-      if (colStructDirty) {
-        S.refreshColonyNavCaches(col, cols, rows, ownerVal, thresh, true);
-        S.ensureSolidCoarse();
-        colStructDirty = false;
-      } else if (S._solidCoarseDirty) {
-        S.ensureSolidCoarse();
-      }
-      if (sub > 0 && hasHealers && _woundedAllies.length > 0) {
-        for (let k = 0; k < _woundedAllies.length; k++) {
-          const wa = _woundedAllies[k];
-          _waX[k] = wa.x; _waY[k] = wa.y;
+    }
+    if (hasOwnFarmsCol) {
+      for (let fi = 0; fi < ownFarmsCol.length; fi++) {
+        const fm = ownFarmsCol[fi];
+        if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
+        let x0 = ((fm.x - pickupPad) | 0) >> 2; if (x0 < 0) x0 = 0;
+        let x1 = ((fm.x + pickupPad) | 0) >> 2; if (x1 > pcWM1) x1 = pcWM1;
+        let y0 = ((fm.y - pickupPad) | 0) >> 2; if (y0 < 0) y0 = 0;
+        let y1 = ((fm.y + pickupPad) | 0) >> 2; if (y1 > pcHM1) y1 = pcHM1;
+        for (let cy = y0; cy <= y1; cy++) {
+          const ro = cy * pcW;
+          for (let cx = x0; cx <= x1; cx++) pickupCoarse[ro + cx] = 1;
         }
       }
-      const colHubs = col._navHubs;
-      const colGates = col._navGates;
-      const hasLiveGate = col._hasLiveGate;
-      const ringOwnCount = col._ringOwnCount;
-      const urgentGateNeeded = (!hasLiveGate && ringOwnCount >= 12 && antsArr.length >= 10);
-      const popMargin = Math.min(20, Math.ceil(antsArr.length * 0.05));
-      const wallMinBank = S.CFG.sim.foodPerAnt + wallCostNow + popMargin;
-      const pauseWalls = col.foodBank < wallMinBank;
-      const gateReserveAmt = urgentGateNeeded ? gateCostNow : 0;
+    }
+    if (hasSeedsNow) {
+      const seedsA = S.world.seeds;
+      for (let si = 0; si < seedsA.length; si++) {
+        const sd = seedsA[si];
+        let x0 = ((sd.x - pickupPad) | 0) >> 2; if (x0 < 0) x0 = 0;
+        let x1 = ((sd.x + pickupPad) | 0) >> 2; if (x1 > pcWM1) x1 = pcWM1;
+        let y0 = ((sd.y - pickupPad) | 0) >> 2; if (y0 < 0) y0 = 0;
+        let y1 = ((sd.y + pickupPad) | 0) >> 2; if (y1 > pcHM1) y1 = pcHM1;
+        for (let cy = y0; cy <= y1; cy++) {
+          const ro = cy * pcW;
+          for (let cx = x0; cx <= x1; cx++) pickupCoarse[ro + cx] = 1;
+        }
+      }
+    }
 
-      for (let ai = antsArr.length - 1; ai >= 0; ai--) {
-        const ant = antsArr[ai];
-        if (ant._dead || ant.hp <= 0) {
-          ant._dead = true;
-          ant.combatTarget = null;
-          S.dropAntSeedIfAny(ant);
-          if (ant.plantingFarm) {
-            if (ant.plantingFarm.isBlack) col.blackSeeds = (col.blackSeeds || 0) + 1;
-            else col.seeds = (col.seeds || 0) + 1;
-            if (col.activeFarmBuilder === ant) col.activeFarmBuilder = null;
-            ant.plantingFarm = null;
-          }
-          if (ant.tendingFarm) {
-            if (ant.tendingFarm._tendingAnt === ant) ant.tendingFarm._tendingAnt = null;
-            ant.tendingFarm = null;
-          }
-          if (col.activeBuilder === ant) col.activeBuilder = null;
-          if (col.activeWallBuilder === ant) col.activeWallBuilder = null;
-          // Swap-remove: move the last element into the freed slot. The loop
-          // iterates downward (highest index first), so the last element was
-          // already processed; moving it here and letting ai-- step past it
-          // preserves splice semantics (each ant visited exactly once).
-          if (ai !== antsArr.length - 1) antsArr[ai] = antsArr[antsArr.length - 1];
-          antsArr.pop();
-          continue;
+    for (let ai = 0; ai < antsArr.length; ) {
+      const ant = antsArr[ai];
+      if (ant._dead || ant.hp <= 0) {
+        cleanupDeadAnt(col, antsArr, ant, ai, false);
+        continue;
+      }
+      ant.age += dt;
+      const lifeMult = ant.lifeMult || 1;
+      const maxAgeRaw = lifeMean * lifeMult + ant.lifeJitter * lifeMeanSpread;
+      const maxAge = maxAgeRaw > 0.5 ? maxAgeRaw : 0.5;
+      if (ant.age >= maxAge) {
+        cleanupDeadAnt(col, antsArr, ant, ai, true);
+        continue;
+      }
+      let wasEjected = false;
+      let nearSolidCell = anySolid;
+      if (anySolid && solidCoarse !== null) {
+        const ax0 = ant.x, ay0 = ant.y;
+        if (ax0 >= 0 && ay0 >= 0 && ax0 < cols && ay0 < rows) {
+          nearSolidCell = solidCoarse[(((ay0 | 0) >> 2) * solidCoarseW) + ((ax0 | 0) >> 2)] !== 0;
         }
-        ant.age += subDt;
-        // Cost-proportional lifespan: expensive roles live proportionally longer.
-        // lifeMult is stamped at spawn (makeAnt); default 1 keeps legacy ants at
-        // the base lifespan. Spread stays applied on top of the scaled mean.
-        const lifeMult = ant.lifeMult || 1;
-        const maxAgeRaw = lifeMean * lifeMult + ant.lifeJitter * lifeMeanSpread;
-        const maxAge = maxAgeRaw > 0.5 ? maxAgeRaw : 0.5;
-        if (ant.age >= maxAge) {
-          ant._dead = true;
-          ant.combatTarget = null;
-          S.dropAntSeedIfAny(ant);
-          if (ant.plantingFarm) {
-            if (ant.plantingFarm.isBlack) col.blackSeeds = (col.blackSeeds || 0) + 1;
-            else col.seeds = (col.seeds || 0) + 1;
-            if (col.activeFarmBuilder === ant) col.activeFarmBuilder = null;
-            ant.plantingFarm = null;
-          }
-          if (ant.tendingFarm) {
-            if (ant.tendingFarm._tendingAnt === ant) ant.tendingFarm._tendingAnt = null;
-            ant.tendingFarm = null;
-          }
-          if (col.activeBuilder === ant) col.activeBuilder = null;
-          if (col.activeWallBuilder === ant) {
-            if (ant.building && S.canPlaceBlock(col, ant.building.x, ant.building.y, 1)) {
-              col.pendingWallTarget = { x: ant.building.x, y: ant.building.y, kind: 1 };
-            }
-            col.activeWallBuilder = null;
-          }
-          // Swap-remove (see the death-cleanup branch above).
-          if (ai !== antsArr.length - 1) antsArr[ai] = antsArr[antsArr.length - 1];
-          antsArr.pop();
-          continue;
-        }
-        let wasEjected = false;
-        if (anySolid && S.isSolidForAnt(ant.x, ant.y, ownerVal)) {
-          wasEjected = true;
-          let escaped = false;
-          for (let rad = 1; rad <= 14 && !escaped; rad++) {
-            for (let k = 0; k < 8; k++) {
-              const ang = k * (Math.PI * 0.25);
-              const tx = S.clampNum(ant.x + Math.cos(ang) * rad, 1, maxX);
-              const ty = S.clampNum(ant.y + Math.sin(ang) * rad, 1, maxY);
-              if (!S.isSolidForAnt(tx, ty, ownerVal)) {
-                ant.x = tx; ant.y = ty; ant.a = ang;
-                escaped = true;
-                break;
-              }
-            }
-          }
-        }
+      }
+      if (nearSolidCell && S.isSolidForAnt(ant.x, ant.y, ownerVal)) {
+        wasEjected = true;
+        ejectAntFromSolid(ant, ownerVal, maxX, maxY);
+      }
 
-        const role = ant.role;
-        const isHealer = (role === 'healer');
-        const isArcher = (role === 'archer');
-        const isSoldier = (role === 'soldier');
-        const isRaider = !!(warOn && raidTargetCol && ant.raiding && isSoldier && !ant.building && !ant.carrying);
-        let localBossSense = false;
-        if (col._bossAttack && S.bossState.boss && S.bossState.boss.hp > 0 && isSoldier && !ant.building && !ant.carrying) {
-          const bdx = S.bossState.boss.x - ant.x, bdy = S.bossState.boss.y - ant.y;
-          if (bdx * bdx + bdy * bdy <= bossSenseR2) {
-            localBossSense = true;
-          } else if (S.bossState.minis.length > 0) {
-            for (let mi = 0; mi < S.bossState.minis.length; mi++) {
-              const mb = S.bossState.minis[mi];
-              if (mb.hp <= 0) continue;
-              const mdx = mb.x - ant.x, mdy = mb.y - ant.y;
-              if (mdx * mdx + mdy * mdy <= bossMiniSenseR2) { localBossSense = true; break; }
-            }
-          }
-        }
-        // Boss Hunter (proj_bosshunter): a soldier that locally senses a boss /
-        // mini-boss during a colony boss fight drops a help-pheromone beacon at
-        // the contact point, so nearby allies converge on the fight through the
-        // local pheromone channel only (Rule 2). Per-ant throttle: one pulse
-        // every ~4 s. A new capability (boss marking), not a stat buff (Rule 1).
-        if (localBossSense && col._bossHunterTech && isSoldier && !ant.building && !ant.carrying) {
-          const bhT = S.worldSimTime;
-          if (!ant._bossMarkT || bhT - ant._bossMarkT > 4.0) {
-            ant._bossMarkT = bhT;
-            if (typeof S.depositHelpPulse === 'function') S.depositHelpPulse(col, ant.x, ant.y, 120, 8.0);
-          }
-        }
-        const nearOwnNest = ((ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy)) <= localRallyR2;
-        const isTrailGuard = !!(ant.guardRole && isSoldier && !ant.building && !ant.carrying && !isRaider && !localBossSense && !(ant.helpTarget && ant.helpTimer > 0));
-        const hasPersonalEngagement = !!(ant.combatTarget || (ant.helpTarget && ant.helpTimer > 0) || (ant.leashRetreatTimer > 0) || localBossSense);
-        const isWarFighter = !!(warOn && !isRaider && !isTrailGuard && (hasPersonalEngagement || (aggroEnemies && nearOwnNest)) && isSoldier && !ant.building && !ant.carrying);
-        let moveScale = 1.0;
-        let nearFoodFound = 1;
+      const role = ant.role;
+      const isHealer = (role === 'healer');
+      const isArcher = (role === 'archer');
+      const isSoldier = (role === 'soldier');
+      const isRaider = !!(warOn && raidTargetCol && ant.raiding && isSoldier && !ant.building && !ant.carrying);
+      const localBossSense = (hasBoss && isSoldier && !ant.building && !ant.carrying)
+        ? checkLocalBossSense(col, ant, bossSenseR2, bossMiniSenseR2, nowSimT)
+        : false;
+      const nearOwnNest = ((ant.x - hx) * (ant.x - hx) + (ant.y - hy) * (ant.y - hy)) <= localRallyR2;
+      const isTrailGuard = !!(ant.guardRole && isSoldier && !ant.building && !ant.carrying && !isRaider && !localBossSense && !(ant.helpTarget && ant.helpTimer > 0));
+      const hasPersonalEngagement = !!(ant.combatTarget || (ant.helpTarget && ant.helpTimer > 0) || (ant.leashRetreatTimer > 0) || localBossSense);
+      const isWarFighter = !!(warOn && !isRaider && !isTrailGuard && (hasPersonalEngagement || (aggroEnemies && nearOwnNest)) && isSoldier && !ant.building && !ant.carrying);
+      let moveScale = 1.0;
+      let nearFoodFound = 1;
+      let isForagerCruising = false;
 
-        let healerHandled = false;
-        if (isHealer) {
-          const hScale = steerHealerAnt(
-            col, ant, sub, subSteps, subDt, sqrtSubDt, A, hx, hy, cols,
-            warOn, myColIdx, healerEnemyMask, healerFleeCells, healerFleeR, healerFleeR2,
-            antMaxHpNow, healR, healR2, healSeekR2, antHealRate, nestHealRate, structHealRate,
-            healFoodPerHp, healReserve, _woundedAllies, _breachedStructs, _routineStructs
-          );
-          if (hScale >= 0) {
-            healerHandled = true;
-            moveScale = hScale;
-          }
+      let healerHandled = false;
+      if (isHealer) {
+        const hScale = steerHealerAnt(
+          col, ant, 0, 1, steerDt, sqrtSteerDt, A, hx, hy, cols,
+          warOn, myColIdx, healerEnemyMask, healerFleeCells, healerFleeR, healerFleeR2,
+          antMaxHpNow, healR, healR2, healSeekR2, antHealRate, nestHealRate, structHealRate,
+          healFoodPerHp, healReserve, _woundedAllies, _breachedStructs, _routineStructs, 0
+        );
+        if (hScale >= 0) {
+          healerHandled = true;
+          moveScale = hScale;
         }
+      }
 
-        // Tech-gated units (Workstream C): scout/leader/shieldguard/broodmother/saboteur.
-        // Inert until S.isTechUnlocked exists; hatchery is a broodmother-rooted state.
-        // moveScale below is a MULTIPLE of base speed (scout fast, guard sprint), so
-        // the leader aura speed bonus must NOT be applied on top (it is applied to the
-        // base step via the auraBuff multiplier in the effStep computation).
-        let techHandled = false;
-        if (!healerHandled && unitsEnabled && isTechUnitRole(role)) {
-          if (techCtx === null) {
-            techCtx = { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies };
-          }
-          const techScale = stepTechUnit(col, ant, subDt, techCtx);
-          if (techScale >= 0) {
-            techHandled = true;
-            moveScale = techScale;
-          }
+      let techHandled = false;
+      if (!healerHandled && unitsEnabled && isTechUnitRole(role)) {
+        if (techCtx === null) {
+          techCtx = { A, cols, rows, ownerVal, hx, hy, warOn, raidTargetCol, aggroEnemies };
         }
+        const techScale = stepTechUnit(col, ant, steerDt, techCtx);
+        if (techScale >= 0) {
+          techHandled = true;
+          moveScale = techScale;
+        }
+      }
 
-        if (healerHandled || techHandled) {
-          // Steering already set by healer/tech AI above
-        } else if (isArcher && !ant.building && !ant.carrying) {
-          moveScale = steerArcherAnt(
-            col, ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, maxX, maxY, stepLen, sepW, ringR, colGates, myColIdx
-          );
-        } else if (ant.plantingFarm) {
-          const pf = ant.plantingFarm;
-          const pdx = pf.x - ant.x, pdy = pf.y - ant.y;
-          const pa = Math.atan2(pdy, pdx);
-          ant.a += S.wrapAngle(pa - ant.a) * S.clampNum(8.0 * subDt, 0, 1)
-                 + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.8;
-          if (pdx * pdx + pdy * pdy < 2.56) {
-            moveScale = 0.15;
-          }
-        } else if (ant.tendingFarm) {
-          const tf = ant.tendingFarm;
-          if (S.world.farms.indexOf(tf) === -1 || tf.hp <= 0) {
-            ant.tendingFarm = null;
-            ant.tendTimer = 0;
-          } else {
-            const tdx = tf.x - ant.x, tdy = tf.y - ant.y;
-            const ta = Math.atan2(tdy, tdx);
-            ant.a += S.wrapAngle(ta - ant.a) * S.clampNum(8.0 * subDt, 0, 1)
-                   + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 0.8;
-            const tendR = Math.max(1.5, S.CFG.sim.farmTendRadius || 3.0);
-            if (tdx * tdx + tdy * tdy <= tendR * tendR) {
-              moveScale = 0.2;
-            }
-          }
-        } else if (ant.building) {
-          const bdx0 = ant.building.x + 0.5 - ant.x;
-          const bdy0 = ant.building.y + 0.5 - ant.y;
-          const ba = Math.atan2(bdy0, bdx0);
-          ant.a += S.wrapAngle(ba - ant.a) * S.clampNum(7.5 * subDt, 0, 1)
-                 + (Math.random() - 0.5) * A.turnNoise * sqrtSubDt * 1.1;
-          if (ant.building.demolish && (bdx0 * bdx0 + bdy0 * bdy0 < 3.24)) {
-            moveScale = 0.15;
-          }
-        } else if (isRaider) {
-          steerRaiderAnt(ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, ringR, raidTargetCol, raidTargetGates, colGates, foods);
-        } else if (isTrailGuard) {
-          moveScale = steerTrailGuardAnt(
-            col, ant, subDt, sqrtSubDt, A, hx, hy, cols, rows, maxX, maxY, ownerVal,
-            thresh, engR, stepLen, sepW, ringR, foodSenseR2, invFoodSenseR, pherCur, colGates, foods
-          );
-        } else if (isWarFighter) {
-          moveScale = steerWarFighterAnt(
-            col, ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, maxX, maxY, engR, stepLen, sepW, ringR, pStructEngR2, colGates
-          );
+      if (healerHandled || techHandled) {
+        // Steering already set by healer/tech AI above
+      } else if (isArcher && !ant.building && !ant.carrying) {
+        moveScale = steerArcherAnt(ant);
+      } else if (ant.plantingFarm) {
+        const pf = ant.plantingFarm;
+        const pdx = pf.x - ant.x, pdy = pf.y - ant.y;
+        const pa = _atan2(pdy, pdx);
+        ant.a += _wrap(pa - ant.a) * _clamp(8.0 * steerDt, 0, 1)
+               + (Math.random() - 0.5) * A.turnNoise * sqrtSteerDt * 0.8;
+        if (pdx * pdx + pdy * pdy < 2.56) {
+          moveScale = 0.15;
+        }
+      } else if (ant.tendingFarm) {
+        const tf = ant.tendingFarm;
+        if (S.world.farms.indexOf(tf) === -1 || tf.hp <= 0) {
+          ant.tendingFarm = null;
+          ant.tendTimer = 0;
         } else {
-          // Only evaluate smokeAt(ant.x, ant.y) for forager/unhandled ants that actually inspect dHere/inSmoke
-          const dHere = S.smokeAt(ant.x, ant.y, ownerVal);
-          if (dHere <= thresh) {
-            ant._sawFood = false; // cleared per-step; set by steerForagerAnt when food is sensed (Pheromone Trails)
-            nearFoodFound = steerForagerAnt(
-              col, ant, subDt, sqrtSubDt, A, hx, hy, cols, rows, ownerVal, thresh, obsDist, obsStrength,
-              ringR, foodSenseR, foodSenseR2, invFoodSenseR, foodPreR2, homeSenseR2, invHomeSenseR,
-              alarmRepelW, alarmCells, trailAvoidThresh, trailAvoidW, useTrailAvoid, invTrailAvoidScale,
-              sepW, avoidR2, hasAnyAvoidFood, nFoods, pherCur, pherExitCur, pherAlarmCur,
-              colGates, colHubs, foods, cosSA, sinSA, ownBit, foreignMask
-            );
-          } else {
-            steerInSmokeAnt(ant, subDt, sqrtSubDt, A, hx, hy, ownerVal, obsDist, obsStrength, ringR, dHere, colGates, colHubs);
+          const tdx = tf.x - ant.x, tdy = tf.y - ant.y;
+          const ta = _atan2(tdy, tdx);
+          ant.a += _wrap(ta - ant.a) * _clamp(8.0 * steerDt, 0, 1)
+                 + (Math.random() - 0.5) * A.turnNoise * sqrtSteerDt * 0.8;
+          const tendR = Math.max(1.5, S.CFG.sim.farmTendRadius || 3.0);
+          if (tdx * tdx + tdy * tdy <= tendR * tendR) {
+            moveScale = 0.2;
           }
         }
+      } else if (ant.building) {
+        const bdx0 = ant.building.x + 0.5 - ant.x;
+        const bdy0 = ant.building.y + 0.5 - ant.y;
+        const ba = _atan2(bdy0, bdx0);
+        ant.a += _wrap(ba - ant.a) * _clamp(7.5 * steerDt, 0, 1)
+               + (Math.random() - 0.5) * A.turnNoise * sqrtSteerDt * 1.1;
+        if (ant.building.demolish && (bdx0 * bdx0 + bdy0 * bdy0 < 3.24)) {
+          moveScale = 0.15;
+        }
+      } else if (isRaider) {
+        steerRaiderAnt(ant, steerDt, sqrtSteerDt, A, hx, hy, ownerVal, ringR, raidTargetCol, raidTargetGates, colGates, foods);
+      } else if (isTrailGuard) {
+        moveScale = steerTrailGuardAnt(
+          col, ant, steerDt, sqrtSteerDt, A, hx, hy, cols, rows, maxX, maxY, ownerVal,
+          thresh, engR, stepLen, sepW, ringR, foodSenseR2, invFoodSenseR, pherCur, colGates, foods
+        );
+      } else if (isWarFighter) {
+        moveScale = steerWarFighterAnt(ant);
+      } else {
+        const dHere = _fastSmokeAt(ant.x, ant.y);
+        if (dHere <= thresh) {
+          ant._sawFood = false;
+          nearFoodFound = steerForagerAnt(ant);
+          isForagerCruising = true;
+        } else {
+          steerInSmokeAnt(ant, dHere);
+        }
+      }
 
-        // 2b. Tunneling: a blocked forager/worker chews through an ant-built wall
-        //     (never user-drawn walls) when the cost-benefit says tunnel beats detour.
-        //     Gated on proj_sappers (Field Engineering): only colonies that researched
-        //     the node can tunnel at all — the node is the capability, not a stat buff.
-        if (S.antWallCount > 0 && role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell
-            && (typeof S.isTechUnlocked !== 'function' || S.isTechUnlocked(col, 'proj_sappers'))) {
-          const tun = S.findTunnelTarget(col, ant);
-          if (tun) {
-            ant.tunnelCell = tun;
-            ant.tunnelTime = 0;
-          }
+      // 2b. Tunneling (checked once per chunk; chew time accumulates full dt)
+      if (S.antWallCount > 0 && canTunnelCol && role !== 'soldier' && !ant.carrying && !ant.building && !ant.tunnelCell) {
+        const tun = S.findTunnelTarget(col, ant);
+        if (tun) {
+          ant.tunnelCell = tun;
+          ant.tunnelTime = 0;
         }
-        let tunneling = false;
-        if (ant.tunnelCell) {
-          const tun = ant.tunnelCell;
-          const tIdx = tun.idx;
-          // Re-validate: cell must still be an ant-built wall (not rebuilt over, not user wall)
-          if (!S.world.blockGrid || S.world.blockKind[tIdx] !== 1 || S.world.blockGrid[tIdx] === 0 ||
-              (S.hasWalls && S.wallAtSim(tun.x + 0.5, tun.y + 0.5))) {
-            ant.tunnelCell = null;
-            ant.tunnelTime = 0;
-          } else {
-            tunneling = true;
-            moveScale = 0.08; // nearly stationary while chewing
-            // Face the wall cell
-            const tcx = tun.x + 0.5 - ant.x, tcy = tun.y + 0.5 - ant.y;
-            const tAng = Math.atan2(tcy, tcx);
-            ant.a += S.wrapAngle(tAng - ant.a) * S.clampNum(10.0 * subDt, 0, 0.9);
-            ant.tunnelTime = (ant.tunnelTime || 0) + subDt;
-            const chewPerCell = Math.max(0.05, S.CFG.sim.tunnelPerCellTime || 0.8);
-            if (ant.tunnelTime >= chewPerCell) {
-              ant.tunnelTime = 0;
-              const curHp = S.world.blockHp[tIdx] || 0;
-              const dmg = Math.max(0.5, S.CFG.sim.tunnelDamagePerCell || 10.0);
-              const newHp = curHp - dmg;
-              if (newHp <= 0) {
-                S.destroyTunneledWallCell(col, tun.x, tun.y, tIdx);
-                ant.tunnelCell = null;
-              } else {
-                S.world.blockHp[tIdx] = newHp;
-                col.health = Math.max(0, col.health - dmg);
-                S.recomputeColonyHealth(col);
-              }
+      }
+      let tunneling = false;
+      if (ant.tunnelCell) {
+        const tun = ant.tunnelCell;
+        const tIdx = tun.idx;
+        if (!S.world.blockGrid || S.world.blockKind[tIdx] !== 1 || S.world.blockGrid[tIdx] === 0 ||
+            (S.hasWalls && S.wallAtSim(tun.x + 0.5, tun.y + 0.5))) {
+          ant.tunnelCell = null;
+          ant.tunnelTime = 0;
+        } else {
+          tunneling = true;
+          moveScale = 0.08;
+          const tcx = tun.x + 0.5 - ant.x, tcy = tun.y + 0.5 - ant.y;
+          const tAng = _atan2(tcy, tcx);
+          ant.a += _wrap(tAng - ant.a) * _clamp(10.0 * steerDt, 0, 0.9);
+          ant.tunnelTime = (ant.tunnelTime || 0) + dt;
+          const chewPerCell = Math.max(0.05, S.CFG.sim.tunnelPerCellTime || 0.8);
+          if (ant.tunnelTime >= chewPerCell) {
+            ant.tunnelTime -= chewPerCell;
+            const curHp = S.world.blockHp[tIdx] || 0;
+            const dmg = Math.max(0.5, S.CFG.sim.tunnelDamagePerCell || 10.0);
+            const newHp = curHp - dmg;
+            if (newHp <= 0) {
+              S.destroyTunneledWallCell(col, tun.x, tun.y, tIdx);
+              ant.tunnelCell = null;
+              colStructDirty = true;
+            } else {
+              S.world.blockHp[tIdx] = newHp;
+              col.health = Math.max(0, col.health - dmg);
+              S.recomputeColonyHealth(col);
             }
           }
         }
+      }
 
-        // 3. Move + solid wall / foreign-gate & world boundary bounce
-        const auraMoveMult = (ant.auraBuff > 0 && S.CFG.sim.units) ? (S.CFG.sim.units.leaderAuraSpeedMult || 1.18) : 1.0;
-        // Trap slow (spec, lead merge): enemies crossing an enemy trap floor are slowed.
-        // Guarded: inert (mult 1) until structures' trap system stamps the ant.
-        const trapMult = (typeof S.trapSlowMult === 'function') ? S.trapSlowMult(col, ant) : 1;
-        const effStep = stepLen * moveScale * auraMoveMult * trapMult;
-        const moveCa = Math.cos(ant.a);
-        const moveSa = Math.sin(ant.a);
-        const nx = ant.x + moveCa * effStep;
-        const ny = ant.y + moveSa * effStep;
+      // 3-5. Swept multi-substep movement + collision + pickup/delivery + continuous pheromone deposit
+      const auraMoveMult = ant.auraBuff > 0 ? auraSpdMult : 1.0;
+      const trapMult = (hasTrapFn && ant._trapSlowUntil > nowSimT) ? S.trapSlowMult(col, ant) : 1;
+      const effStep = stepLen * moveScale * auraMoveMult * trapMult;
+      let aNow = ant.a;
+      if (aNow > _PI) aNow -= _TWO_PI;
+      else if (aNow < -_PI) aNow += _TWO_PI;
+      ant.a = aNow;
+      let tiM = (aNow * _LUT_SCALE) & _LUT_MASK;
+      let moveCa = _COS_LUT[tiM];
+      let moveSa = _SIN_LUT[tiM];
+      const hasSepPush = (isSoldier && !isRaider && !ant.building && !ant.combatTarget && (ant._sepX !== 0 || ant._sepY !== 0));
+      let sepPushX = 0, sepPushY = 0;
+      if (hasSepPush) {
+        const smag = Math.sqrt(ant._sepX * ant._sepX + ant._sepY * ant._sepY);
+        const pushRaw = smag * 0.55;
+        const pushLim = effStep * 0.45;
+        const push = pushRaw < pushLim ? pushRaw : pushLim;
+        sepPushX = (ant._sepX / smag) * push;
+        sepPushY = (ant._sepY / smag) * push;
+      }
+      const isSpecialTask = !!(ant.plantingFarm || ant.tendingFarm || ant.building);
+      const meleeTgt = (isWarFighter && ant.combatTarget && !ant.combatTarget._dead) ? ant.combatTarget : null;
+      const engR2Lim = (engR * 1.1) * (engR * 1.1);
+      // Precompute carrying pheromone boost factor once per chunk (avoids 5x Math.sqrt/chunk)
+      const nhBase = singleHub || S.pickNearestHub(colHubs, ant.x, ant.y);
+      let carryDepVal = depositAmt;
+      if (ant.carrying && depositAmt > 1e-6) {
+        const dHub0 = Math.sqrt((ant.x - nhBase.x) * (ant.x - nhBase.x) + (ant.y - nhBase.y) * (ant.y - nhBase.y));
+        let frac0 = 1.0 - dHub0 * inv14;
+        if (frac0 < 0) frac0 = 0; else if (frac0 > 1) frac0 = 1;
+        carryDepVal = depositAmt * (1.0 + 0.55 * frac0);
+      }
+      let ax = ant.x, ay = ant.y;
+      let startSub = 0;
+      // Open-space swept movement fast path (covers ~85-90% of all ants: workers, carrying ants, soldiers in/out of melee, archers, healers)
+      if (!isSpecialTask && !tunneling && !hasSepPush && !isRaider &&
+          ax >= 1 && ax <= maxX && ay >= 1 && ay <= maxY) {
+        const stepX = moveCa * effStep;
+        const stepY = moveSa * effStep;
+        const endX = ax + stepX * subSteps;
+        const endY = ay + stepY * subSteps;
+        if (endX >= 1 && endX <= maxX && endY >= 1 && endY <= maxY) {
+          let pathClear = !anySolid;
+          if (!pathClear && solidCoarse !== null && effStep <= 1.9) {
+            const xMin = ax < endX ? ax : endX, xMax = ax > endX ? ax : endX;
+            const yMin = ay < endY ? ay : endY, yMax = ay > endY ? ay : endY;
+            const cx0 = (xMin | 0) >> 2, cx1 = (xMax | 0) >> 2;
+            const cy0 = (yMin | 0) >> 2, cy1 = (yMax | 0) >> 2;
+            pathClear = true;
+            for (let cy = cy0; cy <= cy1 && pathClear; cy++) {
+              const ro = cy * solidCoarseW;
+              for (let cx = cx0; cx <= cx1; cx++) {
+                if (solidCoarse[ro + cx] !== 0) { pathClear = false; break; }
+              }
+            }
+          }
+          if (pathClear) {
+            if (ant.carrying) {
+              if (meleeTgt === null && singleHub !== null) {
+                const maxChunkDist = effStep * subSteps + 2.61;
+                const dhx = singleHub.x - ax, dhy = singleHub.y - ay;
+                if (dhx * dhx + dhy * dhy > maxChunkDist * maxChunkDist) {
+                  if (depositAmt > 1e-6) {
+                    const x0i = (ax + stepX) | 0, y0i = (ay + stepY) | 0;
+                    for (let sub = 0; sub < subSteps; sub++) {
+                      ax += stepX; ay += stepY;
+                      const gi = (ay | 0) * cols + (ax | 0);
+                      const nv = pherCur[gi] + carryDepVal;
+                      pherCur[gi] = nv < 255 ? nv : 255;
+                    }
+                    const x1i = ax | 0, y1i = ay | 0;
+                    const loX = x0i < x1i ? x0i : x1i, hiX = x0i > x1i ? x0i : x1i;
+                    const loY = y0i < y1i ? y0i : y1i, hiY = y0i > y1i ? y0i : y1i;
+                    if (loX < retX0) retX0 = loX;
+                    if (hiX > retX1) retX1 = hiX;
+                    if (loY < retY0) retY0 = loY;
+                    if (hiY > retY1) retY1 = hiY;
+                  } else {
+                    ax = endX; ay = endY;
+                  }
+                  startSub = subSteps;
+                }
+              }
+            } else if (isForagerCruising) {
+              if (meleeTgt === null && nearFoodFound === 0 && !wasEjected && allowPickupSkip && !ant._hasNearFarm && !ant._hasNearSeed) {
+                const nhX = nhBase.x, nhY = nhBase.y;
+                const doExit = !!(pherExitCur && exitDepositAmt > 1e-6);
+                const exitOut = exitDepositAmt * 1.25;
+                const exitIn = exitDepositAmt * 0.75;
+                const x0i = (ax + stepX) | 0, y0i = (ay + stepY) | 0;
+                let smokePathClear = false;
+                if (smokeCoarse !== null) {
+                  const sxMin = ax < endX ? ax : endX, sxMax = ax > endX ? ax : endX;
+                  const syMin = ay < endY ? ay : endY, syMax = ay > endY ? ay : endY;
+                  const scx0 = (sxMin | 0) >> 2, scx1 = (sxMax | 0) >> 2;
+                  const scy0 = (syMin | 0) >> 2, scy1 = (syMax | 0) >> 2;
+                  smokePathClear = true;
+                  for (let cy = scy0; cy <= scy1 && smokePathClear; cy++) {
+                    const ro = cy * smokeCoarseW;
+                    for (let cx = scx0; cx <= scx1; cx++) {
+                      if ((smokeCoarse[ro + cx] & 1) !== 0) { smokePathClear = false; break; }
+                    }
+                  }
+                }
+                let sub = 0;
+                if (smokePathClear) {
+                  if (doExit) {
+                    if (subSteps >= 4) {
+                      // 2-point midpoint+endpoint exit deposit preserves exact total pheromone mass with 0 inner-loop overhead
+                      const halfAmt = subSteps * 0.5;
+                      const mx = (ax + endX) * 0.5, my = (ay + endY) * 0.5;
+                      const mgi = (my | 0) * cols + (mx | 0);
+                      const mnv = pherExitCur[mgi] + (((mx - nhX) * moveCa + (my - nhY) * moveSa) >= 0 ? exitOut : exitIn) * halfAmt;
+                      pherExitCur[mgi] = mnv < 255 ? mnv : 255;
+                      const egi = (endY | 0) * cols + (endX | 0);
+                      const env = pherExitCur[egi] + (((endX - nhX) * moveCa + (endY - nhY) * moveSa) >= 0 ? exitOut : exitIn) * halfAmt;
+                      pherExitCur[egi] = env < 255 ? env : 255;
+                      ax = endX; ay = endY; sub = subSteps;
+                    } else {
+                      for (; sub < subSteps; sub++) {
+                        ax += stepX; ay += stepY;
+                        const gi = (ay | 0) * cols + (ax | 0);
+                        const nv = pherExitCur[gi] + (((ax - nhX) * moveCa + (ay - nhY) * moveSa) >= 0 ? exitOut : exitIn);
+                        pherExitCur[gi] = nv < 255 ? nv : 255;
+                      }
+                    }
+                  } else {
+                    ax = endX; ay = endY; sub = subSteps;
+                  }
+                } else {
+                  for (; sub < subSteps; sub++) {
+                    const nx = ax + stepX, ny = ay + stepY;
+                    if (sub + 1 < subSteps && _fastSmokeAt(nx, ny) > thresh) break;
+                    ax = nx; ay = ny;
+                    if (doExit) {
+                      const gi = (ay | 0) * cols + (ax | 0);
+                      const nv = pherExitCur[gi] + (((ax - nhX) * moveCa + (ay - nhY) * moveSa) >= 0 ? exitOut : exitIn);
+                      pherExitCur[gi] = nv < 255 ? nv : 255;
+                    }
+                  }
+                }
+                if (sub > 0) {
+                  if (doExit) {
+                    const x1i = ax | 0, y1i = ay | 0;
+                    const loX = x0i < x1i ? x0i : x1i, hiX = x0i > x1i ? x0i : x1i;
+                    const loY = y0i < y1i ? y0i : y1i, hiY = y0i > y1i ? y0i : y1i;
+                    if (loX < exX0) exX0 = loX;
+                    if (hiX > exX1) exX1 = hiX;
+                    if (loY < exY0) exY0 = loY;
+                    if (hiY > exY1) exY1 = hiY;
+                  }
+                  if (col._pheroTrailTech && pherCur && depositAmt > 1e-6 && ant._sawFood) {
+                    const fgi = y0i * cols + x0i;
+                    const nv = pherCur[fgi] + depositAmt * 0.5 * subSteps;
+                    pherCur[fgi] = nv < 255 ? nv : 255;
+                    if (x0i < retX0) retX0 = x0i;
+                    if (x0i > retX1) retX1 = x0i;
+                    if (y0i < retY0) retY0 = y0i;
+                    if (y0i > retY1) retY1 = y0i;
+                  }
+                }
+                startSub = sub;
+              }
+            } else if (pickupCoarse[((ay | 0) >> 2) * pcW + ((ax | 0) >> 2)] === 0) {
+              // Fast path for soldiers (including active melee!), archers, healers clear of all foods/farms/seeds
+              const nhX = nhBase.x, nhY = nhBase.y;
+              const doExit = !!(pherExitCur && exitDepositAmt > 1e-6);
+              const exitOut = exitDepositAmt * 1.25;
+              const exitIn = exitDepositAmt * 0.75;
+              const mTgt = meleeTgt;
+              const mtx = mTgt !== null ? mTgt.x : 0, mty = mTgt !== null ? mTgt.y : 0;
+              const slowStepX = stepX * 0.25, slowStepY = stepY * 0.25;
+              let firstXi = -1, firstYi = -1;
+              if (mTgt === null && subSteps >= 4) {
+                if (doExit) {
+                  const halfAmt = subSteps * 0.5;
+                  const mx = (ax + endX) * 0.5, my = (ay + endY) * 0.5;
+                  firstXi = mx | 0; firstYi = my | 0;
+                  const mgi = firstYi * cols + firstXi;
+                  const mnv = pherExitCur[mgi] + (((mx - nhX) * moveCa + (my - nhY) * moveSa) >= 0 ? exitOut : exitIn) * halfAmt;
+                  pherExitCur[mgi] = mnv < 255 ? mnv : 255;
+                  const egi = (endY | 0) * cols + (endX | 0);
+                  const env = pherExitCur[egi] + (((endX - nhX) * moveCa + (endY - nhY) * moveSa) >= 0 ? exitOut : exitIn) * halfAmt;
+                  pherExitCur[egi] = env < 255 ? env : 255;
+                }
+                ax = endX; ay = endY;
+              } else {
+                for (let sub = 0; sub < subSteps; sub++) {
+                  if (mTgt !== null) {
+                    const mdx = mtx - ax, mdy = mty - ay;
+                    if (mdx * mdx + mdy * mdy <= engR2Lim) { ax += slowStepX; ay += slowStepY; }
+                    else { ax += stepX; ay += stepY; }
+                  } else {
+                    ax += stepX; ay += stepY;
+                  }
+                  if (doExit) {
+                    const xi = ax | 0, yi = ay | 0;
+                    if (sub === 0) { firstXi = xi; firstYi = yi; }
+                    const gi = yi * cols + xi;
+                    const nv = pherExitCur[gi] + (((ax - nhX) * moveCa + (ay - nhY) * moveSa) >= 0 ? exitOut : exitIn);
+                    pherExitCur[gi] = nv < 255 ? nv : 255;
+                  }
+                }
+              }
+              if (doExit && firstXi !== -1) {
+                const x1i = ax | 0, y1i = ay | 0;
+                const loX = firstXi < x1i ? firstXi : x1i, hiX = firstXi > x1i ? firstXi : x1i;
+                const loY = firstYi < y1i ? firstYi : y1i, hiY = firstYi > y1i ? firstYi : y1i;
+                if (loX < exX0) exX0 = loX;
+                if (hiX > exX1) exX1 = hiX;
+                if (loY < exY0) exY0 = loY;
+                if (hiY > exY1) exY1 = hiY;
+              }
+              startSub = subSteps;
+            }
+          }
+        }
+      }
+
+      for (let sub = startSub; sub < subSteps; sub++) {
+        let curStep = effStep;
+        if (meleeTgt !== null) {
+          const mdx = meleeTgt.x - ax, mdy = meleeTgt.y - ay;
+          if (mdx * mdx + mdy * mdy <= engR2Lim) curStep = effStep * 0.25;
+        }
+        const nx = ax + moveCa * curStep;
+        const ny = ay + moveSa * curStep;
         let angleChanged = false;
-        if (anySolid && !tunneling && S.segmentHitsSolidForAnt(ant.x, ant.y, nx, ny, ownerVal)) {
-          if ((isWarFighter || isRaider) && S.segmentHitsEnemySolid(ant.x, ant.y, nx, ny, ownerVal)) {
-            // Wall-hug tangent slide (spec §5, lead merge): a raider blocked by an
-            // enemy wall probes along the wall for a gap for up to wallHugMaxTime;
-            // only when boxed in does it revert to the chew/bounce behavior.
-            // Guarded: inert until raid-intel's wall-hug system exists.
+        let subNearSolid = anySolid;
+        if (anySolid && solidCoarse !== null) {
+          if (ax >= 0 && ay >= 0 && ax < cols && ay < rows) {
+            subNearSolid = solidCoarse[(((ay | 0) >> 2) * solidCoarseW) + ((ax | 0) >> 2)] !== 0;
+          }
+        }
+        if (anySolid && !tunneling && (subNearSolid || curStep > 1.9) && S.segmentHitsSolidForAnt(ax, ay, nx, ny, ownerVal)) {
+          if ((isWarFighter || isRaider) && S.segmentHitsEnemySolid(ax, ay, nx, ny, ownerVal)) {
             let hugged = false;
             if (isRaider && typeof S.raidWallHugSlide === 'function') {
+              ant.x = ax; ant.y = ay;
               const slide = S.raidWallHugSlide(ant, ownerVal, subDt);
-              if (slide && !S.segmentHitsSolidForAnt(ant.x, ant.y, slide.x, slide.y, ownerVal)) {
-                ant.a = Math.atan2(slide.y - ant.y, slide.x - ant.x);
-                ant.x = slide.x;
-                ant.y = slide.y;
+              if (slide && !S.segmentHitsSolidForAnt(ax, ay, slide.x, slide.y, ownerVal)) {
+                ant.a = _atan2(slide.y - ay, slide.x - ax);
+                ax = slide.x;
+                ay = slide.y;
                 hugged = true;
+                angleChanged = true;
               }
             }
             if (!hugged) {
-            const hx1 = ant.x + moveCa * (effStep * 0.5);
-            const hy1 = ant.y + moveSa * (effStep * 0.5);
-            if (!S.segmentHitsSolidForAnt(ant.x, ant.y, hx1, hy1, ownerVal)) {
-              ant.x = hx1; ant.y = hy1;
-            } else {
-              const hx2 = ant.x + moveCa * (effStep * 0.25);
-              const hy2 = ant.y + moveSa * (effStep * 0.25);
-              if (!S.segmentHitsSolidForAnt(ant.x, ant.y, hx2, hy2, ownerVal)) {
-                ant.x = hx2; ant.y = hy2;
+              const hx1 = ax + moveCa * (curStep * 0.5);
+              const hy1 = ay + moveSa * (curStep * 0.5);
+              if (!S.segmentHitsSolidForAnt(ax, ay, hx1, hy1, ownerVal)) {
+                ax = hx1; ay = hy1;
+              } else {
+                const hx2 = ax + moveCa * (curStep * 0.25);
+                const hy2 = ay + moveSa * (curStep * 0.25);
+                if (!S.segmentHitsSolidForAnt(ax, ay, hx2, hy2, ownerVal)) {
+                  ax = hx2; ay = hy2;
+                }
               }
-            }
-            ant.a += (Math.random() - 0.5) * 0.35;
-            angleChanged = true;
+              ant.a += (Math.random() - 0.5) * 0.35;
+              angleChanged = true;
             }
           } else {
-            const lx = ant.x + (moveCa * COS_11 + moveSa * SIN_11) * effStep;
-            const ly = ant.y + (moveSa * COS_11 - moveCa * SIN_11) * effStep;
-            if (!S.segmentHitsSolidForAnt(ant.x, ant.y, lx, ly, ownerVal)) {
+            const lx = ax + (moveCa * COS_11 + moveSa * SIN_11) * curStep;
+            const ly = ay + (moveSa * COS_11 - moveCa * SIN_11) * curStep;
+            if (!S.segmentHitsSolidForAnt(ax, ay, lx, ly, ownerVal)) {
               ant.a -= 1.1;
-              ant.x = lx; ant.y = ly;
+              ax = lx; ay = ly;
             } else {
-              const rx = ant.x + (moveCa * COS_11 - moveSa * SIN_11) * effStep;
-              const ry = ant.y + (moveSa * COS_11 + moveCa * SIN_11) * effStep;
-              if (!S.segmentHitsSolidForAnt(ant.x, ant.y, rx, ry, ownerVal)) {
+              const rx = ax + (moveCa * COS_11 - moveSa * SIN_11) * curStep;
+              const ry = ay + (moveSa * COS_11 + moveCa * SIN_11) * curStep;
+              if (!S.segmentHitsSolidForAnt(ax, ay, rx, ry, ownerVal)) {
                 ant.a += 1.1;
-                ant.x = rx; ant.y = ry;
+                ax = rx; ay = ry;
               } else {
-                ant.a += Math.PI + (Math.random() - 0.5) * 0.6;
+                ant.a += _PI + (Math.random() - 0.5) * 0.6;
               }
             }
             angleChanged = true;
           }
         } else {
-          ant.x = nx;
-          ant.y = ny;
-        }
-        if (isSoldier && !isRaider && !ant.building && !ant.combatTarget && (ant._sepX !== 0 || ant._sepY !== 0)) {
-          const smag = Math.sqrt(ant._sepX * ant._sepX + ant._sepY * ant._sepY);
-          const pushRaw = smag * 0.55;
-          const pushLim = effStep * 0.45;
-          const push = pushRaw < pushLim ? pushRaw : pushLim;
-          const px = ant.x + (ant._sepX / smag) * push;
-          const py = ant.y + (ant._sepY / smag) * push;
-          if (!anySolid || !S.isSolidForAnt(px, py, ownerVal)) {
-            ant.x = px;
-            ant.y = py;
+          ax = nx;
+          ay = ny;
+          if (isForagerCruising && sub + 1 < subSteps) {
+            const dStep = _fastSmokeAt(nx, ny);
+            if (dStep > thresh) {
+              ant.x = ax; ant.y = ay;
+              _scSubDt = subDt;
+              _scSqrtSubDt = sqrtSubDt;
+              steerInSmokeAnt(ant, dStep);
+              _scSubDt = steerDt;
+              _scSqrtSubDt = sqrtSteerDt;
+              angleChanged = true;
+            }
           }
         }
-        if (ant.x < 1 || ant.x > maxX) {
-          ant.a = Math.PI - ant.a;
-          ant.x = ant.x < 1 ? 1 : maxX;
+        if (hasSepPush) {
+          const px = ax + sepPushX;
+          const py = ay + sepPushY;
+          if (!subNearSolid || !S.isSolidForAnt(px, py, ownerVal)) {
+            ax = px;
+            ay = py;
+          }
+        }
+        if (ax < 1 || ax > maxX) {
+          ant.a = _PI - ant.a;
+          ax = ax < 1 ? 1 : maxX;
           angleChanged = true;
         }
-        if (ant.y < 1 || ant.y > maxY) {
+        if (ay < 1 || ay > maxY) {
           ant.a = -ant.a;
-          ant.y = ant.y < 1 ? 1 : maxY;
+          ay = ay < 1 ? 1 : maxY;
           angleChanged = true;
         }
 
-        // 4. Block/wall/gate building / farm planting & tending / food & seed pickup / nest dropoff
-        let cachedHub = null;
-        if (ant.plantingFarm) {
-          const pf = ant.plantingFarm;
-          const pdx = pf.x - ant.x, pdy = pf.y - ant.y;
-          if (pdx * pdx + pdy * pdy <= 3.24) {
-            pf.timer += subDt;
-            if (pf.timer >= (S.CFG.sim.farmPlantTime || 2.5)) {
-              S.plantFarm(col, pf.x, pf.y, pf.isBlack);
-              ant.plantingFarm = null;
-              if (col.activeFarmBuilder === ant) col.activeFarmBuilder = null;
+        // 4. Special tasks / pickup / delivery
+        if (isSpecialTask) {
+          ant.x = ax; ant.y = ay;
+          if (ant.plantingFarm) {
+            const pf = ant.plantingFarm;
+            const pdx = pf.x - ax, pdy = pf.y - ay;
+            if (pdx * pdx + pdy * pdy <= 3.24) {
+              pf.timer += subDt;
+              if (pf.timer >= (S.CFG.sim.farmPlantTime || 2.5)) {
+                S.plantFarm(col, pf.x, pf.y, pf.isBlack);
+                ant.plantingFarm = null;
+                if (col.activeFarmBuilder === ant) col.activeFarmBuilder = null;
+              }
             }
-          }
-        } else if (ant.tendingFarm) {
-          const tf = ant.tendingFarm;
-          if (S.world.farms.indexOf(tf) === -1 || tf.hp <= 0) {
-            ant.tendingFarm = null;
-            ant.tendTimer = 0;
-          } else {
-            const tendR = Math.max(1.5, S.CFG.sim.farmTendRadius || 3.0);
-            const tdx = tf.x - ant.x, tdy = tf.y - ant.y;
-            if (tdx * tdx + tdy * tdy <= tendR * tendR) {
-              ant.tendTimer = (ant.tendTimer || 0) + subDt;
-              if (ant.tendTimer >= (S.CFG.sim.farmTendDuration || 2.0)) {
-                tf.untendedTime = 0;
-                tf.productivity = 1.0;
-                tf.tendCount = (tf.tendCount || 0) + 1;
-                tf.lastTendedAt = S.worldSimTime;
-                S._farmMetrics.totalTends++;
-                // Repair instinct: patch damaged farm HP while tending (cheap, food-free)
-                if (tf.hp < tf.maxHp) {
-                  const patch = Math.min(tf.maxHp - tf.hp, Math.max(1, S.CFG.sim.farmRepairPerTend || 15.0));
-                  tf.hp += patch;
-                  tf.repairedTotal = (tf.repairedTotal || 0) + patch;
-                  S._farmMetrics.totalRepairs++;
-                }
-                if (tf._tendingAnt === ant) tf._tendingAnt = null;
-                ant.tendingFarm = null;
-                ant.tendTimer = 0;
-                // Optionally grab 1 unit from farm pool on the way back
-                if (tf.pool >= 1.0 && !ant.carrying) {
-                  tf.pool -= 1.0;
-                  tf.harvestedTotal = (tf.harvestedTotal || 0) + 1.0;
-                  ant.carrying = true;
-                  ant.carryAmount = tf.foodValue || 1.0;
-                  ant.a += Math.PI;
-                  angleChanged = true;
+          } else if (ant.tendingFarm) {
+            const tf = ant.tendingFarm;
+            if (S.world.farms.indexOf(tf) === -1 || tf.hp <= 0) {
+              ant.tendingFarm = null;
+              ant.tendTimer = 0;
+            } else {
+              const tendR = Math.max(1.5, S.CFG.sim.farmTendRadius || 3.0);
+              const tdx = tf.x - ax, tdy = tf.y - ay;
+              if (tdx * tdx + tdy * tdy <= tendR * tendR) {
+                ant.tendTimer = (ant.tendTimer || 0) + subDt;
+                if (ant.tendTimer >= (S.CFG.sim.farmTendDuration || 2.0)) {
+                  tf.untendedTime = 0;
+                  tf.productivity = 1.0;
+                  tf.tendCount = (tf.tendCount || 0) + 1;
+                  tf.lastTendedAt = nowSimT;
+                  S._farmMetrics.totalTends++;
+                  if (tf.hp < tf.maxHp) {
+                    const patch = Math.min(tf.maxHp - tf.hp, Math.max(1, S.CFG.sim.farmRepairPerTend || 15.0));
+                    tf.hp += patch;
+                    tf.repairedTotal = (tf.repairedTotal || 0) + patch;
+                    S._farmMetrics.totalRepairs++;
+                  }
+                  if (tf._tendingAnt === ant) tf._tendingAnt = null;
+                  ant.tendingFarm = null;
+                  ant.tendTimer = 0;
+                  if (tf.pool >= 1.0 && !ant.carrying) {
+                    tf.pool -= 1.0;
+                    tf.harvestedTotal = (tf.harvestedTotal || 0) + 1.0;
+                    ant.carrying = true;
+                    ant.carryAmount = tf.foodValue || 1.0;
+                    ant.a += _PI;
+                    angleChanged = true;
+                  }
                 }
               }
             }
+          } else if (ant.building) {
+            if (S.handleAntBuilding(col, ant, subDt, cols, ownerVal)) colStructDirty = true;
           }
-        } else if (ant.building) {
-          if (S.handleAntBuilding(col, ant, subDt, cols, ownerVal)) colStructDirty = true;
         } else if (!ant.carrying) {
           let stoleFood = false;
-          // 4a. Loose seed pickup (e.g. black boss spider seed or dropped seed)
-          if (S.world.seeds.length > 0 && !isHealer && !isRaider) {
+          if (hasSeedsNow && S.world.seeds.length > 0 && !isHealer && !isRaider && (!isForagerCruising || ant._hasNearSeed)) {
             for (let si = 0; si < S.world.seeds.length; si++) {
               const sd = S.world.seeds[si];
-              // Any non-healer ant can grab a rare black seed; workers grab normal seeds
               if (!sd.isBlack && isSoldier) continue;
-              const sdx = sd.x - ant.x, sdy = sd.y - ant.y;
+              const sdx = sd.x - ax, sdy = sd.y - ay;
               if (sdx * sdx + sdy * sdy <= 6.76) {
                 ant.carrying = true;
                 ant.carrySeed = sd.isBlack ? 'black' : 'normal';
                 ant.carryAmount = 0;
                 ant.target = null;
-                ant.a += Math.PI;
+                ant.a += _PI;
                 angleChanged = true;
                 S.world.seeds.splice(si, 1);
                 if (sd.isBlack && col.raidState && raidTargetCol) {
@@ -3634,17 +4478,14 @@
               }
             }
           }
-          // 4b. Raider stealing from enemy farm pool (highest priority raid target) or enemy nest bank
           if (!stoleFood && isRaider && raidTargetCol) {
-            // Check enemy farms first
             const enemyFarms = raidTargetCol._ownedFarms || S.world.farms;
             if (enemyFarms.length > 0) {
               for (let fi = 0; fi < enemyFarms.length; fi++) {
                 const fm = enemyFarms[fi];
                 if (fm.ownerColId !== raidTargetCol.id || fm.pool < 1.0) continue;
-                const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
+                const fdx = fm.x - ax, fdy = fm.y - ay;
                 if (fdx * fdx + fdy * fdy <= 7.84) {
-                  // Vault (myco_vault) reduces stolen fraction 30%->10% (lead merge).
                   const vaultFrac = S.CFG.sim.structs && S.CFG.sim.structs.vaultTheftFrac;
                   const stealMax = Math.max(1, Math.round((S.CFG.sim.raidCarry || 5) * (raidTargetCol.tech && raidTargetCol.tech.unlocked.has('myco_vault') && vaultFrac ? vaultFrac / 0.30 : 1)));
                   const stolenUnits = Math.min(stealMax, Math.floor(fm.pool));
@@ -3656,7 +4497,7 @@
                     ant.carryAmount = stolenVal;
                     ant.raidStolenFrom = raidTargetCol.id;
                     ant.target = null;
-                    ant.a += Math.PI;
+                    ant.a += _PI;
                     angleChanged = true;
                     if (col.raidState) col.raidState.stolenTotal += stolenVal;
                     col.raidFoodStolen = (col.raidFoodStolen || 0) + stolenVal;
@@ -3669,17 +4510,13 @@
               }
             }
             if (!stoleFood && raidTargetCol.foodBank > 0) {
-              const tdx = raidTargetCol.home.x - ant.x, tdy = raidTargetCol.home.y - ant.y;
-              if (tdx * tdx + tdy * tdy <= 9.0 && !S.segmentHitsSolidForAnt(ant.x, ant.y, raidTargetCol.home.x, raidTargetCol.home.y, ownerVal)) {
-                // Vault (myco_vault) reduces stolen fraction 30%->10% (lead merge).
+              const tdx = raidTargetCol.home.x - ax, tdy = raidTargetCol.home.y - ay;
+              if (tdx * tdx + tdy * tdy <= 9.0 && !S.segmentHitsSolidForAnt(ax, ay, raidTargetCol.home.x, raidTargetCol.home.y, ownerVal)) {
                 const vaultFrac = S.CFG.sim.structs && S.CFG.sim.structs.vaultTheftFrac;
                 const stealMax = Math.max(1, Math.round((S.CFG.sim.raidCarry || 5) * (raidTargetCol.tech && raidTargetCol.tech.unlocked.has('myco_vault') && vaultFrac ? vaultFrac / 0.30 : 1)));
                 const stolen = Math.min(stealMax, raidTargetCol.foodBank);
                 if (stolen > 0) {
                   raidTargetCol.foodBank = Math.max(0, raidTargetCol.foodBank - stolen);
-                  // Lab siphon (proj_pillage): steal research points from the victim's
-                  // lab pool and apply the blueprint-steal catch-up discount.
-                  // Gated: only raiders that researched Lab Siphon can siphon the lab.
                   if (raidTargetCol.tech && raidTargetCol.tech.researchPts > 0
                       && typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_pillage')
                       && typeof S.stealResearchPoints === 'function') {
@@ -3690,7 +4527,7 @@
                   ant.carryAmount = stolen;
                   ant.raidStolenFrom = raidTargetCol.id;
                   ant.target = null;
-                  ant.a += Math.PI;
+                  ant.a += _PI;
                   angleChanged = true;
                   if (col.raidState) col.raidState.stolenTotal += stolen;
                   col.raidFoodStolen = (col.raidFoodStolen || 0) + stolen;
@@ -3701,13 +4538,11 @@
               }
             }
           }
-          // 4c. Own-farm food pool harvesting by workers
-          const ownFarmsH = col._ownedFarms || S.world.farms;
-          if (!stoleFood && !isSoldier && !isHealer && ownFarmsH.length > 0) {
-            for (let fi = 0; fi < ownFarmsH.length; fi++) {
-              const fm = ownFarmsH[fi];
+          if (!stoleFood && !isSoldier && !isHealer && hasOwnFarmsCol && (!isForagerCruising || ant._hasNearFarm)) {
+            for (let fi = 0; fi < ownFarmsCol.length; fi++) {
+              const fm = ownFarmsCol[fi];
               if (fm.ownerColId !== col.id || fm.pool < 1.0) continue;
-              const fdx = fm.x - ant.x, fdy = fm.y - ant.y;
+              const fdx = fm.x - ax, fdy = fm.y - ay;
               if (fdx * fdx + fdy * fdy < 5.76) {
                 fm.pool -= 1.0;
                 fm.harvestedTotal = (fm.harvestedTotal || 0) + 1.0;
@@ -3715,7 +4550,7 @@
                 ant.carryAmount = fm.foodValue || 1.0;
                 ant.raidStolenFrom = null;
                 ant.target = null;
-                ant.a += Math.PI;
+                ant.a += _PI;
                 angleChanged = true;
                 stoleFood = true;
                 break;
@@ -3724,29 +4559,56 @@
           }
           if (!stoleFood && !(ant.guardRole && isSoldier) && (nearFoodFound !== 0 || wasEjected || !allowPickupSkip)) {
             const workerBackoffCheck = !isSoldier;
-            for (let f = 0; f < foods.length; f++) {
-              const fd = foods[f];
-              if (fd.amount <= 0) continue;
-              if (workerBackoffCheck && hasAnyAvoidFood && (f < nFoods ? _foodAvoidMask[f] : S.shouldWorkerAvoidNode(fd, col))) continue;
-              const fdx = fd.x - ant.x, fdy = fd.y - ant.y;
-              if (fdx * fdx + fdy * fdy < 4.84) {
-                // Chance to harvest a natural SEED instead of food when at a natural spawner
-                if (!isSoldier && !isHealer && fd.spawnerId != null && S.countColonyFarmsAndPending(col) < (S.CFG.sim.maxFarmsPerColony || 5)) {
-                  const sp = S.findSpawnerById(fd.spawnerId);
-                  if (sp && sp.seedCooldown <= 0 && Math.random() < (S.CFG.sim.seedPickupChance ?? 0.012)) {
-                    sp.seedCooldown = Math.max(1.0, S.CFG.sim.seedPickupCooldown ?? 18.0);
-                    sp.totalSeedsYielded = (sp.totalSeedsYielded || 0) + 1;
-                    S.recordFoodUser(fd, col);
-                    ant.carrying = true;
-                    ant.carrySeed = 'normal';
-                    ant.carryAmount = 0;
-                    ant.raidStolenFrom = null;
-                    ant.target = null;
-                    ant.a += Math.PI;
-                    angleChanged = true;
-                    break;
+            const useFastTwo = isForagerCruising && !wasEjected && allowPickupSkip && ant._nearFoodVer === _fdFoodVer;
+            let fHit = -1;
+            if (useFastTwo) {
+              const f0 = ant._nearFood0;
+              if (f0 >= 0 && f0 < foods.length) {
+                const fd0 = foods[f0];
+                if (fd0.amount > 0) {
+                  const fdx = fd0.x - ax, fdy = fd0.y - ay;
+                  if (fdx * fdx + fdy * fdy < 4.84) fHit = f0;
+                }
+              }
+              if (fHit === -1) {
+                const f1 = ant._nearFood1;
+                if (f1 >= 0 && f1 < foods.length) {
+                  const fd1 = foods[f1];
+                  if (fd1.amount > 0) {
+                    const fdx = fd1.x - ax, fdy = fd1.y - ay;
+                    if (fdx * fdx + fdy * fdy < 4.84) fHit = f1;
                   }
                 }
+              }
+            } else {
+              for (let f = 0; f < foods.length; f++) {
+                const fd = foods[f];
+                if (fd.amount <= 0) continue;
+                if (workerBackoffCheck && hasAnyAvoidFood && (f < nFoods ? _foodAvoidMask[f] : S.shouldWorkerAvoidNode(fd, col))) continue;
+                const fdx = fd.x - ax, fdy = fd.y - ay;
+                if (fdx * fdx + fdy * fdy < 4.84) { fHit = f; break; }
+              }
+            }
+            if (fHit !== -1) {
+              const fd = foods[fHit];
+              let pickedSeed = false;
+              if (!isSoldier && !isHealer && fd.spawnerId != null && S.countColonyFarmsAndPending(col) < (S.CFG.sim.maxFarmsPerColony || 5)) {
+                const sp = S.findSpawnerById(fd.spawnerId);
+                if (sp && sp.seedCooldown <= 0 && Math.random() < (S.CFG.sim.seedPickupChance ?? 0.012)) {
+                  sp.seedCooldown = Math.max(1.0, S.CFG.sim.seedPickupCooldown ?? 18.0);
+                  sp.totalSeedsYielded = (sp.totalSeedsYielded || 0) + 1;
+                  S.recordFoodUser(fd, col);
+                  ant.carrying = true;
+                  ant.carrySeed = 'normal';
+                  ant.carryAmount = 0;
+                  ant.raidStolenFrom = null;
+                  ant.target = null;
+                  ant.a += _PI;
+                  angleChanged = true;
+                  pickedSeed = true;
+                }
+              }
+              if (!pickedSeed) {
                 let takeAmt = 1;
                 let fromRaidNode = false;
                 if (isRaider && raidTargetCol) {
@@ -3762,16 +4624,19 @@
                 ant.carryAmount = takeAmt;
                 ant.raidStolenFrom = fromRaidNode ? raidTargetCol.id : null;
                 ant.target = fd;
-                ant.a += Math.PI;
+                ant.a += _PI;
                 angleChanged = true;
                 if (fromRaidNode) {
                   if (col.raidState) col.raidState.stolenTotal += takeAmt;
                   col.raidFoodStolen = (col.raidFoodStolen || 0) + takeAmt;
                 }
                 if (fd.amount <= 0) {
-                  foods.splice(f, 1);
-                  if (f < nFoods) {
-                    for (let k = f; k < foods.length && k < nFoods; k++) {
+                  foods.splice(fHit, 1);
+                  _fdFoodVer++;
+                  if (fHit < nFoods) {
+                    for (let k = fHit; k < foods.length && k < nFoods; k++) {
+                      _fdX[k] = foods[k].x;
+                      _fdY[k] = foods[k].y;
                       _foodAvoidMask[k] = S.shouldWorkerAvoidNode(foods[k], col) ? 1 : 0;
                       if (k < S._foodInUserWallLen) S._foodInUserWall[k] = S.wallAtSim(foods[k].x, foods[k].y) ? 1 : 0;
                     }
@@ -3779,15 +4644,14 @@
                   }
                   if (fd.spawnerId == null) S.scheduleFoodRespawn();
                 }
-                break;
               }
             }
           }
         } else {
-          const dropHub = S.pickNearestHub(colHubs, ant.x, ant.y);
-          cachedHub = dropHub;
-          const hdx = dropHub.x - ant.x, hdy = dropHub.y - ant.y;
+          const dropHub = singleHub || S.pickNearestHub(colHubs, ax, ay);
+          const hdx = dropHub.x - ax, hdy = dropHub.y - ay;
           if (hdx * hdx + hdy * hdy < 6.76) {
+            ant.x = ax; ant.y = ay;
             S.handleAntDeliveryAndBuild(
               col, ant, dropHub, hx, hy, cols, warOn, antsDeclining, urgentGateNeeded,
               hasLiveGate, ringOwnCount, wallMinBank, pauseWalls, gateReserveAmt, wallCostNow, gateCostNow, popMargin
@@ -3796,17 +4660,23 @@
           }
         }
 
-        // 5. Deposit pheromone into this colony's own channel grids (reusing cachedHub & moveCa/moveSa)
-        const xi = ant.x | 0, yi = ant.y | 0;
+        if (angleChanged) {
+          let aU = ant.a;
+          if (aU > _PI) aU -= _TWO_PI;
+          else if (aU < -_PI) aU += _TWO_PI;
+          ant.a = aU;
+          tiM = (aU * _LUT_SCALE) & _LUT_MASK;
+          moveCa = _COS_LUT[tiM];
+          moveSa = _SIN_LUT[tiM];
+        }
+
+        // 5. Deposit pheromone into this colony's own channel grids
+        const xi = ax | 0, yi = ay | 0;
         if (xi >= 0 && yi >= 0 && xi < cols && yi < rows) {
           const gi = yi * cols + xi;
           if (ant.carrying) {
             if (depositAmt > 1e-6) {
-              const nh = cachedHub || S.pickNearestHub(colHubs, ant.x, ant.y);
-              const dHub = Math.sqrt((ant.x - nh.x) * (ant.x - nh.x) + (ant.y - nh.y) * (ant.y - nh.y));
-              let frac = 1.0 - dHub * (1 / 14.0);
-              if (frac < 0) frac = 0; else if (frac > 1) frac = 1;
-              const nv = pherCur[gi] + depositAmt * (1.0 + 0.55 * frac);
+              const nv = pherCur[gi] + carryDepVal;
               pherCur[gi] = nv < 255 ? nv : 255;
               if (xi < retX0) retX0 = xi;
               if (xi > retX1) retX1 = xi;
@@ -3814,11 +4684,8 @@
               if (yi > retY1) retY1 = yi;
             }
           } else if (!ant.building && pherExitCur && exitDepositAmt > 1e-6) {
-            const nh = cachedHub || S.pickNearestHub(colHubs, ant.x, ant.y);
-            const dxH = ant.x - nh.x, dyH = ant.y - nh.y;
-            const cDep = angleChanged ? Math.cos(ant.a) : moveCa;
-            const sDep = angleChanged ? Math.sin(ant.a) : moveSa;
-            const headingOut = (dxH * cDep + dyH * sDep) >= 0;
+            const dxH = ax - nhBase.x, dyH = ay - nhBase.y;
+            const headingOut = (dxH * moveCa + dyH * moveSa) >= 0;
             const nv = pherExitCur[gi] + exitDepositAmt * (headingOut ? 1.25 : 0.75);
             pherExitCur[gi] = nv < 255 ? nv : 255;
             if (xi < exX0) exX0 = xi;
@@ -3826,7 +4693,6 @@
             if (yi < exY0) exY0 = yi;
             if (yi > exY1) exY1 = yi;
           }
-          // Tunneling ants mark the chewed route with food-trail pheromone, like normal foragers.
           if (tunneling && pherCur && depositAmt > 1e-6 && !ant.carrying) {
             const nv = pherCur[gi] + depositAmt * 0.6;
             pherCur[gi] = nv < 255 ? nv : 255;
@@ -3835,28 +4701,46 @@
             if (yi < retY0) retY0 = yi;
             if (yi > retY1) retY1 = yi;
           }
-          // Pheromone Trails (myco_pherotrails): a forager that just sensed food
-          // (steerForagerAnt sets ant._sawFood) marks the approach cell with
-          // food-trail pheromone, building a visible route to the source for the
-          // whole colony. New behaviour, not a stat buff (Rule 1); local sensing
-          // only (Rule 2). The flag is cleared here so it fires once per detection.
-          if (col._pheroTrailTech && pherCur && depositAmt > 1e-6 && !ant.carrying && !ant.building && ant._sawFood) {
-            const nv = pherCur[gi] + depositAmt * 0.5;
+          if (sub === 0 && col._pheroTrailTech && pherCur && depositAmt > 1e-6 && !ant.carrying && !ant.building && ant._sawFood) {
+            const nv = pherCur[gi] + depositAmt * 0.5 * subSteps;
             pherCur[gi] = nv < 255 ? nv : 255;
             if (xi < retX0) retX0 = xi;
             if (xi > retX1) retX1 = xi;
             if (yi < retY0) retY0 = yi;
             if (yi > retY1) retY1 = yi;
           }
-          ant._sawFood = false;
         }
       }
+      ant.x = ax;
+      ant.y = ay;
+      ant._sawFood = false;
 
-      S.dispatchIdleBuilders(
-        col, cols, antsDeclining, urgentGateNeeded, hasLiveGate, ringOwnCount,
-        wallMinBank, pauseWalls, gateReserveAmt, gateCostNow, popMargin
-      );
+      if (colStructDirty) {
+        S.refreshColonyNavCaches(col, cols, rows, ownerVal, thresh, true);
+        S.ensureSolidCoarse();
+        _scBakedSmoke = S.ensureBakedSmoke();
+        _scHasGates = S.antGateCount > 0;
+        anySolid = S.hasWalls || S.antWallCount > 0 || S.antGateCount > 0;
+        solidCoarse = (anySolid && S._solidCoarse && !S._solidCoarseDirty) ? S._solidCoarse : null;
+        solidCoarseW = S._solidCoarseW;
+        colHubs = col._navHubs;
+        colGates = col._navGates;
+        _scColHubs = colHubs;
+        _scColGates = colGates;
+        singleHub = colHubs.length === 1 ? colHubs[0] : null;
+        hasLiveGate = col._hasLiveGate;
+        ringOwnCount = col._ringOwnCount;
+        urgentGateNeeded = (!hasLiveGate && ringOwnCount >= 12 && antsArr.length >= 10);
+        gateReserveAmt = urgentGateNeeded ? gateCostNow : 0;
+        colStructDirty = false;
+      }
+      ai++;
     }
+
+    S.dispatchIdleBuilders(
+      col, cols, antsDeclining, urgentGateNeeded, hasLiveGate, ringOwnCount,
+      wallMinBank, pauseWalls, gateReserveAmt, gateCostNow, popMargin
+    );
     retBox[0] = retX0; retBox[1] = retX1; retBox[2] = retY0; retBox[3] = retY1;
     exBox[0] = exX0; exBox[1] = exX1; exBox[2] = exY0; exBox[3] = exY1;
 
