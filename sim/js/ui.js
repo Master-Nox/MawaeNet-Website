@@ -1346,7 +1346,7 @@
     proj_mortar: 'Unlocks the acid mortar: a forward-deployed field structure that lobs high-arc acid shells over walls.',
     proj_breach: 'Breach charges: raiders can blow open a wall segment for a short window.',
     proj_pillage: 'Lab siphon: raiders can steal research points from an enemy lab they reach.',
-    smoke_spore: 'Spore cloud: deploys temporary local clouds that break turret line-of-sight.',
+    smoke_spore: 'Spore Cloud: unlocks the spore emitter structure — a solid pod that puffs a temporary local cloud breaking turret line-of-sight whenever enemies are sensed near it.',
     smoke_stack: 'Smokestack: a solid structure cell that continuously emits smoke into the surroundings, obscuring the area for everyone but the colony\'s own smoke-aware ants.',
     smoke_trails: 'Smoke-Trail Adaptation: the colony\'s ants learn to navigate through smoke — they treat dense smoke as a far weaker obstacle and push through it instead of veering away.',
     smoke_sight: 'Smoke-Sight: ants detect food and pheromone trails through smoke — the smoke no longer suppresses their antenna sensing of both.',

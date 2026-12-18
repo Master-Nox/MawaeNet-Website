@@ -462,6 +462,13 @@
         cloudRadius: 4.5,          // sim cells per cloud
         cloudLifeSec: 8.0,         // spec: breaks turret LOS for 8s
         maxClouds: 8,              // per-colony active cloud cap
+        // Spore emitter (smoke_spore): structure kind 11 that spawns a local spore cloud
+        // on an interval — ONLY when an enemy is sensed within sporeEmitterEmitRadiusCells.
+        sporeEmitterCostFood: 26,      // food placement cost (between smokestack 30 and oneway 22)
+        sporeEmitterHp: 75,            // destructible HP (decays like other wall-like structures)
+        sporeEmitterEmitInterval: 2.0, // sim seconds between emission attempts per emitter
+        sporeEmitterEmitRadiusCells: 10.0, // sim cells: enemy-sense radius (no enemy nearby = no cloud)
+        maxSporeEmittersPerColony: 3,
         // Smokestack (smoke_stack): structure kind 10 that emits smoke into the
         // ink grid (reuses paintStroke's paintInkPx path — zero shader work)
         smokestackCostFood: 30,    // food placement cost

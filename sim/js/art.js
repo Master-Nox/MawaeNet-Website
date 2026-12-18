@@ -15,12 +15,16 @@
   const MAX_DECOYS = 24;
   const MAX_LABS = 32;
   const MAX_MORTARS = 16;
+  const MAX_SPORE_EMITTERS = 32;
+  const MAX_SPORE_CLOUDS = 24;
 
   S.MAX_TURRETS = MAX_TURRETS;
   S.MAX_WATCHTOWERS = MAX_WATCHTOWERS;
   S.MAX_DECOYS = MAX_DECOYS;
   S.MAX_LABS = MAX_LABS;
   S.MAX_MORTARS = MAX_MORTARS;
+  S.MAX_SPORE_EMITTERS = MAX_SPORE_EMITTERS;
+  S.MAX_SPORE_CLOUDS = MAX_SPORE_CLOUDS;
 
   // Pre-allocated uniform buffers packed each frame by render.js
   S.turretData = new Float32Array(MAX_TURRETS * 4);
@@ -28,6 +32,8 @@
   S.decoyData = new Float32Array(MAX_DECOYS * 4);
   S.labData = new Float32Array(MAX_LABS * 4);
   S.mortarData = new Float32Array(MAX_MORTARS * 4);
+  S.sporeEmitterData = new Float32Array(MAX_SPORE_EMITTERS * 4);
+  S.sporeCloudData = new Float32Array(MAX_SPORE_CLOUDS * 4);
 
   // Shared art constants referenced by shaders.js, render.js, and structures.js
   S.ART = {

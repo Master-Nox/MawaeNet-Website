@@ -300,14 +300,18 @@
     let decoyCount = 0;
     let labCount = 0;
     let mortarCount = 0;
+    let sporeEmitterCount = 0;
+    let sporeCloudCount = 0;
     const stCfg = S.CFG.sim.structs || {};
     const maxTurretHp = Math.max(1, stCfg.turretHp || 120);
     const maxWatchHp = Math.max(1, stCfg.watchtowerHp || 90);
     const maxDecoyHp = Math.max(1, stCfg.decoyHp || 70);
     const maxLabHp = Math.max(1, S.CFG.sim.blockHp || 40);
+    const maxSporeEmitterHp = Math.max(1, stCfg.sporeEmitterHp || 75);
     const turretCdMax = Math.max(0.1, stCfg.turretCooldown || 0.9);
     const decoyInt = Math.max(0.1, stCfg.decoyDepositInterval || 1.5);
     const mortarCdMax = Math.max(0.1, stCfg.mortarCooldown || 2.6);
+    const sporeEmitInt = Math.max(0.1, stCfg.sporeEmitterEmitInterval || 2.0);
     const neutralSlot = (S.ART && S.ART.NEUTRAL_COL_SLOT !== undefined) ? S.ART.NEUTRAL_COL_SLOT : 63;
     const bkArr = S.world.blockKind;
     const hpArr = S.world.blockHp;
@@ -364,6 +368,21 @@
             S.decoyData[o + 2] = colSlot + hpFrac;
             S.decoyData[o + 3] = pulseFrac;
             decoyCount++;
+          }
+        }
+        // Spore emitters (smoke_spore)
+        if (S.sporeEmitterData && ts.sporeEmitters) {
+          for (let si = 0; si < ts.sporeEmitters.length && sporeEmitterCount < S.MAX_SPORE_EMITTERS; si++) {
+            const se = ts.sporeEmitters[si];
+            if (bkArr && bkArr[se.idx] !== 11) continue;
+            const o = sporeEmitterCount << 2;
+            const hpFrac = S.clampNum((hpArr ? hpArr[se.idx] : maxSporeEmitterHp) / maxSporeEmitterHp, 0, 0.99);
+            const emitFrac = S.clampNum(1.0 - (se.emitT || 0) / sporeEmitInt, 0, 0.999);
+            S.sporeEmitterData[o]     = se.x * cellSize;
+            S.sporeEmitterData[o + 1] = viewH - se.y * cellSize;
+            S.sporeEmitterData[o + 2] = colSlot + hpFrac;
+            S.sporeEmitterData[o + 3] = emitFrac;
+            sporeEmitterCount++;
           }
         }
       }
@@ -432,6 +451,15 @@
           S.decoyData[o + 2] = neutralSlot + hpFrac;
           S.decoyData[o + 3] = -1.0;
           decoyCount++;
+        } else if (k === 11 && S.sporeEmitterData && sporeEmitterCount < S.MAX_SPORE_EMITTERS) {
+          const nx = (idx % wCols) + 0.5, ny = ((idx / wCols) | 0) + 0.5;
+          const hpFrac = S.clampNum((hpArr ? hpArr[idx] : maxSporeEmitterHp) / maxSporeEmitterHp, 0, 0.99);
+          const o = sporeEmitterCount << 2;
+          S.sporeEmitterData[o]     = nx * cellSize;
+          S.sporeEmitterData[o + 1] = viewH - ny * cellSize;
+          S.sporeEmitterData[o + 2] = neutralSlot + hpFrac;
+          S.sporeEmitterData[o + 3] = -1.0;
+          sporeEmitterCount++;
         }
       }
     }
@@ -454,9 +482,25 @@
       }
     }
 
+    // Spore clouds (smoke_spore): soft world-space puffs (local circles, not ink).
+    if (S.sporeCloudData && S.world.sporeClouds && S.world.sporeClouds.length > 0) {
+      const cls = S.world.sporeClouds;
+      const cloudLifeMax = Math.max(0.1, stCfg.cloudLifeSec || 8.0);
+      for (let i = 0; i < cls.length && sporeCloudCount < S.MAX_SPORE_CLOUDS; i++) {
+        const c = cls[i];
+        const lifeFrac = S.clampNum(c.life / cloudLifeMax, 0, 0.99);
+        const o = sporeCloudCount << 2;
+        S.sporeCloudData[o]     = c.x * cellSize;
+        S.sporeCloudData[o + 1] = viewH - c.y * cellSize;
+        S.sporeCloudData[o + 2] = Math.max(1, c.r * cellSize) + lifeFrac;
+        S.sporeCloudData[o + 3] = c.seed || 0;
+        sporeCloudCount++;
+      }
+    }
+
     return {
       antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
-      turretCount, watchtowerCount, decoyCount, labCount, mortarCount
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount
     };
   }
 
@@ -599,7 +643,7 @@
     const _tOv0 = performance.now();
     const {
       antCount, foodCount, spawnerCount, farmCount, seedCount, healBeamCount, acidProjCount,
-      turretCount, watchtowerCount, decoyCount, labCount, mortarCount
+      turretCount, watchtowerCount, decoyCount, labCount, mortarCount, sporeEmitterCount, sporeCloudCount
     } = packOverlayUniforms();
     S._perf.overlayPackMs += performance.now() - _tOv0;
 
@@ -725,8 +769,8 @@
       S._perf.glDrawCalls++;
     }
 
-    // Pass 3b-1b: distinct non-wall building entities (turrets, watchtowers, decoys, research labs, acid mortars)
-    if (S.structProg && (turretCount > 0 || watchtowerCount > 0 || decoyCount > 0 || labCount > 0 || mortarCount > 0)) {
+    // Pass 3b-1b: distinct non-wall building entities (turrets, watchtowers, decoys, research labs, acid mortars, spore emitters + clouds)
+    if (S.structProg && (turretCount > 0 || watchtowerCount > 0 || decoyCount > 0 || labCount > 0 || mortarCount > 0 || sporeEmitterCount > 0 || sporeCloudCount > 0)) {
       S.gl.useProgram(S.structProg.program);
       const stu = S.structProg.uniforms;
       S.gl.uniform2f(stu.uResolution, S.size.w, S.size.h);
@@ -745,6 +789,10 @@
       S.gl.uniform1i(stu.uLabCount, labCount);
       S.gl.uniform4fv(stu.uMortars, S.mortarData);
       S.gl.uniform1i(stu.uMortarCount, mortarCount);
+      S.gl.uniform4fv(stu.uSporeEmitters, S.sporeEmitterData);
+      S.gl.uniform1i(stu.uSporeEmitterCount, sporeEmitterCount);
+      S.gl.uniform4fv(stu.uSporeClouds, S.sporeCloudData);
+      S.gl.uniform1i(stu.uSporeCloudCount, sporeCloudCount);
       S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
       S._perf.glDrawCalls++;
     }

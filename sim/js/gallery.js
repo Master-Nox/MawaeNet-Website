@@ -298,26 +298,46 @@
       gl.uniform1i(u.uTurretCount, 1);
       gl.uniform1i(u.uWatchtowerCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
+      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'watchtower') {
       gl.uniform4f(u.uWatchtowers, cx, cy, z, 0.3);
       gl.uniform1i(u.uWatchtowerCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uDecoyCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
+      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'decoy') {
       gl.uniform4f(u.uDecoys, cx, cy, z, 0.4);
       gl.uniform1i(u.uDecoyCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uLabCount, 0); gl.uniform1i(u.uMortarCount, 0);
+      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'lab') {
       gl.uniform4f(u.uLabs, cx, cy, z, 0.2);
       gl.uniform1i(u.uLabCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uMortarCount, 0);
+      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
     } else if (kind === 'mortar') {
       gl.uniform4f(u.uMortars, cx, cy, z, 0.6);
       gl.uniform1i(u.uMortarCount, 1);
       gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
       gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
+      gl.uniform1i(u.uSporeEmitterCount, 0); gl.uniform1i(u.uSporeCloudCount, 0);
+    } else if (kind === 'sporeEmitter') {
+      gl.uniform4f(u.uSporeEmitters, cx, cy, z, 0.5);
+      gl.uniform1i(u.uSporeEmitterCount, 1);
+      gl.uniform1i(u.uSporeCloudCount, 0);
+      gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
+      gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
+      gl.uniform1i(u.uMortarCount, 0);
+    } else if (kind === 'sporeCloud') {
+      // z = radiusCSS (packed with lifeFrac remainder); use ~40 CSS px radius, half life.
+      gl.uniform4f(u.uSporeClouds, cx, cy, 40 + 0.5, 0.3);
+      gl.uniform1i(u.uSporeCloudCount, 1);
+      gl.uniform1i(u.uSporeEmitterCount, 0);
+      gl.uniform1i(u.uTurretCount, 0); gl.uniform1i(u.uWatchtowerCount, 0);
+      gl.uniform1i(u.uDecoyCount, 0); gl.uniform1i(u.uLabCount, 0);
+      gl.uniform1i(u.uMortarCount, 0);
     }
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -440,7 +460,11 @@
       { name: 'lab', desc: 'Hex lab housing + mycelium vat.', tag: 'STRUCT_FS',
         draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'lab', 3) },
       { name: 'mortar', desc: 'Tripod acid siege mortar.', tag: 'STRUCT_FS',
-        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'mortar', 4) }
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'mortar', 4) },
+      { name: 'spore emitter', desc: 'Spore-pod bunker: puffs a local LOS-breaking cloud when enemies are near.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'sporeEmitter', 0) },
+      { name: 'spore cloud', desc: 'Soft spore puff breaking turret line-of-sight locally.', tag: 'STRUCT_FS',
+        draw: (tag, t) => drawStruct(progs[progFor(tag)], t, 'sporeCloud', 0) }
     ],
     farms: [
       { name: 'Spawner', desc: 'Root-ringed caldera + pulsing amber seed bud.', tag: 'OVERLAY_FS',

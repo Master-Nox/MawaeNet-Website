@@ -1764,6 +1764,10 @@
   uniform int   uLabCount;
   uniform vec4  uMortars[${S.MAX_MORTARS || 16}];       // xy=CSS px, z=colSlot(0..31) + hpFrac*0.99, w=chargeFrac
   uniform int   uMortarCount;
+  uniform vec4  uSporeEmitters[${S.MAX_SPORE_EMITTERS || 32}]; // xy=CSS px, z=colSlot(0..31|63) + hpFrac*0.99, w=emitFrac(0..1 charge progress)
+  uniform int   uSporeEmitterCount;
+  uniform vec4  uSporeClouds[${S.MAX_SPORE_CLOUDS || 24}];     // xy=CSS px, z=radiusCSS + lifeFrac*0.99, w=seedPhase
+  uniform int   uSporeCloudCount;
   out vec4 outColor;
 
   float threshold(vec2 cell) {
@@ -2107,6 +2111,60 @@
         outLinear = (dist > 9.8) ? mix(vec3(0.24, 0.26, 0.30), ownerCol, 0.55) : vec3(0.14, 0.15, 0.18);
         alpha = 1.0;
       }
+    }
+
+    // 6. SPORE EMITTERS (smoke_spore) — squat pod with glowing spore-sac nozzle + charge pulse
+    for (int i = 0; i < ${S.MAX_SPORE_EMITTERS || 32}; i++) {
+      if (i >= uSporeEmitterCount) break;
+      vec4 se = uSporeEmitters[i];
+      vec2 dp = cellPos - se.xy;
+      if (abs(dp.x) > 13.0 || abs(dp.y) > 13.0) continue;
+      float zInt = floor(se.z);
+      float hpFrac = clamp(se.z - zInt, 0.0, 1.0);
+      int colSlot = clamp(int(zInt + 0.5), 0, ${S.MAX_COLONIES - 1});
+      vec3 ownerCol = uAntColors[colSlot];
+      float emitFrac = clamp(se.w, 0.0, 1.0);
+      float pulse = 0.5 + 0.5 * sin(uTime * 3.0 + float(i) * 1.7);
+      float dist = length(dp * vec2(1.0, 1.25));
+      if (dist <= 7.2) {
+        if (dist <= 3.4) {
+          // Glowing spore sac core — brightens as the emission charge fills
+          vec3 sacDeep = vec3(0.10, 0.30, 0.12);
+          vec3 sacGlow = mix(vec3(0.42, 0.86, 0.22), vec3(0.72, 1.0, 0.36), emitFrac);
+          outLinear = mix(sacDeep, sacGlow, 0.35 + 0.65 * emitFrac) * (0.72 + 0.28 * pulse);
+        } else {
+          // Dark chitin pod shell with colony trim
+          outLinear = (dist >= 5.9)
+            ? mix(vec3(0.24, 0.27, 0.22), ownerCol, 0.38)
+            : mix(vec3(0.10, 0.12, 0.09), vec3(0.16, 0.19, 0.14), step(0.5, t));
+        }
+        outLinear *= (0.55 + 0.45 * hpFrac);
+        alpha = 1.0;
+      } else if (abs(dp.x) <= 1.6 && dp.y <= -5.0 && dp.y >= -9.5) {
+        // Short upward spout
+        outLinear = vec3(0.16, 0.19, 0.14) * (0.6 + 0.4 * hpFrac);
+        alpha = 1.0;
+      }
+    }
+
+    // 7. SPORE CLOUDS (smoke_spore) — soft translucent puff; fades with remaining life.
+    // Packed z = radiusCSS + lifeFrac*0.99, w = seedPhase (see render.js packOverlayUniforms).
+    for (int i = 0; i < ${S.MAX_SPORE_CLOUDS || 24}; i++) {
+      if (i >= uSporeCloudCount) break;
+      vec4 sc = uSporeClouds[i];
+      vec2 dp = cellPos - sc.xy;
+      // z = floor(radius) + lifeFrac (float remainder), matching render.js packing.
+      float radius = max(floor(sc.z + 0.001), 1.0);
+      float life = clamp(sc.z - radius, 0.0, 1.0);
+      float dist = length(dp);
+      if (dist > radius) continue;
+      float edge = 1.0 - dist / radius;
+      float wisp = 0.75 + 0.25 * sin(uTime * 2.2 + sc.w * 6.28318 + dist * 0.8);
+      float a = edge * (0.10 + 0.16 * life) * wisp;
+      if (a < 0.03) continue;
+      vec3 puffCol = mix(vec3(0.62, 0.78, 0.42), vec3(0.86, 0.94, 0.66), edge);
+      outLinear = mix(outLinear, puffCol, a);
+      alpha = max(alpha, a);
     }
 
     if (alpha < 0.5) discard;
