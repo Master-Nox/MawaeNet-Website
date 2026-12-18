@@ -1114,15 +1114,14 @@
         discard;
       }
     }
-    // Ant unit opacity (CFG.sim.antOpacity via uAntOpacity). The overlay blit
-    // discards fragments with alpha < 0.5, so plain alpha fade would make ants
-    // vanish entirely below 0.5 opacity. Instead, opacity fades the sprite's
-    // color toward the dark scene background (#150411, linear ≈ 0.0075, 0.0012,
-    // 0.0056) while keeping alpha at 1.0, so the result is a smooth fade to the
-    // dark background the ants sit on. Fully transparent (0) skips the pass.
-    if (uAntOpacity < 0.004) discard;
-    outLinear = mix(vec3(0.0075, 0.0012, 0.0056), outLinear, uAntOpacity);
-    outColor = vec4(toSrgb(outLinear), 1.0);
+    // Ant unit opacity (CFG.sim.antOpacity via uAntOpacity): real alpha
+    // compositing. The ant pass writes into overlayFbo with blending enabled, so
+    // alpha < 1 blends the ant against whatever is already in the FBO (blocks,
+    // food, smoke) — correct over any background, not just the dark scene bg.
+    // The blit alpha-blends the FBO onto the opaque screen, so partial alpha
+    // reads as translucency. Only fully-empty cells (alpha ~0) are dropped.
+    if (uAntOpacity < 0.02) discard;
+    outColor = vec4(toSrgb(outLinear), uAntOpacity);
   }`;
   S.ANT_FS = ANT_FS;
 
@@ -2276,7 +2275,9 @@
   void main() {
     ivec2 cell = clamp(ivec2(floor(gl_FragCoord.xy / uCellDevice)), ivec2(0), uFieldSize - 1);
     vec4 c = texelFetch(uOverlay, cell, 0);
-    if (c.a < 0.5) discard;
+    // Drop only empty dither cells (cleared to alpha 0). Real content (ants at
+    // partial opacity, veins, structures) alpha-blends onto the opaque screen.
+    if (c.a < 0.02) discard;
     outColor = c;
   }`;
   S.BLIT_FS = BLIT_FS;

@@ -940,6 +940,11 @@
     S.gl.uniform1i(bu.uOverlay, 6);
     S.gl.uniform2i(bu.uFieldSize, S.size.cols, S.size.rows);
     S.gl.uniform1f(bu.uCellDevice, S.size.cell);
+    // Alpha-blend the overlay onto the opaque screen so partial-alpha content
+    // (ants at reduced opacity, veins) composites correctly instead of being
+    // discarded. Empty cells (alpha ~0) are dropped by the blit shader.
+    S.gl.enable(S.gl.BLEND);
+    S.gl.blendFunc(S.gl.SRC_ALPHA, S.gl.ONE_MINUS_SRC_ALPHA);
     S.gl.drawArrays(S.gl.TRIANGLES, 0, 3);
     S._perf.glDrawCalls++;
     S.gl.disable(S.gl.BLEND);
