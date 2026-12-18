@@ -362,9 +362,17 @@
         baffleOffsetMin: 2,        // cells in front of the anchor (turret/gate) where the wing starts
         baffleOffsetMax: 4,
         baffleBuildInterval: 18.0, // sim seconds between baffle placement attempts per colony
-        baffleMaxPerColony: 8,     // max live baffle cells placed per colony (O(1) tracked on col)
+        baffleMaxPerColony: 12,    // max live baffle cells placed per colony (O(1) tracked on col; Phase 3: raised 8->12 to allow deeper multi-tier wings within the liveness-correct cap)
         baffleTurretMuzzleR: 2.0,  // cells: wing cells must stay >= this from every own turret/gate anchor
         baffleCorridorKeep: 2.0,   // cells: corridor in front of an anchor LOS cone kept clear of wings
+        // --- Phase 3: interior multi-tier baffles (deeper maze expressiveness) ---
+        baffleDeepEnabled: true,   // master switch: deeper interior wings anchored across owned territory
+        baffleDeepOffsetMin: 4,    // cells OUTSIDE the anchor (threat side) where a deep wing starts
+        baffleDeepOffsetMax: 10,   // longest deep offset; wings stay inside wallMaxDist of home
+        baffleDeepChance: 0.55,    // probability an attempt builds a deep wing instead of a ring-hugging one
+        baffleMinLenDeep: 4,       // shortest deep wing length (cells)
+        baffleMaxLenDeep: 7,       // longest deep wing length (cells)
+        baffleCorridorClearR: 3,   // cells: foraging corridor radius kept free of baffles around food/farm/nest/hub cells
         // --- Wall-hugging raid steering (spec §5) ---
         wallHugEnabled: true,
         wallHugMaxTime: 3.5,       // sim seconds of tangent slide before a raider gives up and chews
@@ -372,6 +380,34 @@
         wallHugChewFrac: 0.85,     // high-HP wall threshold: fort_reinforced (kind 4/5) or block HP >= this * blockHp
         // --- Own-wall tunnel ban (spec §5) ---
         ownWallTunnelBan: true,    // workers never tunnel their own colony's maze/reinforced walls
+        // --- Phase 2.1: routing preference over chewing (raiders prefer corridors) ---
+        corridorDetourMult: 2.2,   // detour up to this many x straight-line is still preferred over chewing a wall
+        chewExposureR: 9.0,        // turret aggro bonus radius around wall-chewing raiders
+        // --- Phase 2.2: reward-vs-depth raid targeting (replaces flat easiest-target) ---
+        rewardDepthEnabled: true,  // master switch for the reward-vs-depth objective scorer
+        objValuePerFoodCore: 0.05, // prize value per food unit available at the objective (core: victim foodBank)
+        objValuePerFoodFarm: 0.02, // prize value per food unit available at the objective (farm: pool)
+        objFarmPrizeCap: 1.4,      // cap on farm prize (shallow targets stay shallow; depth prize comes from the core)
+        objCorePrizeCap: 2.0,      // cap on core prize (a huge bank cannot make a weak raid suicidal)
+        objPathWeight: 0.10,       // penalty per cell of effective path depth
+        objBreachCost: 0.35,       // penalty per wall/gate cell assumed along the path (chew time + turret exposure)
+        objTurretNearPenalty: 0.6, // penalty per enemy turret inside turretAggroR of the objective
+        objTurretAggroR: 14.0,     // radius used to count turrets near the objective
+        objMinPrizeRatio: 0.30,    // weak raids (confidence below this) score deep prizes with an extra penalty
+        objDeepSkipCore: 3.5,      // extra penalty on the core prize when confidence < objMinPrizeRatio
+        objDeepSkipLab: 1.5,       // extra penalty on the lab prize when confidence < objMinPrizeRatio
+        objConfWeight: 1.0,        // how strongly confidence amplifies the depth-prize balance (legacy objDepthBonus)
+        // --- Phase 2.3: mid-raid LOCAL per-ant re-evaluation (no colony broadcast) ---
+        raidReevalEnabled: true,   // master switch for per-ant mid-raid re-evaluation
+        raidReevalInterval: 6.0,   // sim seconds between per-ant re-evaluation ticks (cadenced, O(1) per ant)
+        raidReevalHpFrac: 0.22,    // abort when own HP falls below this fraction of max (no carrying)
+        raidReevalCarryHpFrac: 0.12, // abort threshold when carrying loot
+        raidReevalTimeFrac: 0.75,  // abort when elapsed raid time exceeds this fraction of raid duration
+        // --- Phase 2.4: outcome-based defense fitness (genome window deltas) ---
+        defTurretKillWeight: 0.55, // fitness delta per turret-attributed kill
+        defUnderFireWeight: 0.45,  // fitness delta per 100 damage raiders took while inside the defense radius
+        defTurretKillR: 14.0,      // radius around a turret that attributes a kill to turret assistance
+        defUnderFireR: 16.0,       // radius around home counted as "time/damage under fire near nest"
       },
       // --- Tech structures (Workstream B; gated on S.isTechUnlocked, inert until core lands) ---
       structs: {

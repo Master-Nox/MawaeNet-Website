@@ -166,6 +166,7 @@
     return bestFm;
   }
   S.pickBestEnemyFarmForRaid = pickBestEnemyFarmForRaid;
+  S.pickRaidObjective = pickRaidObjective;
   function pickRaidTarget(col) {
     const minWealth = Math.max(1, S.CFG.sim.raidTargetThreshold || 20);
     const hx = col.home.x, hy = col.home.y;
@@ -280,6 +281,55 @@
     return true;
   }
   // ---------------------------------------------------------------------
+  // Phase 2.2 helpers: assume breach cost + turret exposure near an objective.
+  // Cheap O(turrets) scan; called only at raid-intent time (not per frame).
+  // ---------------------------------------------------------------------
+  function raidBreachCostNear(x, y) {
+    // Count wall/gate cells that would block a straight line from a raider entry
+    // point to the objective. Uses blockGrid/blockKind; 0 = no walls near.
+    if (!S.world || !S.world.blockGrid || !S.world.blockKind) return 0;
+    const bg = S.world.blockGrid, bk = S.world.blockKind;
+    const cols = S.world.cols, rows = S.world.rows;
+    const cx = x | 0, cy = y | 0;
+    const r = 2; // small scan radius around the objective cell
+    let count = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const ny = cy + dy;
+      if (ny < 0 || ny >= rows) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        const nx = cx + dx;
+        if (nx < 0 || nx >= cols) continue;
+        const idx = ny * cols + nx;
+        const b = bg[idx];
+        if (b === 0) continue; // open
+        const k = bk[idx];
+        if (k === 1 || k === 2) count++; // wall or gate
+      }
+    }
+    return count;
+  }
+  function raidTurretNearPenalty(x, y) {
+    // Count enemy turrets within objTurretAggroR of the objective. O(turrets) scan.
+    if (!S.colonies) return 0;
+    const ri = riCfg() || {};
+    const aggroR = ri.objTurretAggroR !== undefined ? ri.objTurretAggroR : 14.0;
+    const aggroR2 = aggroR * aggroR;
+    let count = 0;
+    for (let ci = 0; ci < S.colonies.length; ci++) {
+      const col = S.colonies[ci];
+      if (!col._tech || !col._tech.turrets) continue;
+      const ts = col._tech.turrets;
+      for (let ti = 0; ti < ts.length; ti++) {
+        const t = ts[ti];
+        const dx = t.x - x, dy = t.y - y;
+        if (dx * dx + dy * dy <= aggroR2) count++;
+      }
+    }
+    return count;
+  }
+  S.raidBreachCostNear = raidBreachCostNear;
+  S.raidTurretNearPenalty = raidTurretNearPenalty;
+  // ---------------------------------------------------------------------
   // Stage-2 raid objective (spec §6): pick the target INSIDE the victim.
   // Score = value + confidence * depthBonus - wallAndTurretExposure.
   // ---------------------------------------------------------------------
@@ -323,7 +373,7 @@
       const d2 = (fm.x - vicCol.home.x) * (fm.x - vicCol.home.x) + (fm.y - vicCol.home.y) * (fm.y - vicCol.home.y);
       if (d2 < bestFarmD2) { bestFarmD2 = d2; bestFarm = fm; }
     }
-    if (bestFarm) cand.push({ type: 'farm', x: bestFarm.x, y: bestFarm.y });
+    if (bestFarm) cand.push({ type: 'farm', x: bestFarm.x, y: bestFarm.y, farm: bestFarm });
     // research_lab: the Research Lab is a DEFAULT building (auto-placed at
     // colony start, not a tech node), so the victim always has one. Guard on
     // lab presence instead of the removed myco_lab unlock flag.
@@ -354,7 +404,45 @@
         c.objExposureMax !== undefined ? c.objExposureMax : 1.2,
         distHome * (c.objExposurePerCell !== undefined ? c.objExposurePerCell : 0.02)
       );
-      const score = value + confidence * depthBonus - exposure;
+      let score;
+      if (c.rewardDepthEnabled === false) {
+        // Legacy scorer (kept for rollback): value + confidence*depthBonus - exposure.
+        score = value + confidence * depthBonus - exposure;
+      } else {
+        // Phase 2.2: REWARD-VS-DEPTH scoring. Expected plunder/food prize weighted
+        // against effective path depth, turret exposure and assumed breach cost.
+        // Weak raids (low confidence) skip deep mazes; strong raids push deep when
+        // the prize justifies the attrition.
+        let prize = 0;
+        if (cd.type === 'core') {
+          prize = Math.min(
+            c.objCorePrizeCap !== undefined ? c.objCorePrizeCap : 2.0,
+            (c.objValuePerFoodCore !== undefined ? c.objValuePerFoodCore : 0.05) *
+            Math.max(0, Math.min(120, vicCol.foodBank || 0))
+          );
+        } else if (cd.type === 'farm') {
+          const fm = cd.farm;
+          prize = Math.min(
+            c.objFarmPrizeCap !== undefined ? c.objFarmPrizeCap : 1.4,
+            (c.objValuePerFoodFarm !== undefined ? c.objValuePerFoodFarm : 0.02) *
+            ((fm && fm.pool > 0) ? fm.pool * (fm.foodValue || 1.0) : 1.0)
+          );
+        }
+        const breach = S.raidBreachCostNear(cd.x, cd.y);
+        const turretPen = S.raidTurretNearPenalty(cd.x, cd.y);
+        let sc = (value + prize) * (1.0 + (c.objConfWeight !== undefined ? c.objConfWeight : 1.0) * confidence * depthBonus);
+        sc -= distHome * (c.objPathWeight !== undefined ? c.objPathWeight : 0.10);
+        sc -= breach * (c.objBreachCost !== undefined ? c.objBreachCost : 0.35);
+        sc -= turretPen * (c.objTurretNearPenalty !== undefined ? c.objTurretNearPenalty : 0.6);
+        // Weak raids skip deep mazes: the deep prize is discounted until the
+        // attacker is confident enough to absorb turret/breach attrition.
+        const minRatio = c.objMinPrizeRatio !== undefined ? c.objMinPrizeRatio : 0.30;
+        if (confidence < minRatio) {
+          if (cd.type === 'core') sc -= (c.objDeepSkipCore !== undefined ? c.objDeepSkipCore : 1.2);
+          else if (cd.type === 'lab') sc -= (c.objDeepSkipLab !== undefined ? c.objDeepSkipLab : 0.6);
+        }
+        score = sc - exposure * 0.5;
+      }
       if (score > bestScore) { bestScore = score; best = cd; }
     }
     if (!best) return null;
@@ -384,6 +472,123 @@
   }
 
   // ---------------------------------------------------------------------
+  // Phase 2.3: MID-RAID LOCAL per-ant re-evaluation. STRICT CONSTRAINT: no
+  // colony-wide broadcast/message — each raider decides ALONE from its own
+  // local state (attrition, remaining loot, local path cost). Cadenced per-ant
+  // tick (raidReevalInterval), O(1) per ant. Abort = peel off toward home;
+  // the colony-level raid mobilization loop never re-recruits it.
+  // ---------------------------------------------------------------------
+  function raidAntReevaluate(col, ant, dt) {
+    if (!riEnabled()) return;
+    const ri = riCfg();
+    if (!ri || ri.raidReevalEnabled === false) return;
+    if (!ant || ant._dead || !ant.raiding || ant.building) return;
+    const interval = Math.max(2.0, ri.raidReevalInterval !== undefined ? ri.raidReevalInterval : 6.0);
+    if ((ant._raidReevalT === undefined) || ant._raidReevalT <= 0) {
+      ant._raidReevalT = interval;
+    }
+    ant._raidReevalT -= dt;
+    if (ant._raidReevalT > 0) return;
+    ant._raidReevalT = interval;
+
+    const rs = col.raidState;
+    if (!rs) { ant.raiding = false; return; }
+    const tCol = S.findLivingColonyById(rs.targetId);
+    if (!tCol) { ant.raiding = false; return; } // victim gone: abort (local decision)
+
+    const maxHp = Math.max(1, S.CFG.sim.antMaxHp || 32);
+    const hpFracNoCarry = ri.raidReevalHpFrac !== undefined ? ri.raidReevalHpFrac : 0.22;
+    const hpFracCarry = ri.raidReevalCarryHpFrac !== undefined ? ri.raidReevalCarryHpFrac : 0.12;
+    const timeFrac = ri.raidReevalTimeFrac !== undefined ? ri.raidReevalTimeFrac : 0.75;
+    const raidDur = Math.max(5, rs.remaining !== undefined ? rs.remaining + rs.elapsed : (S.CFG.sim.raidDuration || 45));
+
+    // LOCAL attrition: the raider's own HP only (ant-local state; no colony
+    // broadcast, no pheromone). Under-fire is sensed LOCALLY: a nearby enemy
+    // soldier within contact range counts as "under fire" from the raider's own
+    // perspective (O(1) via the war hash is overkill here; a cheap radius check
+    // against the victim's soldiers is enough and strictly local).
+    let underFire = false;
+    const ufR = 6.0, ufR2 = ufR * ufR;
+    const tas = tCol.ants;
+    for (let ti = 0; ti < tas.length; ti++) {
+      const e = tas[ti];
+      if (e._dead || e.hp <= 0 || e.role !== 'soldier') continue;
+      const edx = e.x - ant.x, edy = e.y - ant.y;
+      if (edx * edx + edy * edy <= ufR2) { underFire = true; break; }
+    }
+    if (underFire) ant._raidUnderFire = (ant._raidUnderFire || 0) + 1;
+    else ant._raidUnderFire = 0;
+
+    // Abort triggers — all from LOCAL state only, no colony broadcast:
+    // 1. Attrition: HP below the carry-aware threshold, or under fire 2 checks
+    //    running. A wounded raider peels OFF the objective and heads for the
+    //    victim colony edge (keeps pressure, stops feeding the turret kill zone).
+    const hpThresh = maxHp * (ant.carrying ? hpFracCarry : hpFracNoCarry);
+    if (ant.hp <= hpThresh || ant._raidUnderFire >= 2) {
+      ant.raiding = false;
+      ant._raidAbort = 'attrition';
+      ant.raidObjectiveX = tCol.home.x;
+      ant.raidObjectiveY = tCol.home.y;
+      ant.leashRetreatTimer = 0;
+      return;
+    }
+    // 2. Time: raid window nearly exhausted and no loot in hand -> abort to the
+    //    victim edge (same as attrition: local decision, no broadcast).
+    if (!ant.carrying && rs.elapsed >= timeFrac * raidDur) {
+      ant.raiding = false;
+      ant._raidAbort = 'timeout';
+      ant.raidObjectiveX = tCol.home.x;
+      ant.raidObjectiveY = tCol.home.y;
+      ant.leashRetreatTimer = 0;
+      return;
+    }
+    // 3. LOCAL path cost: objective cell now walled-in (maze grew) -> the walk
+    //    detour beats chewing; keep raiding but re-point at an open corridor
+    //    near the objective if one is locally visible (O(1) probes).
+    const oi = rs.objectiveX, oj = rs.objectiveY;
+    if (oi !== null && oi !== undefined && oj !== null && oj !== undefined) {
+      const ddx = oi - ant.x, ddy = oj - ant.y;
+      const dd = Math.hypot(ddx, ddy);
+      if (dd > 1.0) {
+        const px = ant.x + (ddx / dd) * 1.2, py = ant.y + (ddy / dd) * 1.2;
+        if (S.isSolidForAnt(px, py, tCol.index + 1)) {
+          // Wall right ahead: probe a short tangent for an open corridor first.
+          const tx = -ddy / dd, ty = ddx / dd;
+          let found = false;
+          for (let s = 0; s < 2 && !found; s++) {
+            const sgn = s === 0 ? 1 : -1;
+            for (let probe = 1; probe <= 2 && !found; probe++) {
+              const qx = px + tx * sgn * probe, qy = py + ty * sgn * probe;
+              if (!S.isSolidForAnt(qx, qy, tCol.index + 1)) {
+                ant.raidObjectiveX = qx;
+                ant.raidObjectiveY = qy;
+                found = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    ant._raidReevals = (ant._raidReevals || 0) + 1;
+  }
+  S.raidAntReevaluate = raidAntReevaluate;
+
+  // (d) Phase 2.1: chewer exposure. A wall-chewing raider is a slow, stationary
+  //     target — emit a LOCAL help pulse around it so nearby defenders converge
+  //     and turrets get firing solutions on it. Throttled per-ant (one pulse per
+  //     chew window); strictly local radius, no colony broadcast.
+  function raidChewerExposure(ant, defCol) {
+    if (!riEnabled() || !ant || ant._dead) return;
+    const c = riCfg();
+    if (c.chewExposureEnabled === false) return;
+    const now = S.worldSimTime;
+    if (ant._chewExposeT !== undefined && now - ant._chewExposeT < 2.0) return;
+    ant._chewExposeT = now;
+    if (defCol && !defCol._dead) S.depositHelpPulse(defCol, ant.x, ant.y, 130, 10.0);
+  }
+  S.raidChewerExposure = raidChewerExposure;
+
+  // ---------------------------------------------------------------------
   // Guarded hooks for units.js (raider steering) & structures.js (tunneling)
   // owned by PARALLEL subagents. They call these behind `typeof` guards;
   // after merge the lead wires the call sites.
@@ -403,18 +608,21 @@
   }
   S.raidObjectiveSteer = raidObjectiveSteer;
 
-  // (b) WALL-HUG TANGENT SLIDE (spec §5): when a raider is blocked by an enemy
-  //     wall, probe left/right along the wall for a gap/corridor within sight
-  //     for up to wallHugMaxTime; only chew if boxed in or Saboteur. Returns
-  //     {x,y} slide goal, or null => caller should chew the wall.
+  // (b) WALL-HUG TANGENT SLIDE (spec §5 + Phase 2.1): when a raider is blocked
+  //     by an enemy wall, probe left/right along the wall for a gap/corridor
+  //     within sight for up to wallHugMaxTime. Phase 2.1: the slide is now
+  //     GOAL-DIRECTED — of the open tangent sides, pick the one that makes the
+  //     most progress toward the raider's objective, so raiders follow open
+  //     maze corridors instead of random-hugging and then chewing. Only chew if
+  //     boxed in. Returns {x,y} slide goal, or null => caller should chew.
   function raidWallHugSlide(ant, ownerVal, dt) {
     if (!riEnabled()) return null;
     const c = riCfg();
+    if (c.wallHugEnabled === false) return null;
     if (ant._wallHugT === undefined) ant._wallHugT = 0;
     if (ant._wallHugT <= 0) {
       if (!ant.raiding) return null;
       ant._wallHugT = c.wallHugMaxTime !== undefined ? c.wallHugMaxTime : 3.5;
-      ant._wallHugSide = (Math.random() < 0.5) ? 1 : -1;
     }
     // dt-based decay: caller passes the substep dt so the wall-hug window is
     // measured in sim seconds, not per-call counts (lead merge fix).
@@ -423,17 +631,28 @@
     const probeD = c.wallHugProbeDist !== undefined ? c.wallHugProbeDist : 2.5;
     // Tangent basis perpendicular to the ant's facing direction.
     const fx = Math.cos(ant.a), fy = Math.sin(ant.a);
-    const tx = -fy * ant._wallHugSide, ty = fx * ant._wallHugSide;
-    // Probe A: straight along the tangent. Probe B: tangent + slight outward
-    // (wall-following) component. If either probe is free, slide toward it.
-    for (let p = 0; p < 2; p++) {
-      const bx = p === 0 ? tx : tx + fx * 0.4;
-      const by = p === 0 ? ty : ty + fy * 0.4;
+    const tx = -fy, ty = fx;
+    // Goal direction for progress scoring (objective set by raidObjectiveSteer /
+    // re-eval; fallback: no scoring, random side).
+    const gx = ant.raidObjectiveX, gy = ant.raidObjectiveY;
+    const hasGoal = (gx !== undefined && gx !== null && gy !== undefined && gy !== null);
+    let bestGoal = null, bestScore = -Infinity;
+    for (let s = -1; s <= 1; s += 2) {
+      const bx = tx * s, by = ty * s;
       const bl = Math.hypot(bx, by) || 1;
       const px = ant.x + (bx / bl) * probeD, py = ant.y + (by / bl) * probeD;
-      if (!S.isSolidForAnt(px, py, ownerVal)) return { x: px, y: py };
+      if (S.isSolidForAnt(px, py, ownerVal)) continue; // this side is also blocked
+      let score;
+      if (hasGoal) {
+        // Prefer the side whose probe point is CLOSER to the objective: this is
+        // the corridor-following term that makes open-maze walking beat chewing.
+        score = -Math.hypot(px - gx, py - gy);
+      } else {
+        score = Math.random();
+      }
+      if (score > bestScore) { bestScore = score; bestGoal = { x: px, y: py }; }
     }
-    return null; // boxed in: caller chews
+    return bestGoal; // null => boxed in: caller chews
   }
   S.raidWallHugSlide = raidWallHugSlide;
 
@@ -495,34 +714,91 @@
 
   // ---------------------------------------------------------------------
   // Proactive peacetime baffle mazes (spec §5): fort_maze unlocked + peacetime
-  // => build short 3-5 cell wings perpendicular to the hottest threat bearing,
-  // offset 2-4 cells in front of turret/gate anchors. ONE cheap raycast per
-  // candidate cell (outside every own turret muzzle >= muzzleR, corridor kept
-  // clear). No per-candidate BFS. Builds during PEACETIME only (never mid-raid).
+  // => build wings perpendicular to the hottest threat bearing. Phase 3: the
+  // anchor set now spans the colony's OWNED structures (gate/turret/wall/hub/
+  // tendril cells), so wings can be placed across interior territory, not just
+  // 2-4 cells off a ring gate. Two tiers per attempt: SHALLOW wings stay
+  // ring-hugging (offset 2-4 out from the anchor, 3-5 cells) and DEEP wings run
+  // further out (offset 4-10, 4-7 cells) and are aimed TOWARD the hottest threat
+  // bearing so they screen the approach. Every placement passes cheap O(1)
+  // clearance guards (no BFS): muzzle radius, foraging-corridor clearance around
+  // food/farm/nest cells, a diagonal-seal/density entombment check, and a
+  // territory-radius bound. Builds during PEACETIME only (never mid-raid).
   // ---------------------------------------------------------------------
   function baffleAnchorCells(col) {
-    // Anchors: gates (kind 2) today; turret cells (future fort_turret kind)
-    // get picked up automatically once structures.js adds them.
+    // Anchors span all owned structural cells: gates (2), turrets (6), walls (1),
+    // hubs (3) and tendrils (0) — i.e. the colony's territory, not just its ring.
     const out = [];
     if (!S.world.blockGrid || !S.world.blockKind) return out;
     for (const idx of col.blockCells) {
       const k = S.world.blockKind[idx];
-      if (k !== 2 && k !== 6) continue; // 2 = gate, 6 = turret (future)
-      out.push(idx);
+      if (k === 0 || k === 1 || k === 2 || k === 3 || k === 6) out.push(idx);
     }
     return out;
   }
-  function baffleCellOk(col, x, y, muzzleR) {
+  // Phase 3 connectivity guard (cheap, no BFS): keep a foraging corridor clear
+  // around every food/farm cell AND the nest core, so placement can never fully
+  // enclose a food/farm/nest region. Bounded scans (foods/farms arrays capped at
+  // MAX_FOODS/MAX_FARMS=32 each + 1 home) => flat per-cell cost, no per-cell BFS.
+  function baffleCorridorClear(col, x, y, clearR) {
+    const cr2 = clearR * clearR;
+    const px = x + 0.5, py = y + 0.5;
+    const foods = S.world.foods;
+    for (let i = 0; i < foods.length; i++) {
+      const fd = foods[i];
+      if (fd.amount <= 0) continue;
+      const dx = fd.x - px, dy = fd.y - py;
+      if (dx * dx + dy * dy < cr2) return false;
+    }
+    const farms = S.world.farms;
+    for (let i = 0; i < farms.length; i++) {
+      const fm = farms[i];
+      const dx = fm.x - px, dy = fm.y - py;
+      if (dx * dx + dy * dy < cr2) return false;
+    }
+    // Nest core: never wall within clearR of home (keeps the hub reachable).
+    const hx = col.home.x - px, hy = col.home.y - py;
+    return hx * hx + hy * hy >= cr2;
+  }
+  // Phase 3 anti-entombment seal check: reject a wall cell that would complete a
+  // diagonal corner seal around an adjacent solid cell (N+E+NE, N+W+NW, S+E+SE,
+  // S+W+SW patterns) or grow a dense >=6-solid pocket. O(1) 3x3 scan.
+  function baffleSealOk(x, y) {
+    const cols = S.world.cols, rows = S.world.rows, bg = S.world.blockGrid;
+    if (y < 1 || y >= rows - 1 || x < 1 || x >= cols - 1) return false;
+    const oN = bg[(y - 1) * cols + x] !== 0;
+    const oS = bg[(y + 1) * cols + x] !== 0;
+    const oW = bg[y * cols + x - 1] !== 0;
+    const oE = bg[y * cols + x + 1] !== 0;
+    const dNW = bg[(y - 1) * cols + x - 1] !== 0;
+    const dNE = bg[(y - 1) * cols + x + 1] !== 0;
+    const dSW = bg[(y + 1) * cols + x - 1] !== 0;
+    const dSE = bg[(y + 1) * cols + x + 1] !== 0;
+    // Diagonal-corner seals: placing here would fully enclose the diagonal pocket.
+    if (oN && oE && dNE) return false;
+    if (oN && oW && dNW) return false;
+    if (oS && oE && dSE) return false;
+    if (oS && oW && dSW) return false;
+    // Density: a >=6-solid 3x3 neighborhood means we are filling an already
+    // crowded pocket; stop before it becomes an enclosure.
+    let solid = 0;
+    if (oN) solid++; if (oS) solid++; if (oW) solid++; if (oE) solid++;
+    if (dNW) solid++; if (dNE) solid++; if (dSW) solid++; if (dSE) solid++;
+    return solid < 6;
+  }
+  function baffleCellOk(col, x, y, muzzleR, anchors) {
     const cols = S.world.cols, rows = S.world.rows;
     if (x < 1 || y < 1 || x >= cols - 1 || y >= rows - 1) return false;
     const idx = y * cols + x;
     if (S.world.blockGrid[idx] !== 0) return false; // must be empty
     if (S.world.blockKind[idx] === 1 || S.world.blockKind[idx] === 2) return false;
     if (S.hasWalls && S.wallAtSim(x + 0.5, y + 0.5)) return false;
-    // Outside every own turret/gate muzzle + corridor in front of the anchor
-    // LOS cone kept clear (one cheap pass over anchors).
-    const anchors = baffleAnchorCells(col);
+    // Outside every own GATE/TURRET muzzle only (anchors span all owned cells for
+    // wing placement, but the muzzle keep-clear applies just to firing structures).
+    const bk = S.world.blockKind;
     for (let ai = 0; ai < anchors.length; ai++) {
+      const k = bk[anchors[ai]];
+      if (k !== 2 && k !== 6) continue;
       const ax = (anchors[ai] % cols) + 0.5, ay = ((anchors[ai] / cols) | 0) + 0.5;
       const dx = x + 0.5 - ax, dy = y + 0.5 - ay;
       if (dx * dx + dy * dy < muzzleR * muzzleR) return false;
@@ -540,6 +816,16 @@
     const maxLen = Math.max(minLen, c.baffleMaxLen !== undefined ? c.baffleMaxLen : 5);
     const offMin = Math.max(1, c.baffleOffsetMin !== undefined ? c.baffleOffsetMin : 2);
     const offMax = Math.max(offMin, c.baffleOffsetMax !== undefined ? c.baffleOffsetMax : 4);
+    // Phase 3: deep interior tier knobs.
+    const deepEnabled = c.baffleDeepEnabled !== false;
+    const deepOffMin = Math.max(offMax + 1, c.baffleDeepOffsetMin !== undefined ? c.baffleDeepOffsetMin : 4);
+    const deepOffMax = Math.max(deepOffMin, c.baffleDeepOffsetMax !== undefined ? c.baffleDeepOffsetMax : 10);
+    const deepLenMin = Math.max(minLen, c.baffleMinLenDeep !== undefined ? c.baffleMinLenDeep : 4);
+    const deepLenMax = Math.max(deepLenMin, c.baffleMaxLenDeep !== undefined ? c.baffleMaxLenDeep : 7);
+    const deepChance = Math.min(1, Math.max(0, c.baffleDeepChance !== undefined ? c.baffleDeepChance : 0.55));
+    const clearR = Math.max(2, c.baffleCorridorClearR !== undefined ? c.baffleCorridorClearR : 3);
+    const terrR = Math.max(S.CFG.sim.wallRingRadius || 11, S.CFG.sim.wallMaxDist || 28);
+    const terrR2 = terrR * terrR;
     for (let ci = 0; ci < S.colonies.length; ci++) {
       const col = S.colonies[ci];
       if (!col._threatBins) continue;
@@ -572,38 +858,66 @@
       const bearing = bi * (Math.PI / 4);
       const ux = Math.cos(bearing), uy = Math.sin(bearing);
       const px = -uy, py = ux; // perpendicular: wing runs across the threat path
-      // Deterministic anchor choice: nearest anchor to the hottest bearing ray.
+      // Phase 3: decide the tier FIRST, then pick the anchor that fits it.
+      const deep = deepEnabled && Math.random() < deepChance;
+      // Deterministic anchor choice. Shallow: nearest anchor to the hottest
+      // bearing ray (ring-hugging). Deep: the anchor FARTHEST along the threat
+      // bearing (the ring wall on the threat side) so the wing extends past the
+      // ring into open territory instead of stacking near the nest.
       let anchor = anchors[0], bestScore = Infinity;
       for (let ai = 0; ai < anchors.length; ai++) {
         const ax = (anchors[ai] % cols) + 0.5, ay = ((anchors[ai] / cols) | 0) + 0.5;
         const dx = ax - col.home.x, dy = ay - col.home.y;
         const along = dx * ux + dy * uy;
         const across = Math.abs(dx * px + dy * py);
-        const sc = across * 2 + Math.abs(along - (S.CFG.sim.wallRingRadius || 11)) * 0.1;
+        const sc = deep ? (-along + across * 0.5)
+                        : (across * 2 + Math.abs(along - (S.CFG.sim.wallRingRadius || 11)) * 0.1);
         if (sc < bestScore) { bestScore = sc; anchor = anchors[ai]; }
       }
       const axc = anchor % cols, ayc = (anchor / cols) | 0;
-      // Anchor facing = direction from home through the anchor (threat side).
-      const fdx = axc + 0.5 - col.home.x, fdy = ayc + 0.5 - col.home.y;
-      const fl = Math.hypot(fdx, fdy) || 1;
-      const fx = fdx / fl, fy = fdy / fl;
-      const offset = offMin + Math.floor(Math.random() * (offMax - offMin + 1));
-      const wingLen = minLen + Math.floor(Math.random() * (maxLen - minLen + 1));
+      // Phase 3: deep wings are anchored across OWNED territory and extend AWAY
+      // from home through the anchor (threat side); shallow wings keep the
+      // original anchor-facing outward geometry (ring-hugging).
+      let fx, fy, offset, wMin, wMax;
+      if (deep) {
+        // Face AWAY from home through the anchor (threat side): the wing is
+        // placed past the anchor, screening the colony's owned territory.
+        fx = (axc + 0.5) - col.home.x;
+        fy = (ayc + 0.5) - col.home.y;
+        const fl = Math.hypot(fx, fy) || 1;
+        fx /= fl; fy /= fl;
+        offset = deepOffMin + Math.floor(Math.random() * (deepOffMax - deepOffMin + 1));
+        wMin = deepLenMin; wMax = deepLenMax;
+      } else {
+        // Anchor facing = direction from home through the anchor (threat side).
+        const fdx = axc + 0.5 - col.home.x, fdy = ayc + 0.5 - col.home.y;
+        const fl = Math.hypot(fdx, fdy) || 1;
+        fx = fdx / fl; fy = fdy / fl;
+        offset = offMin + Math.floor(Math.random() * (offMax - offMin + 1));
+        wMin = minLen; wMax = maxLen;
+      }
+      const wingLen = wMin + Math.floor(Math.random() * (wMax - wMin + 1));
       let placed = 0;
       for (let s = 0; s < wingLen && placed < room; s++) {
         const t = s - ((wingLen - 1) / 2); // centered wing
         const cx = Math.round(axc + fx * offset + px * t);
         const cy = Math.round(ayc + fy * offset + py * t);
-        if (!baffleCellOk(col, cx, cy, muzzleR)) continue;
+        if (!baffleCellOk(col, cx, cy, muzzleR, anchors)) continue;
+        // Phase 3 connectivity guards (cheap, O(1) per cell, no BFS):
+        // foraging corridor + hub ray + diagonal-seal/density + territory bound.
+        if (!baffleCorridorClear(col, cx, cy, clearR)) continue;
+        if (!baffleSealOk(cx, cy)) continue;
+        const tdx = cx + 0.5 - col.home.x, tdy = cy + 0.5 - col.home.y;
+        if (tdx * tdx + tdy * tdy > terrR2) continue;
         if (S.placeBlockCell(col, cx, cy, false, 1)) {
           placed++;
           col._baffleBuilt = (col._baffleBuilt || 0) + 1;
+          if (deep) col._baffleDeep = (col._baffleDeep || 0) + 1;
           baffleIdx.add(cy * cols + cx);
         }
       }
     }
   }
-
   // ---------------------------------------------------------------------
   // Anti-snowball hooks (spec §7). The core tech engine owns researchPts;
   // these are guarded application points the lead wires after merge.
@@ -676,6 +990,9 @@
         }
         const defCol = S.findLivingColonyById(rs.targetId);
         if (defCol) {
+          // Phase 2.4: an un-successful raid = repelled (outcome-based, feeds
+          // the defender genome's "raid repels" term).
+          if (!succeeded) defCol._defRaidRepels = (defCol._defRaidRepels || 0) + 1;
           const nestLostFrac = 1.0 - S.clampNum(defCol.nestHp / Math.max(1, defCol.maxNestHp), 0, 1);
           if (nestLostFrac > (1.0 - S.clampNum(ri.pulseNestHpFrac !== undefined ? ri.pulseNestHpFrac : 0.85, 0, 1))) {
             // Defender lost >15% nest HP to the raid: NEGATIVE fitness pulse (bug fix).
@@ -1612,6 +1929,10 @@
               // Phase 1: enemy chewing our structures is a threat contact even
               // when it never escalates into a full raid.
               threatBinUpdate(targetCol, ax, ay);
+              // Phase 2.1: wall-chewing raider is a slow stationary target —
+              // emit a LOCAL help pulse so defenders converge on the chewer
+              // (turret aggro on chewers). Throttled per-ant inside.
+              raidChewerExposure(S.warAntRef[i], targetCol);
             }
           }
         }
@@ -1633,6 +1954,10 @@
               ec.lastThreatAngle = Math.atan2(ay - ec.home.y, ax - ec.home.x);
               threatBinUpdate(ec, ax, ay); // Phase 1: nest-side contact = threat bearing
               hitNest = true;
+              // Phase 2.4: a raider siege-damaging the nest inside the nest radius
+              // is "time under fire before reaching the nest" — record it as
+              // defense-outcome signal for the defender genome.
+              ec._defUnderFireDmg = (ec._defUnderFireDmg || 0) + structDmg;
             }
           }
         }
@@ -1709,6 +2034,17 @@
           rem -= take;
           const victimCol = S.colonies[S.warCol[idx]];
           victimCol.damageTaken = (victimCol.damageTaken || 0) + take;
+          // Phase 2.4: raider attrition inside the DEFENDER's home defense radius
+          // is defense-outcome signal (time/damage under fire before reaching nest).
+          if (take > 0 && riEnabled()) {
+            const ri24b = riCfg();
+            const ufR = ri24b && ri24b.defUnderFireR !== undefined ? ri24b.defUnderFireR : 16.0;
+            const ufR2 = ufR * ufR;
+            const vhx = victimCol.home.x - ant.x, vhy = victimCol.home.y - ant.y;
+            if (vhx * vhx + vhy * vhy <= ufR2) {
+              victimCol._defUnderFireDmg = (victimCol._defUnderFireDmg || 0) + take;
+            }
+          }
           if (ant.alarmCooldown <= 0 && alarmDepAmt > 0) {
             S.depositAlarmPulse(victimCol, S.warX[idx], S.warY[idx], alarmDepAmt);
             ant.alarmCooldown = alarmCd;
@@ -1758,6 +2094,27 @@
           }
           ants.splice(ai, 1);
           col.combatDeaths = (col.combatDeaths || 0) + 1;
+          // Phase 2.4: attribute kills near DEFENDER turrets to the defender as
+          // turret-assist kills (defense-outcome fitness; no peacetime proxy).
+          if (riEnabled()) {
+            const ri24 = riCfg();
+            const tkR = ri24 && ri24.defTurretKillR !== undefined ? ri24.defTurretKillR : 14.0;
+            const tkR2 = tkR * tkR;
+            for (let cj = 0; cj < nCol; cj++) {
+              if (cj === ci) continue;
+              const dc = S.colonies[cj];
+              if (!dc || !dc._tech || !dc._tech.turrets || dc._tech.turrets.length === 0) continue;
+              if (S.areColoniesAllied && S.areColoniesAllied(col, dc)) continue;
+              const tss = dc._tech.turrets;
+              for (let ti = 0; ti < tss.length; ti++) {
+                const tdx = tss[ti].x - ant.x, tdy = tss[ti].y - ant.y;
+                if (tdx * tdx + tdy * tdy <= tkR2) {
+                  dc._defTurretKills = (dc._defTurretKills || 0) + 1;
+                  break;
+                }
+              }
+            }
+          }
           {
             let kcx = (ant.x * invWarCell) | 0;
             if (kcx < 0) kcx = 0; else if (kcx > gwM1) kcx = gwM1;
@@ -2033,6 +2390,9 @@
             } else {
               a.raiding = false;
             }
+            // Phase 2.3: per-ant LOCAL mid-raid re-evaluation (cadenced, O(1)).
+            // Each raider decides alone from local attrition/loot/path state.
+            if (a.raiding) raidAntReevaluate(col, a, dt);
           }
         }
       } else if (!col._nestThreatened && col.raidCooldown <= 0) {

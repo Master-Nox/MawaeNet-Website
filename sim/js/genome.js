@@ -90,6 +90,9 @@
       lastDamageTaken: 0,
       lastCombatDeaths: 0,
       lastNestHp: Math.max(1, S.CFG.sim.nestHp),
+      lastDefTurretKills: 0,
+      lastDefUnderFire: 0,
+      lastDefRaidRepels: 0,
       trials: 0,
       accepted: 0,
       history: [],
@@ -193,6 +196,25 @@
       const dNestLost = Math.max(0, L.lastNestHp - col.nestHp);
       const nestTerm = S.clampNum(1 - 2 * dNestLost / Math.max(1, L.lastNestHp), -1, 1);
       let dF = 0.30 * popTerm + 0.30 * foodTerm + 0.25 * S.clampNum(combatTerm, -1, 1) + 0.15 * nestTerm;
+      // --- Phase 2.4: OUTCOME-BASED DEFENSE FITNESS (actual in-raid outcomes only;
+      // never peacetime wall counts or path length — those would be gameable).
+      // Turret-assist kills + raider attrition near nest + raid repels, measured
+      // per food spent on defense (raid repels per food spent). Cadenced here.
+      if (S.CFG.sim.raidIntel) {
+        const ri24 = S.CFG.sim.raidIntel;
+        const dTurretKills = Math.max(0, (col._defTurretKills || 0) - (L.lastDefTurretKills || 0));
+        const dUnderFire = Math.max(0, (col._defUnderFireDmg || 0) - (L.lastDefUnderFire || 0));
+        const dRepels = Math.max(0, (col._defRaidRepels || 0) - (L.lastDefRaidRepels || 0));
+        const defTerm = S.clampNum(
+          (ri24.defTurretKillWeight !== undefined ? ri24.defTurretKillWeight : 0.55) * Math.min(dTurretKills, 3) / 3 +
+          (ri24.defUnderFireWeight !== undefined ? ri24.defUnderFireWeight : 0.45) * Math.min(dUnderFire, 100) / 100 +
+          0.35 * Math.min(dRepels, 2) / 2,
+          0, 1);
+        dF += 0.12 * defTerm;
+        L.lastDefTurretKills = col._defTurretKills || 0;
+        L.lastDefUnderFire = col._defUnderFireDmg || 0;
+        L.lastDefRaidRepels = col._defRaidRepels || 0;
+      }
       dF += L.windowPulses;
       L.windowPulses = 0;
       dF = S.clampNum(dF, -1.5, 1.5);
