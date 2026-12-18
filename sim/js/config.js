@@ -99,13 +99,13 @@
       blockBuildCooldown: 3.4, // sim seconds between tendril/hub/gate placements per colony
       wallBuildCooldown: 3.2,  // sim seconds between perimeter wall placements per colony
       wallRingRadius: 11,      // default perimeter wall circle radius in sim cells around colony home
-      maxGatesPerColony: 4,    // max simultaneous gates per colony (food bearing + compass directions)
+      maxGatesPerColony: 999,  // cap removed; balance via gate food cost (16/built)
       blockMaxDist: 14,        // legacy max build radius in sim cells from colony home (gates/compat)
       networkMaxDist: 60,      // max slime-mold network reach in sim cells from colony home
       branchChance: 0.30,      // per tendril placement chance to spawn a side branch tip
-      maxTendrils: 12,         // max concurrent active tendril tips per colony
+      maxTendrils: 999,        // cap removed; balance via tendril food cost (10/cell)
       hubSpacing: 18,          // distance in sim cells from origin hub to form a new hub
-      maxHubs: 5,              // max simultaneous hubs per colony
+      maxHubs: 999,            // cap removed; balance via hub food cost + hub spacing
       wallMaxDist: 28,         // max wall build radius in sim cells from colony home (detached fortifications fallback)
       blockSmokeDelay: 3.5,    // continuous dense-smoke seconds before a block takes damage
       blockHpDecay: 5.0,       // HP lost per sim second under sustained dense smoke
@@ -134,7 +134,7 @@
       structureAttackRadius: 1.2, // sim cells: enemy soldier distance to damage enemy wall/gate/block
       structureDamagePerSec: 4.5, // HP/sim-s dealt per attacking enemy soldier to an enemy structure
       nestHp: 240,             // colony nest core HP; reaching 0 transfers capital to surviving hub or kills colony
-      maxCapitalTransfers: 2,  // max capital transfers per colony before nest destruction is fatal
+      maxCapitalTransfers: 999, // cap removed; balance via nest cost/HP (was hard 2)
       nestDpsCap: 20.0,        // HP/sim-s cap on incoming nest core siege DPS regardless of attacker count
       nestHpRegen: 0.8,        // HP/sim-s nest core regen when no enemy soldier within nestRegenSafeRadius and foodBank > 0
       nestRegenSafeRadius: 8.0,// sim cells around home that must be free of enemy soldiers for nest regen
@@ -167,7 +167,7 @@
       ampleFoodThreshold: 20,      // min foodBank to build satellite hub rings & branch walls (Phase 1: was 40, above the ~18 foodBank colonies actually reach — outer fortification never unlocked)
       hubWallRadius: 4,            // radius in sim cells of satellite hub wall circles (3-4)
       branchWallSpacing: 5,        // min spacing in sim cells between branch wall shelters along tendrils
-      maxBranchWalls: 18,          // max branch-wall cells per colony
+      maxBranchWalls: 999,         // cap removed; balance via branch-wall spacing
       // --- Food-node contention & fighting ---
       foodContentionWindow: 10.0,  // sim seconds window for tracking multi-colony food-node users
       foodContentionBackoff: 15.0, // sim seconds workers back off a contested node after a death there
@@ -270,7 +270,7 @@
       spawnerRegrowDelay: 20.0,    // sim seconds before a depleted spawner sprouts a fresh food blob
       seedPickupChance: 0.018,     // chance per harvest near a natural spawner to pick up a normal seed instead of food
       seedPickupCooldown: 15.0,    // sim seconds per spawner between natural seed yields
-      maxFarmsPerColony: 5,        // max active farms (normal + black) per colony
+      maxFarmsPerColony: 999,      // cap removed; balance via farm seed cost + spacing
       farmFoodPerSec: 2.4,         // steady food units/sim-sec produced into a normal farm's local harvestable pool
       farmPoolMax: 60,             // max food units stored in a normal farm's local pool
       farmHp: 75,                  // max HP of a normal farm (chewable by enemy soldiers, gives time to defend)
@@ -424,7 +424,7 @@
         trapSlowFactor: 0.50,      // speed multiplier applied to enemies on a trap cell
         trapTouchRadius: 0.9,      // sim cells: contact radius around a trap cell center
         trapCooldown: 0.35,        // sim seconds between trap damage ticks per ant
-        maxTrapsPerColony: 12,
+        maxTrapsPerColony: 999,    // cap removed; balance via trap food cost
         // Turret (fort_turret): LOS-gated auto-attack, coarse tick + spatial hash, cannot shoot through walls
         turretCostFood: 55,        // expensive (food) placement cost (achievable by established colonies)
         turretHp: 130,             // destroyable HP
@@ -432,25 +432,25 @@
         turretDamagePerShot: 13.0, // acid burst per shot (~11.8 DPS; 3 shots per 32-HP ant)
         turretCooldown: 1.1,       // sim seconds between shots
         turretTickInterval: 0.35,  // coarse tick (0.25-0.5s per spec)
-        maxTurretsPerColony: 3,    // cap active turrets per colony (strong, still breachable)
+        maxTurretsPerColony: 999,  // cap removed; balance via turret food cost (55)
         // Watchtower (fort_watchtower): early vision + wide alarm relay
         watchtowerCostFood: 28,
         watchtowerHp: 95,
         watchtowerVisionRadius: 22.0, // sim cells: vision/alarm reach (wide)
         watchtowerAlarmDeposit: 240,  // alarm pulse strength relayed by the tower
         watchtowerAlarmInterval: 2.0, // sim seconds between alarm relays while enemies visible
-        maxWatchtowersPerColony: 3,
+        maxWatchtowersPerColony: 999, // cap removed; balance via watchtower food cost
         // One-way gates (fort_oneway): friendlies exit, enemies trapped
         onewayCostFood: 22,
         onewayHp: 115,
-        maxOnewaysPerColony: 4,
+        maxOnewaysPerColony: 999,  // cap removed; balance via oneway food cost
         // Decoy beacon (fort_decoy): pheromone lure pulling raiders into the killbox
         decoyCostFood: 34,
         decoyHp: 85,
         decoyLureRadius: 26.0,     // sim cells: pull radius for raiders
         decoyLureDeposit: 150,     // lure pheromone pulse strength
         decoyDepositInterval: 1.5, // sim seconds between lure pulses
-        maxDecoysPerColony: 2,
+        maxDecoysPerColony: 999,   // cap removed; balance via decoy food cost
         // Acid mortar (proj_mortar): forward-deployed field structure (NOT a block-grid cell)
         mortarCostFood: 45,        // deployment cost (food from owner colony bank)
         mortarHp: 115,             // destructible (vulnerable to defender sallies)
@@ -458,20 +458,20 @@
         mortarDamage: 17.0,        // splash damage per shell
         mortarSplashRadius: 3.0,   // sim cells impact splash
         mortarCooldown: 2.8,       // sim seconds between shells (slow high-arc)
-        maxMortarsPerColony: 2,    // spec cap: 2/colony
-        maxMortarsGlobal: 16,      // spec cap: 16 globally
+        maxMortarsPerColony: 999,  // cap removed; balance via mortar food cost (45)
+        maxMortarsGlobal: 999,     // cap removed; balance via mortar food cost
         mortarDecayDelay: 20.0,    // sim seconds after the owner's raid ends before auto-decay
         // Spore cloud (smoke_spore): temporary LOCAL cloud breaking turret LOS for 8s
         cloudRadius: 4.5,          // sim cells per cloud
         cloudLifeSec: 8.0,         // spec: breaks turret LOS for 8s
-        maxClouds: 8,              // per-colony active cloud cap
+        maxClouds: 999,             // per-colony active cloud cap removed; balance via emitter interval
         // Spore emitter (smoke_spore): structure kind 11 that spawns a local spore cloud
         // on an interval — ONLY when an enemy is sensed within sporeEmitterEmitRadiusCells.
         sporeEmitterCostFood: 26,      // food placement cost (between smokestack 30 and oneway 22)
         sporeEmitterHp: 75,            // destructible HP (decays like other wall-like structures)
         sporeEmitterEmitInterval: 2.0, // sim seconds between emission attempts per emitter
         sporeEmitterEmitRadiusCells: 10.0, // sim cells: enemy-sense radius (no enemy nearby = no cloud)
-        maxSporeEmittersPerColony: 3,
+        maxSporeEmittersPerColony: 999, // cap removed; balance via emitter food cost
         // Smokestack (smoke_stack): structure kind 10 that emits smoke into the
         // ink grid (reuses paintStroke's paintInkPx path — zero shader work)
         smokestackCostFood: 30,    // food placement cost
@@ -479,12 +479,12 @@
         smokestackEmitInterval: 0.5,  // sim seconds between emission dabs per stack
         smokestackEmitGain: 0.35,      // ink density added per dab (scaled by CFG.drawSmokeGain)
         smokestackEmitRadiusCells: 2.5, // emission dab radius in sim cells
-        maxSmokestacksPerColony: 3,
+        maxSmokestacksPerColony: 999, // cap removed; balance via smokestack food cost
         // Field Hatchery (brood_nursery): structure kind 12 that broodmothers
         // root in during raids to reinforce the raid position with eggs.
         hatcheryCostFood: 30,
         hatcheryHp: 95,
-        maxHatcheriesPerColony: 3,
+        maxHatcheriesPerColony: 999, // cap removed; balance via hatchery food cost
         // --- Breach Charges (proj_breach): a raider places a charge on an enemy
         // wall/gate cell; the cell turns non-solid for breachWindowSec, then restores. ---
         breachWindowSec: 4.0,       // sim seconds the breached cell stays passable
@@ -619,10 +619,11 @@
 
   // ---------------------------------------------------------------- tech tree
   // === TECH NODE REGISTRY — docs/tech-tree-spec.md §0, THE CONTRACT ===
-  // Stable string IDs; prereqs are ALL-must-be-unlocked. Exactly 2 cross-edges:
-  //   fort_turret needs fort_traps, proj_mortar needs brood_scout
-  //   (forward spotters outrange walls). No stat-boost nodes — each node unlocks
-  //   a tangible capability (built by the parallel structure/unit workstreams).
+  // Stable string IDs; prereqs are ALL-must-be-unlocked. Each branch is
+  // self-contained: no cross-branch prereqs. Intra-branch chain edges stay
+  // (e.g. fort_turret needs fort_traps — a same-branch fort chain edge).
+  // No stat-boost nodes — each node unlocks a tangible capability (built by
+  // the parallel structure/unit workstreams).
   //   CARDINAL RULE: tech nodes must NOT grant straight stat buffs. They grant
   //   tangible capabilities only.
   // depth is only used for split inheritance ("drop the deepest node"), so it is
@@ -639,7 +640,7 @@
     // PROJECTION
     { id: 'proj_sappers',    name: 'Field Engineering', branch: 'proj', depth: 1, prereq: [] },
     { id: 'proj_saboteur',   name: 'Saboteur',          branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
-    { id: 'proj_mortar',     name: 'Acid Mortar',       branch: 'proj', depth: 3, prereq: ['proj_saboteur', 'brood_scout'] },
+    { id: 'proj_mortar',     name: 'Acid Mortar',       branch: 'proj', depth: 3, prereq: ['proj_saboteur'] },
     { id: 'proj_breach',     name: 'Breach Charges',    branch: 'proj', depth: 4, prereq: ['proj_mortar'] },
     { id: 'proj_pillage',    name: 'Lab Siphon',        branch: 'proj', depth: 2, prereq: ['proj_sappers'] },
     // SMOKE (own branch, re-rooted at depth 1; Spore Cloud is the branch root)

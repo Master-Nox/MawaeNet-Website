@@ -432,20 +432,14 @@
 
   function techPrereqsMet(col, node) {
     if (!node || !node.prereq) return true;
-    // Phase 1 (maze fix): fort_maze is the one tech whose prereq must NOT carry a
-    // physical-presence requirement. isTechUnlocked() gates on a LIVE watchtower
-    // instance, but watchtowers are placed by a rare ~14% build roll — so an
-    // already-researched fort_watchtower tech could still block fort_maze research
-    // whenever no watchtower happens to be standing. For fort_maze we check the
-    // RESEARCH unlock flag only; every other node keeps the full gate.
-    const mazeRelax = (node.id === 'fort_maze');
+    // Research-only gate: prereqs are satisfied by the RESEARCH unlock flag
+    // (col.tech.unlocked), never by physical presence. Physical-presence
+    // gating (isTechUnlocked / techPhysicallyHeld) remains where EFFECTS are
+    // gated (turret fire, unit spawns, structures) — NOT here. This keeps the
+    // research tree deadlock-free (e.g. fort_maze never blocks on a live
+    // watchtower; smoke_branch chains never block on live emitters).
     for (let i = 0; i < node.prereq.length; i++) {
-      const pid = node.prereq[i];
-      if (mazeRelax) {
-        if (!col.tech.unlocked.has(pid)) return false;
-      } else {
-        if (!isTechUnlocked(col, pid)) return false;
-      }
+      if (!col.tech.unlocked.has(node.prereq[i])) return false;
     }
     return true;
   }
