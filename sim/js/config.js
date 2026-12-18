@@ -503,10 +503,14 @@
       // --- WORKSTREAM C: tech-gated units (scout/leader/shieldguard/broodmother/hatchery/saboteur) ---
       // All spawns gated on S.isTechUnlocked(col, node) — the core tech engine (Workstream A)
       // may not exist yet; units stay inert until it lands. See docs/tech-tree-spec.md §8.
+      // The *Share values below are PERMISSIVE BACKSTOPS only: the real spawn limiter
+      // is each role's food cost plus the strategy-weighted pick in units.js
+      // (pickSpawnRole scores roles from the colony genome). Keep shares high so
+      // food cost, not the cap, decides how many tech units a colony fields.
       units: {
         enabled: true,
         // --- Scout (brood_scout): fast, long-vision, non-combat recon ---
-        scoutShare: 0.04,              // max fraction of colony ants designated scouts
+        scoutShare: 0.25,              // permissive backstop cap; food cost (7) is the real limiter
         scoutFoodCost: 7,              // foodBank units to spawn one scout (< foodPerAnt: cheap recon)
         scoutSpeedMult: 1.6,           // movement speed multiplier vs baseline
         scoutSenseMult: 2.2,           // vision/sense multiplier (long-vision recon)
@@ -514,7 +518,7 @@
         scoutIntelInterval: 2.0,       // sim seconds between intel updates (coarse cadence)
         scoutAvoidRadius: 7.0,         // sim cells: enemy this close → scout breaks contact at speed (non-combatant)
         // --- Leader (brood_leader): costly aura unit that draws enemy aggro ---
-        leaderShare: 0.02,             // max fraction of colony ants designated leaders
+        leaderShare: 0.25,             // permissive backstop cap; food cost (32) is the real limiter
         leaderFoodCost: 32,            // foodBank units to spawn one leader (~3.2x worker foodPerAnt)
         leaderAuraRadius: 10.5,        // sim cells: allied ants inside get +move/+dmg aura
         leaderAuraSpeedMult: 1.20,     // movement bonus to auraed allies
@@ -523,13 +527,13 @@
         leaderAggroWindow: 8.0,        // sim seconds the leader keeps drawing enemy attention
         leaderAvoidRadius: 9.0,        // sim cells: enemy this close → leader backs off (stands behind the line)
         // --- Shieldguard (brood_bodyguard): intercepts hits aimed at Leader/Broodmother ---
-        guardShare: 0.03,              // max fraction of colony ants designated shieldguards
+        guardShare: 0.25,              // permissive backstop cap; food cost (22) is the real limiter
         guardFoodCost: 22,             // foodBank units to spawn one shieldguard
         guardProtectRadius: 11.0,      // sim cells: radius around protected VIP within which a shieldguard intercepts
         guardHpMult: 1.85,             // shieldguard max-HP multiplier (~59 HP tanky bodyguard)
         guardThreatRadius: 10.0,       // sim cells: threat sense radius for shield positioning (stand between threat and VIP)
         // --- Broodmother (brood_broodmother): mobile supplementary egg layer ---
-        broodmotherShare: 0.01,        // fraction of colony used to scale broodmother cap
+        broodmotherShare: 0.15,        // permissive backstop cap; broodmotherMax stays the absolute ceiling
         broodmotherMax: 3,             // absolute max broodmothers per colony (eggs are supplementary)
         broodmotherFoodCost: 45,       // foodBank units to spawn one broodmother
         broodmotherEggInterval: 5.5,   // sim seconds between egg conversions
@@ -541,7 +545,7 @@
         hatcheryEggInterval: 2.8,      // sim seconds between eggs while rooted (reinforcement rate)
         hatcheryMaxActive: 3,          // max simultaneous hatcheries per colony
         // --- Saboteur (proj_saboteur): structure-sabotage siege unit ---
-        saboteurShare: 0.04,           // max fraction of colony ants designated saboteurs
+        saboteurShare: 0.25,           // permissive backstop cap; food cost (24) is the real limiter
         saboteurFoodCost: 24,          // foodBank units to spawn one saboteur
         saboteurStructDmgMult: 4.5,    // structure damage multiplier (20.25 DPS vs enemy walls/gates/hubs)
         saboteurSenseR: 18.0,          // sim cells: saboteur acquires nearest enemy structure within this radius

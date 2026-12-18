@@ -95,15 +95,19 @@
            role === 'broodmother' || role === 'hatchery' || role === 'saboteur';
   }
 
+  // Permissive backstop caps: the REAL limiter on tech-unit counts is each
+  // role's food cost (spawnTechUnit deducts it) plus the strategy-weighted
+  // pick in pickSpawnRole. Shares stay high so food economy, not the cap,
+  // decides how many tech units a colony fields.
   function unitCap(col, role) {
     const uc = unitCfg();
     const n = col.ants.length;
     switch (role) {
-      case 'scout': return Math.max(1, Math.floor(n * (uc.scoutShare || 0.03)));
-      case 'leader': return Math.max(1, Math.floor(n * (uc.leaderShare || 0.02)));
-      case 'shieldguard': return Math.max(1, Math.floor(n * (uc.guardShare || 0.02)));
-      case 'broodmother': return Math.min(uc.broodmotherMax || 3, Math.max(1, Math.floor(n * (uc.broodmotherShare || 0.01))));
-      case 'saboteur': return Math.max(1, Math.floor(n * (uc.saboteurShare || 0.03)));
+      case 'scout': return Math.max(1, Math.floor(n * (uc.scoutShare || 0.25)));
+      case 'leader': return Math.max(1, Math.floor(n * (uc.leaderShare || 0.25)));
+      case 'shieldguard': return Math.max(1, Math.floor(n * (uc.guardShare || 0.25)));
+      case 'broodmother': return Math.min(uc.broodmotherMax || 3, Math.max(1, Math.floor(n * (uc.broodmotherShare || 0.15))));
+      case 'saboteur': return Math.max(1, Math.floor(n * (uc.saboteurShare || 0.25)));
       default: return 0;
     }
   }
@@ -746,25 +750,83 @@
   // Expose a single entry point for render.js to pack aAnt.w for ANY role.
   S.packAntW = packAntW;
 
+  // ---- Strategy-driven tech-unit spawn selection --------------------------
+  // Genome levers (col.genome, see genome.js LEVER_KEYS):
+  //   0 aggression, 1 defenseInvestment, 2 unitMix, 3 trailTrust, 4 forageRange,
+  //   5 expansionDrive, 6 bossResponse, 7 repairUrgency, 8 riskTolerance.
+  // Role scores are col-local only (genome + unit counts + foodBank) — no
+  // cross-colony state, per DESIGN-RULES Rule 2. Mirrors the genome.js
+  // techBranchAffinity pattern: small pure lever->score mappings.
+  const TECH_ROLE_SCORE = {
+    // Scout: trail-trusting scouts, NOT boosted by defense investment.
+    scout: (g) => 0.25 + 0.55 * g[3] + 0.15 * (1 - g[1]),
+    // Saboteur: aggression + boss response + smoke-bolder colonies (low riskTolerance).
+    saboteur: (g) => 0.25 + 0.60 * g[0] + 0.30 * g[6] + 0.25 * (1 - g[8]),
+    // Leader: defensive posture, moderate expansion drive.
+    leader: (g) => 0.25 + 0.50 * g[1] + 0.20 * g[5],
+    // Shieldguard: defense investment + repair urgency (bodyguard for the nest).
+    shieldguard: (g) => 0.25 + 0.55 * g[1] + 0.30 * g[7],
+    // Broodmother: expansion drive + forage range (mobile spawn engine).
+    broodmother: (g) => 0.25 + 0.55 * g[5] + 0.30 * g[4]
+  };
+  // Tech spawn eligibility: unlocked + under permissive cap + affordable with a
+  // light reserve floor (roleCost + one worker's food) so tech spending can't
+  // drain the colony into starvation.
+  const TECH_ROLE_NODE = {
+    scout: 'brood_scout', saboteur: 'proj_saboteur', leader: 'brood_leader',
+    shieldguard: 'brood_bodyguard', broodmother: 'brood_broodmother'
+  };
+  const TECH_ROLE_COST_KEY = {
+    scout: 'scoutFoodCost', saboteur: 'saboteurFoodCost', leader: 'leaderFoodCost',
+    shieldguard: 'guardFoodCost', broodmother: 'broodmotherFoodCost'
+  };
+  function techRoleCost(role) {
+    return unitCfg()[TECH_ROLE_COST_KEY[role]] || 0;
+  }
+  function techRoleEligible(col, role) {
+    if (typeof S.isTechUnlocked !== 'function') return false;
+    const node = TECH_ROLE_NODE[role];
+    if (!node || !S.isTechUnlocked(col, node)) return false;
+    if (countTechUnits(col, role) >= unitCap(col, role)) return false;
+    const floor = Math.max(1, S.CFG.sim.foodPerAnt || 10);
+    return col.foodBank >= techRoleCost(role) + floor;
+  }
+  // Score every eligible tech role from the colony genome (neutral 0.5 levers
+  // when genome absent), then weighted-random pick. If nothing is eligible or
+  // affordable, fall through to the EXACT legacy share-based castes.
+  function pickTechSpawnRole(col) {
+    const g = (col && col.genome) ? col.genome : null;
+    const neutral = g ? null : new Float32Array(S.K_LEVERS || 9).fill(0.5);
+    const gv = g || neutral;
+    let total = 0;
+    const scores = [];
+    const roles = [];
+    for (const role in TECH_ROLE_SCORE) {
+      if (!techRoleEligible(col, role)) continue;
+      const s = Math.max(0.01, TECH_ROLE_SCORE[role](gv));
+      roles.push(role); scores.push(s); total += s;
+    }
+    if (!roles.length) return null;
+    let r = Math.random() * total;
+    for (let i = 0; i < roles.length; i++) {
+      r -= scores[i];
+      if (r <= 0) return roles[i];
+    }
+    return roles[roles.length - 1];
+  }
+  S.pickTechSpawnRole = pickTechSpawnRole;
+
   function pickSpawnRole(col, allowArcher = true) {
     const share = getWarriorShare(col);
     const hShare = getHealerShare(col);
     const aShare = getArcherShare(col);
     const nextN = col.ants.length + 1;
-    // Tech-gated units take priority over legacy castes when unlocked (inert until core lands)
+    // Tech-gated units take priority over legacy castes when unlocked (inert
+    // until core lands). Selection is strategy-weighted among eligible roles
+    // (genome-driven scores); food cost + reserve floor is the real limiter.
     if (unitCfg().enabled) {
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_scout') && countTechUnits(col, 'scout') < unitCap(col, 'scout') &&
-          col.foodBank >= (unitCfg().scoutFoodCost || 8)) return 'scout';
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'proj_saboteur') && countTechUnits(col, 'saboteur') < unitCap(col, 'saboteur') &&
-          col.foodBank >= (unitCfg().saboteurFoodCost || 30)) return 'saboteur';
-      // Brood techs: leader (aura buffer), shieldguard (tank), broodmother (mobile
-      // spawn). Cheapest-first so the AI fills cheap slots before expensive ones.
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_leader') && countTechUnits(col, 'leader') < unitCap(col, 'leader') &&
-          col.foodBank >= (unitCfg().leaderFoodCost || 44)) return 'leader';
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_bodyguard') && countTechUnits(col, 'shieldguard') < unitCap(col, 'shieldguard') &&
-          col.foodBank >= (unitCfg().guardFoodCost || 26)) return 'shieldguard';
-      if (typeof S.isTechUnlocked === 'function' && S.isTechUnlocked(col, 'brood_broodmother') && countTechUnits(col, 'broodmother') < unitCap(col, 'broodmother') &&
-          col.foodBank >= (unitCfg().broodmotherFoodCost || 60)) return 'broodmother';
+      const techRole = pickTechSpawnRole(col);
+      if (techRole) return techRole;
     }
     const maxH = Math.floor(nextN * hShare);
     if (countHealers(col) < maxH) return 'healer';
